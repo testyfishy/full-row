@@ -1,0 +1,129 @@
+"""SQLite storage. One file, WAL mode, one connection per request."""
+import os
+import re
+import sqlite3
+import uuid
+from contextlib import contextmanager
+from datetime import datetime, timezone
+from pathlib import Path
+
+DATA = Path(os.environ.get("DATA_DIR", "/data"))
+DB = DATA / "library.db"
+COVERS = DATA / "covers"
+
+# What a lookup can recognise, and the format each belongs to.
+KINDS = {"manga": "print", "light_novel": "print", "art_book": "print", "book": "print",
+         "game": "game", "mtg": "card", "pokemon": "card", "console": "hardware", "accessory": "hardware"}
+FORMATS = ("print", "game", "card", "hardware")
+VIEWS = ("series", "list", "covers")
+# A starting point only: name, format, icon, view, kinds that are sorted here when scanned.
+LIBRARIES = [("Manga", "print", "manga", "series", "manga"), ("Light Novels", "print", "novel", "series", "light_novel"),
+             ("Art Books", "print", "art", "covers", "art_book"), ("Books", "print", "book", "list", "book"),
+             ("Video Games", "game", "game", "covers", "game"), ("Consoles", "hardware", "console", "covers", "console"),
+             ("Accessories", "hardware", "cable", "covers", "accessory"), ("Magic Cards", "card", "card", "covers", "mtg"),
+             ("Pokémon Cards", "card", "card", "covers", "pokemon")]
+STATUSES = ("unread", "in_progress", "done", "paused", "dropped")
+# Why there is more than one: not decided yet, on purpose, by accident, or not really the same thing.
+DUPLICATE = ("", "wanted", "accident", "no")
+COMPLETENESS = ("", "loose", "no_manual", "no_box", "complete", "sealed",
+                "mint", "near_mint", "light", "moderate", "heavy", "damaged", "graded")
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS libraries(
+  id TEXT PRIMARY KEY, name TEXT NOT NULL, format TEXT NOT NULL, icon TEXT DEFAULT '', view TEXT DEFAULT 'list',
+  sorts TEXT DEFAULT '', position INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS items(
+  id TEXT PRIMARY KEY, library_id TEXT NOT NULL REFERENCES libraries(id), title TEXT NOT NULL, subtitle TEXT DEFAULT '',
+  series TEXT DEFAULT '', volume REAL, creators TEXT DEFAULT '', publisher TEXT DEFAULT '',
+  platform TEXT DEFAULT '', language TEXT DEFAULT '', released TEXT DEFAULT '', pages INTEGER,
+  description TEXT DEFAULT '', cover TEXT DEFAULT '', cover_url TEXT DEFAULT '', source TEXT DEFAULT '',
+  needs_review INTEGER DEFAULT 0, status TEXT DEFAULT 'unread', rating INTEGER,
+  started_on TEXT, finished_on TEXT, notes TEXT DEFAULT '', tags TEXT DEFAULT '', duplicate TEXT DEFAULT '',
+  number TEXT DEFAULT '', finish TEXT DEFAULT '',
+  created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS copies(
+  id TEXT PRIMARY KEY, item_id TEXT NOT NULL REFERENCES items(id) ON DELETE CASCADE,
+  acquired_on TEXT, completeness TEXT DEFAULT '', region TEXT DEFAULT '',
+  location TEXT DEFAULT '', note TEXT DEFAULT '');
+CREATE TABLE IF NOT EXISTS barcodes(
+  code TEXT PRIMARY KEY, item_id TEXT NOT NULL REFERENCES items(id) ON DELETE CASCADE);
+CREATE TABLE IF NOT EXISTS lookup_cache(code TEXT PRIMARY KEY, body TEXT NOT NULL, at TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS changes(item_id TEXT PRIMARY KEY, rev INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS ix_changes_rev ON changes(rev);
+CREATE INDEX IF NOT EXISTS ix_items_library ON items(library_id, series, volume);
+CREATE INDEX IF NOT EXISTS ix_copies_item ON copies(item_id);
+CREATE INDEX IF NOT EXISTS ix_barcodes_item ON barcodes(item_id);
+"""
+
+# Every edit bumps a counter for its item, so a phone can ask for "everything since 412".
+for _table, _id in (("items", "id"), ("copies", "item_id"), ("barcodes", "item_id")):
+    for _event, _row in (("INSERT", "NEW"), ("UPDATE", "NEW"), ("DELETE", "OLD")):
+        SCHEMA += f"""CREATE TRIGGER IF NOT EXISTS log_{_table}_{_event} AFTER {_event} ON {_table} BEGIN
+          INSERT INTO changes VALUES({_row}.{_id}, (SELECT coalesce(max(rev),0)+1 FROM changes))
+          ON CONFLICT(item_id) DO UPDATE SET rev=excluded.rev; END;
+"""
+
+
+def now() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def new_id() -> str:
+    return uuid.uuid4().hex
+
+
+def plain(title: str | None) -> str:
+    """Titles compared without case, spaces or punctuation, which every source writes differently."""
+    return re.sub(r"[\W_]+", "", (title or "").casefold().replace("&", "and"))
+
+
+def connect(path: Path | None = None) -> sqlite3.Connection:
+    con = sqlite3.connect(path or DB, timeout=15, check_same_thread=False)
+    con.row_factory = sqlite3.Row
+    con.execute("PRAGMA foreign_keys=ON")
+    con.create_function("plain", 1, plain, deterministic=True)
+    return con
+
+
+def init() -> None:
+    COVERS.mkdir(parents=True, exist_ok=True)
+    with session() as con:
+        con.execute("PRAGMA journal_mode=WAL")
+        upgrade(con)
+        con.executescript(SCHEMA)
+        have = {r["name"] for r in con.execute("PRAGMA table_info(items)")}
+        for column in ("duplicate", "number", "finish"):  # added since the first version
+            if column not in have:
+                con.execute(f"ALTER TABLE items ADD COLUMN {column} TEXT DEFAULT ''")
+        con.execute("INSERT OR IGNORE INTO meta VALUES('epoch',?)", (new_id(),))
+        if not con.execute("SELECT 1 FROM libraries").fetchone():
+            con.executemany("INSERT INTO libraries VALUES(?,?,?,?,?,?,?)",
+                            [(new_id(), *lib, n) for n, lib in enumerate(LIBRARIES)])
+
+
+def upgrade(con) -> None:
+    """The first version had fixed kinds in place of libraries. Also runs on backups from then."""
+    if "kind" not in {r["name"] for r in con.execute("PRAGMA table_info(items)")}:
+        return
+    con.execute("PRAGMA foreign_keys=OFF")
+    con.executescript("DROP INDEX ix_items_kind; ALTER TABLE copies DROP COLUMN price_cents;"
+                      "ALTER TABLE items ADD COLUMN library_id TEXT NOT NULL DEFAULT '';" + SCHEMA)
+    for n, lib in enumerate(LIBRARIES):
+        library_id = new_id()
+        con.execute("INSERT INTO libraries VALUES(?,?,?,?,?,?,?)", (library_id, *lib, n))
+        con.execute("UPDATE items SET library_id=? WHERE kind=?", (library_id, lib[4]))
+    con.execute("ALTER TABLE items DROP COLUMN kind")
+
+
+@contextmanager
+def session():
+    con = connect()
+    try:
+        yield con
+        con.commit()
+    except BaseException:
+        con.rollback()
+        raise
+    finally:
+        con.close()

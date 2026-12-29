@@ -1,0 +1,377 @@
+import 'package:material_ui/material_ui.dart';
+
+import 'main.dart';
+import 'model.dart';
+import 'state.dart';
+
+/// Two looks: 'light' follows Libib, 'dark' is true black.
+class Look {
+  const Look({
+    required this.dark,
+    required this.bar,
+    required this.accent,
+    required this.page,
+    required this.row,
+    required this.line,
+    required this.text,
+    required this.dim,
+  });
+  final bool dark;
+  final Color bar, accent, page, row, line, text, dim;
+
+  static const light = Look(
+    dark: false,
+    bar: Color(0xFF2E93A6),
+    accent: Color(0xFF14788C),
+    page: Color(0xFFF1F2F4),
+    row: Colors.white,
+    line: Color(0xFFE0E2E5),
+    text: Color(0xFF1B1D1F),
+    dim: Color(0xFF666B70),
+  );
+
+  /// True black, so an OLED screen switches those pixels off.
+  static const night = Look(
+    dark: true,
+    bar: Colors.black,
+    accent: Color(0xFF4DA3F5),
+    page: Colors.black,
+    row: Colors.black,
+    line: Color(0xFF2A2C2E),
+    text: Color(0xFFF2F3F4),
+    dim: Color(0xFFA3A8AD),
+  );
+  Color get sheet => dark ? const Color(0xFF1A1B1D) : Colors.white;
+  static Look of(BuildContext c) => switch (AppScope.of(c).look) {
+    'dark' => night,
+    'light' => light,
+    _ => MediaQuery.platformBrightnessOf(c) == Brightness.dark ? night : light,
+  };
+}
+
+/// Space the phone reserves at the side for the clock and camera.
+class Strip extends InheritedWidget {
+  const Strip({super.key, required this.wide, required super.child});
+  final bool wide;
+  static bool twoPane(BuildContext c) => c.dependOnInheritedWidgetOfExactType<Strip>()!.wide;
+  @override
+  bool updateShouldNotify(Strip old) => old.wide != wide;
+}
+
+class TitleBar extends StatelessWidget {
+  const TitleBar(this.title, {super.key, this.leading, this.actions = const []});
+  final String title;
+  final Widget? leading;
+  final List<Widget> actions;
+
+  @override
+  Widget build(BuildContext context) {
+    final look = Look.of(context);
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        color: look.bar,
+        border: look.dark ? Border(bottom: BorderSide(color: look.line)) : null,
+      ),
+      child: Padding(
+        padding: EdgeInsets.only(top: MediaQuery.paddingOf(context).top),
+        child: SizedBox(
+          height: 48,
+          child: IconTheme(
+            data: const IconThemeData(color: Colors.white, size: 24),
+            child: NavigationToolbar(
+              leading: leading,
+              middle: Text(
+                title,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(color: Colors.white, fontSize: 17, fontWeight: FontWeight.w600),
+              ),
+              trailing: Row(mainAxisSize: MainAxisSize.min, children: actions),
+              centerMiddle: true,
+              middleSpacing: 8,
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class BarButton extends StatelessWidget {
+  const BarButton(this.icon, this.label, this.onTap, {super.key});
+  final IconData icon;
+  final String label;
+  final VoidCallback onTap;
+  @override
+  Widget build(BuildContext context) => IconButton(onPressed: onTap, tooltip: label, icon: Icon(icon));
+}
+
+class BackTo extends StatelessWidget {
+  const BackTo(this.label, this.onTap, {super.key});
+  final String label;
+  final VoidCallback onTap;
+  @override
+  Widget build(BuildContext context) => TextButton(
+    onPressed: onTap,
+    style: TextButton.styleFrom(foregroundColor: Colors.white, padding: const EdgeInsets.symmetric(horizontal: 8)),
+    child: Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        const Icon(Icons.arrow_back_ios_new, size: 18),
+        const SizedBox(width: 4),
+        Text(label, style: const TextStyle(fontSize: 16)),
+      ],
+    ),
+  );
+}
+
+class Segments extends StatelessWidget {
+  const Segments(this.labels, this.index, this.onTap, {super.key});
+  final List<String> labels;
+  final int index;
+  final ValueChanged<int> onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final look = Look.of(context);
+    return Container(
+      height: 36,
+      decoration: BoxDecoration(
+        color: look.row,
+        border: Border.all(color: look.line),
+        borderRadius: BorderRadius.circular(8),
+      ),
+      child: Row(
+        children: [
+          for (final (i, l) in labels.indexed)
+            Expanded(
+              child: Semantics(
+                button: true,
+                selected: i == index,
+                child: GestureDetector(
+                  behavior: HitTestBehavior.opaque,
+                  onTap: () => onTap(i),
+                  child: Container(
+                    margin: const EdgeInsets.all(2),
+                    alignment: Alignment.center,
+                    decoration: BoxDecoration(color: i == index ? look.accent : null, borderRadius: BorderRadius.circular(6)),
+                    child: Text(
+                      l,
+                      style: TextStyle(
+                        fontSize: 14,
+                        fontWeight: i == index ? FontWeight.w600 : FontWeight.w400,
+                        color: i == index ? (look.dark ? Colors.black : Colors.white) : look.text,
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+const libraryIcons = {
+  'manga': Icons.auto_stories_outlined,
+  'novel': Icons.menu_book_outlined,
+  'art': Icons.palette_outlined,
+  'book': Icons.book_outlined,
+  'game': Icons.sports_esports_outlined,
+  'card': Icons.style_outlined,
+  'console': Icons.videogame_asset_outlined,
+  'cable': Icons.cable_outlined,
+  'film': Icons.movie_outlined,
+  'music': Icons.album_outlined,
+  'figure': Icons.toys_outlined,
+  'magazine': Icons.newspaper_outlined,
+  'star': Icons.star_outline,
+};
+IconData libraryIcon(String name) => libraryIcons[name] ?? Icons.folder_outlined;
+
+const _covers = [
+  Color(0xFF8A3B32),
+  Color(0xFF2F5673),
+  Color(0xFF4B6043),
+  Color(0xFF6B4A6E),
+  Color(0xFF8C6A2F),
+  Color(0xFF3E4A59),
+  Color(0xFF7A4B2E),
+  Color(0xFF2F6B66),
+  Color(0xFF9A5A5A),
+  Color(0xFF55517A),
+];
+
+/// The saved cover, or a plain typeset one until a cover is found.
+class Cover extends StatelessWidget {
+  const Cover(this.item, {super.key, required this.width});
+  final Item item;
+  final double width;
+
+  @override
+  Widget build(BuildContext context) {
+    final app = AppScope.of(context);
+    final height = width * app.libraryOf(item).coverRatio;
+    final color = _covers[item.group.codeUnits.fold(0, (a, b) => (a * 31 + b) & 0xFFFF) % _covers.length];
+    final plain = Container(
+      color: color,
+      padding: EdgeInsets.all(width * .09),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Expanded(
+            child: Text(
+              item.isCard ? item.title : item.group,
+              maxLines: 4,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(color: Colors.white, fontSize: width * .135, height: 1.15, fontWeight: FontWeight.w600),
+            ),
+          ),
+          if (item.volume != null)
+            Text(
+              volumeText(item.volume!),
+              style: TextStyle(color: Colors.white, fontSize: width * .3, height: 1, fontWeight: FontWeight.w700),
+            )
+          else if (item.platform.isNotEmpty && width > 60)
+            Text(
+              item.platform,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(color: Colors.white70, fontSize: width * .1),
+            ),
+        ],
+      ),
+    );
+    return ClipRRect(
+      borderRadius: BorderRadius.circular(3),
+      child: SizedBox(
+        width: width,
+        height: height,
+        child: MediaQuery.withNoTextScaling(
+          child: item.cover.isEmpty
+              ? plain
+              : FutureBuilder(
+                  future: app.cover(item.cover),
+                  builder: (context, got) => got.hasData
+                      ? Image.memory(
+                          got.data!,
+                          fit: BoxFit.cover,
+                          gaplessPlayback: true,
+                          cacheWidth: (width * MediaQuery.devicePixelRatioOf(context)).round(),
+                          errorBuilder: (_, _, _) => plain,
+                        )
+                      : plain,
+                ),
+        ),
+      ),
+    );
+  }
+}
+
+class Stars extends StatelessWidget {
+  const Stars(this.rating, {super.key, this.size = 14, this.onTap});
+  final int? rating;
+  final double size;
+  final ValueChanged<int>? onTap;
+  @override
+  Widget build(BuildContext context) {
+    final look = Look.of(context);
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        for (var n = 1; n <= 5; n++)
+          GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onTap: onTap == null ? null : () => onTap!(n),
+            child: Padding(
+              padding: EdgeInsets.symmetric(horizontal: onTap == null ? 0 : 4, vertical: onTap == null ? 0 : 6),
+              child: Icon(
+                n <= (rating ?? 0) ? Icons.star : Icons.star_border,
+                size: size,
+                color: n <= (rating ?? 0) ? const Color(0xFFE0533D) : look.dim,
+              ),
+            ),
+          ),
+      ],
+    );
+  }
+}
+
+/// Reading or playing state as a small label, only when there is something to say.
+class StatusMark extends StatelessWidget {
+  const StatusMark(this.item, {super.key});
+  final Item item;
+  @override
+  Widget build(BuildContext context) {
+    final look = Look.of(context);
+    if (item.needsReview) {
+      return Text(
+        'Needs details',
+        style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: look.dark ? const Color(0xFFFFB454) : const Color(0xFFB25B00)),
+      );
+    }
+    if (item.status == 'unread') return const SizedBox.shrink();
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Icon(item.status == 'done' ? Icons.check : Icons.bookmark, size: 15, color: look.accent),
+        const SizedBox(width: 3),
+        Text(AppScope.of(context).libraryOf(item).status(item.status), style: TextStyle(fontSize: 13, color: look.accent)),
+      ],
+    );
+  }
+}
+
+/// Runs something that may fail and says so. True if it worked.
+Future<bool> attempt(BuildContext context, Future<void> Function() work) async {
+  final messenger = ScaffoldMessenger.of(context);
+  try {
+    await work();
+    return true;
+  } catch (e) {
+    messenger.showSnackBar(SnackBar(content: Text('$e')));
+    return false;
+  }
+}
+
+Future<T?> pick<T>(BuildContext context, String title, Map<T, String> options, T current) => showDialog<T>(
+  context: context,
+  builder: (c) => SimpleDialog(
+    title: Text(title, style: const TextStyle(fontSize: 18)),
+    children: [
+      for (final e in options.entries)
+        SimpleDialogOption(
+          onPressed: () => Navigator.pop(c, e.key),
+          padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 13),
+          child: Row(
+            children: [
+              Expanded(child: Text(e.value, style: const TextStyle(fontSize: 16))),
+              if (e.key == current) Icon(Icons.check, size: 20, color: Look.of(context).accent),
+            ],
+          ),
+        ),
+    ],
+  ),
+);
+
+/// Why is there more than one? Returns false if the person backed out.
+Future<bool> askWhy(BuildContext context, AppState app, Item item) async {
+  final v = await pick(context, 'Why more than one?', duplicateNames, item.duplicate);
+  if (v == null || !context.mounted) return false;
+  return attempt(context, () => app.edit(item.id, {'duplicate': v}));
+}
+
+/// Add a second copy and note whether it was meant.
+Future<void> addAnother(BuildContext context, AppState app, Item item) async {
+  if (app.libraryOf(item).isCard) {
+    await attempt(context, () => app.addCopy(item.id, DateTime.now()));
+    return;
+  }
+  final v = await pick(context, 'Add another copy', const {'wanted': 'I wanted a second copy', 'accident': 'Bought by accident'}, item.duplicate);
+  if (v == null || !context.mounted) return;
+  await attempt(context, () async {
+    await app.addCopy(item.id, DateTime.now());
+    await app.edit(item.id, {'duplicate': v});
+  });
+}

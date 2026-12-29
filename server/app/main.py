@@ -1,0 +1,677 @@
+import hashlib
+import hmac
+import logging
+import os
+import re
+import threading
+import time
+from contextlib import asynccontextmanager
+from datetime import date
+from io import BytesIO
+from pathlib import Path
+
+import httpx
+from fastapi import Depends, FastAPI, HTTPException, Request
+from fastapi.middleware.gzip import GZipMiddleware
+from fastapi.responses import FileResponse, JSONResponse
+from PIL import Image
+from pydantic import BaseModel, Field
+
+from . import backup, codes, db, keys, lookup
+
+TOKEN = os.environ.get("API_TOKEN", "")
+log = logging.getLogger("uvicorn.error")
+WEB = Path(__file__).parent / "web"
+
+
+@asynccontextmanager
+async def lifespan(_: FastAPI):
+    if len(TOKEN) < 16:
+        raise RuntimeError("Set API_TOKEN in .env to a random value of at least 16 characters")
+    db.init()
+    backup.start()
+    threading.Thread(target=catch_up_loop, daemon=True, name="catch-up").start()
+    yield
+
+
+app = FastAPI(title="Personal Library", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+app.add_middleware(GZipMiddleware, minimum_size=1000)
+
+
+def auth(request: Request):
+    given = request.headers.get("authorization", "").removeprefix("Bearer ") or request.query_params.get("t", "")
+    if not hmac.compare_digest(given.encode(), TOKEN.encode()):
+        raise HTTPException(401, "Wrong or missing access key")
+
+
+Auth = Depends(auth)
+
+
+class ItemIn(BaseModel):
+    library_id: str | None = None
+    title: str | None = Field(None, min_length=1)
+    subtitle: str | None = None
+    series: str | None = None
+    volume: float | None = None
+    creators: str | None = None
+    publisher: str | None = None
+    platform: str | None = None
+    language: str | None = None
+    released: str | None = None
+    pages: int | None = None
+    description: str | None = None
+    status: str | None = None
+    rating: int | None = Field(None, ge=1, le=5)
+    started_on: date | None = None
+    finished_on: date | None = None
+    notes: str | None = None
+    tags: str | None = None
+    needs_review: bool | None = None
+    duplicate: str | None = None
+    number: str | None = None
+    finish: str | None = None
+    cover_url: str | None = None
+    code: str | None = None
+    acquired_on: date | None = None
+
+
+class CopyIn(BaseModel):
+    acquired_on: date | None = None
+    completeness: str | None = None
+    region: str | None = None
+    location: str | None = None
+    note: str | None = None
+
+
+class ScanIn(BaseModel):
+    code: str
+    library: str = ""
+    on: date | None = None
+    add: bool = True
+
+
+class LibraryIn(BaseModel):
+    name: str | None = Field(None, min_length=1, max_length=60)
+    format: str | None = None
+    icon: str | None = None
+    view: str | None = None
+    sorts: list[str] | None = None
+
+
+class MoveIn(BaseModel):
+    ids: list[str]
+    library_id: str
+
+
+ITEM_FIELDS = set(ItemIn.model_fields) - {"code", "acquired_on"}
+TRUSTED = "UPCitemdb"  # shop pictures come from many hosts, so accept any from this source
+
+
+def check(body) -> dict:
+    data = body.model_dump(exclude_unset=True, mode="json")
+    for key, allowed in (("format", db.FORMATS), ("view", db.VIEWS), ("status", db.STATUSES), ("completeness", db.COMPLETENESS), ("duplicate", db.DUPLICATE)):
+        if data.get(key) is not None and data[key] not in allowed:
+            raise HTTPException(422, f"{key} must be one of: {', '.join(filter(None, allowed))}")
+    for key in ("library_id", "title", "status", "name", "format", "view"):
+        if key in data and data[key] is None:
+            raise HTTPException(422, f"{key} cannot be empty")
+    return data
+
+
+def library(con, library_id: str) -> dict:
+    row = con.execute("SELECT * FROM libraries WHERE id=?", (library_id,)).fetchone()
+    if not row:
+        raise HTTPException(422, "That library no longer exists")
+    return as_library(row)
+
+
+def as_library(row) -> dict:
+    return {**dict(row), "sorts": row["sorts"].split()}
+
+
+def libraries(con) -> list[dict]:
+    return [as_library(r) for r in con.execute("SELECT * FROM libraries ORDER BY position")]
+
+
+def route(con, kind: str) -> dict:
+    """Where a scan goes on its own: the library that asked for this kind, else one of the same format."""
+    libs = libraries(con)
+    return next((x for x in libs if kind in x["sorts"]), None) or next(
+        (x for x in libs if x["format"] == db.KINDS[kind]), libs[0])
+
+
+def hint(lib: dict | None) -> str:
+    """What the lookup should expect when the person already picked a library."""
+    if not lib:
+        return ""
+    return next(iter(lib["sorts"]), {"print": "", "game": "game", "card": "mtg", "hardware": "console"}[lib["format"]])
+
+
+def full(con, item_id: str) -> dict:
+    row = con.execute("SELECT * FROM items WHERE id=?", (item_id,)).fetchone()
+    if not row:
+        raise HTTPException(404, "No such item")
+    d = dict(row)
+    d["copies"] = [dict(r) for r in con.execute("SELECT * FROM copies WHERE item_id=? ORDER BY acquired_on", (item_id,))]
+    d["barcodes"] = [r["code"] for r in con.execute("SELECT code FROM barcodes WHERE item_id=?", (item_id,))]
+    return d
+
+
+def add_copy(con, item_id: str, on=None, **kw) -> None:
+    cols = {"id": db.new_id(), "item_id": item_id, "acquired_on": on, **{k: v for k, v in kw.items() if v is not None}}
+    con.execute(f"INSERT INTO copies({','.join(cols)}) VALUES({','.join('?' * len(cols))})", list(cols.values()))
+
+
+def insert(con, details: dict, library_id: str, code="", on=None) -> str:
+    item_id, t = db.new_id(), db.now()
+    cols = {k: v for k, v in details.items() if k in ITEM_FIELDS | {"source"} and v is not None}
+    cols |= {"id": item_id, "library_id": library_id, "created_at": t, "updated_at": t}
+    con.execute(f"INSERT INTO items({','.join(cols)}) VALUES({','.join('?' * len(cols))})", list(cols.values()))
+    if code:
+        con.execute("INSERT INTO barcodes VALUES(?,?)", (code, item_id))
+    add_copy(con, item_id, on or date.today().isoformat())
+    return item_id
+
+
+def same_without_barcode(con, d: dict, library_id: str) -> str | None:
+    """An item typed in or imported has no barcode yet. Recognise it by name instead of adding a double."""
+    row = con.execute(
+        """SELECT id FROM items WHERE library_id=? AND plain(coalesce(nullif(series,''),title))=plain(?) AND volume IS ?
+           AND platform=? AND NOT EXISTS(SELECT 1 FROM barcodes b WHERE b.item_id=items.id)""",
+        (library_id, d["series"] or d["title"], d["volume"], d["platform"])).fetchone()
+    return row["id"] if row else None
+
+
+def similar(con, d: dict, library_id: str) -> str:
+    """A title close enough that it may be the same thing under another name, for the person to judge."""
+    words = lambda t: set(re.findall(r"\w+", t.casefold())) - {"the", "a", "of", "and", "edition"}
+    mine = words(d["title"])
+    for row in con.execute("SELECT title FROM items WHERE library_id=? AND platform=? AND platform<>''", (library_id, d["platform"])):
+        other = words(row["title"])
+        if len(mine & other) >= 0.6 * len(mine | other):
+            return row["title"]
+    return ""
+
+
+def fill_blanks(con, item_id: str, details: dict) -> None:
+    """Add what a lookup knows without touching anything the person already has."""
+    cur = con.execute("SELECT * FROM items WHERE id=?", (item_id,)).fetchone()
+    new = {k: v for k, v in details.items() if k in ITEM_FIELDS and v and not cur[k] and k not in ("series", "volume")}
+    if cur["cover"]:
+        new.pop("cover_url", None)
+    if new:
+        new["updated_at"] = db.now()
+        con.execute(f"UPDATE items SET {','.join(f'{k}=?' for k in new)} WHERE id=?", [*new.values(), item_id])
+
+
+COVER_HOSTS = re.compile(r"(^|\.)(google\.com|googleusercontent\.com|openlibrary\.org|archive\.org|igdb\.com|scryfall\.io|tcgdex\.net|openbd\.jp|hanmoto\.com)$")
+
+
+def fetch_cover(url: str, trusted=False) -> str:
+    """Save a cover locally so the library keeps working if the source disappears."""
+    if not url.startswith("https://") or not (trusted or COVER_HOSTS.search(httpx.URL(url).host)):
+        return ""
+    try:
+        r = httpx.get(url, timeout=12, headers=lookup.UA, follow_redirects=True)
+    except httpx.HTTPError:
+        return ""
+    if r.status_code != 200 or not 1000 < len(r.content) < 12_000_000:
+        return ""
+    try:
+        img = Image.open(BytesIO(r.content)).convert("RGB")
+    except (OSError, ValueError, Image.DecompressionBombError):
+        return ""
+    img.thumbnail((480, 720))  # enough for the largest size the app draws
+    out = BytesIO()
+    img.save(out, "WEBP", quality=80)
+    # Named by content, so a cover never changes and phones and backups keep it forever.
+    name = hashlib.sha256(out.getvalue()).hexdigest()[:20] + ".webp"
+    (db.COVERS / name).write_bytes(out.getvalue())
+    return name
+
+
+def duplicates(con) -> list[str]:
+    """Items with a second copy, or listed twice under names that amount to the same thing.
+    Cards are left out: several of one card is a playset, not a mistake."""
+    groups: dict[tuple, list] = {}
+    for r in con.execute("""SELECT id,library_id,title,series,volume,platform,duplicate,
+                            (SELECT count(*) FROM copies c WHERE c.item_id=items.id) copies FROM items
+                            WHERE library_id NOT IN (SELECT id FROM libraries WHERE format='card')"""):
+        name = r["title"] if r["volume"] is None else r["series"] or r["title"]
+        groups.setdefault((r["library_id"], db.plain(name), r["volume"], r["platform"]), []).append(r)
+    return [r["id"] for g in groups.values() for r in g if (len(g) > 1 or r["copies"] > 1) and r["duplicate"] != "no"]
+
+
+@app.get("/api/health")
+def health():
+    return {"ok": True, "app": "library"}
+
+
+@app.get("/api/summary", dependencies=[Auth])
+def summary():
+    with db.session() as con:
+        counts = {r[0]: r[1] for r in con.execute("SELECT library_id,count(*) FROM items GROUP BY library_id")}
+        libs = libraries(con)
+        twice = len(duplicates(con))
+        review = con.execute("SELECT count(*) FROM items WHERE needs_review=1").fetchone()[0]
+    return dict(libraries=[{**x, "count": counts.get(x["id"], 0)} for x in libs], needs_review=review, duplicates=twice,
+                keys=keys.status(), backup=backup.state(),
+                backups=[dict(name=f.name, bytes=f.stat().st_size) for f in backup.files()[:10]])
+
+
+ROW = """id,library_id,title,subtitle,series,volume,creators,publisher,platform,released,pages,cover,needs_review,
+            status,rating,started_on,finished_on,tags,duplicate,number,finish,created_at,updated_at,
+            (SELECT group_concat(code,' ') FROM barcodes b WHERE b.item_id=items.id) barcodes,
+            (SELECT count(*) FROM copies c WHERE c.item_id=items.id) copies,
+            (SELECT max(acquired_on) FROM copies c WHERE c.item_id=items.id) acquired_on,
+            (SELECT completeness FROM copies c WHERE c.item_id=items.id ORDER BY acquired_on LIMIT 1) completeness"""
+SORTS = {"title": "CASE WHEN series='' OR number<>'' THEN title ELSE series END COLLATE NOCASE, volume, title COLLATE NOCASE",
+         "added": "acquired_on DESC, created_at DESC", "creator": "creators COLLATE NOCASE, series, volume",
+         "finished": "finished_on DESC"}
+
+
+@app.get("/api/items", dependencies=[Auth])
+def items(library="", q="", sort="title", review: bool = False, duplicate: bool = False, limit: int = 200, offset: int = 0):
+    where, args = ["1=1"], []
+    if library:
+        where.append("library_id=?")
+        args.append(library)
+    if review:
+        where.append("needs_review=1")
+    for word in q.split():
+        where.append("(title||' '||subtitle||' '||series||' '||creators||' '||platform||' '||number||' '||tags||' '||publisher LIKE ? "
+                     "OR EXISTS(SELECT 1 FROM barcodes b WHERE b.item_id=items.id AND b.code LIKE ?))")
+        args += [f"%{word}%"] * 2
+    with db.session() as con:
+        if duplicate:
+            twice = duplicates(con)
+            where.append(f"id IN ({','.join('?' * len(twice))})")
+            args += twice
+        sql = " AND ".join(where)
+        total = con.execute(f"SELECT count(*) FROM items WHERE {sql}", args).fetchone()[0]
+        rows = con.execute(
+            f"SELECT {ROW} FROM items WHERE {sql} ORDER BY {SORTS.get(sort, SORTS['title'])} LIMIT ? OFFSET ?",
+            args + [min(limit, 1000), offset]).fetchall()
+    return {"total": total, "items": [dict(r) for r in rows]}
+
+
+@app.get("/api/sync", dependencies=[Auth])
+def sync(epoch="", since: int = 0):
+    """Only what changed since the phone last asked. A restored backup has a new epoch and starts over."""
+    with db.session() as con:
+        here = con.execute("SELECT value FROM meta WHERE key='epoch'").fetchone()[0]
+        since = since if epoch == here else 0
+        rev = con.execute("SELECT coalesce(max(rev),0) FROM changes").fetchone()[0]
+        changed = "SELECT item_id FROM changes WHERE rev>?"
+        rows = con.execute(f"SELECT {ROW} FROM items WHERE id IN ({changed})", (since,)).fetchall()
+        gone = con.execute(f"{changed} EXCEPT SELECT id FROM items", (since,)).fetchall() if since else []
+        libs = libraries(con)
+    return {"libraries": libs, "epoch": here, "rev": rev, "full": since == 0, "items": [dict(r) for r in rows], "deleted": [r[0] for r in gone]}
+
+
+@app.get("/api/items/{item_id}", dependencies=[Auth])
+def item(item_id: str):
+    with db.session() as con:
+        return full(con, item_id)
+
+
+@app.post("/api/items", dependencies=[Auth], status_code=201)
+def create(body: ItemIn):
+    data = check(body)
+    if not data.get("title") or not data.get("library_id"):
+        raise HTTPException(422, "title and library_id are required")
+    code = codes.normalize(data.pop("code", None) or "")
+    on = data.pop("acquired_on", None)
+    with db.session() as con:
+        library(con, data["library_id"])
+        if code and (hit := con.execute("SELECT item_id FROM barcodes WHERE code=?", (code,)).fetchone()):
+            raise HTTPException(409, f"That barcode already belongs to an item ({hit['item_id']})")
+        item_id = insert(con, {"source": "Manual", **data}, data["library_id"], code, on)
+    save_cover(item_id)
+    return item(item_id)
+
+
+def save_cover(item_id: str) -> None:
+    with db.session() as con:
+        row = con.execute("SELECT cover_url, source FROM items WHERE id=?", (item_id,)).fetchone()
+    if row["cover_url"] and (name := fetch_cover(row["cover_url"], row["source"] == TRUSTED)):
+        with db.session() as con:
+            con.execute("UPDATE items SET cover=?, cover_url='' WHERE id=?", (name, item_id))
+
+
+@app.patch("/api/items/{item_id}", dependencies=[Auth])
+def update(item_id: str, body: ItemIn):
+    data = check(body)
+    code = data.pop("code", None)
+    data.pop("acquired_on", None)
+    today = date.today().isoformat()
+    with db.session() as con:
+        cur = full(con, item_id)
+        if "library_id" in data:
+            library(con, data["library_id"])
+        # Marking something as reading or finished fills in the date unless one was given.
+        if data.get("status") == "in_progress" and not cur["started_on"]:
+            data.setdefault("started_on", today)
+        if data.get("status") == "done" and cur["status"] != "done":
+            data.setdefault("finished_on", today)
+        data["updated_at"] = db.now()
+        con.execute(f"UPDATE items SET {','.join(f'{k}=?' for k in data)} WHERE id=?", [*data.values(), item_id])
+        if code and (code := codes.normalize(code)):
+            con.execute("INSERT OR IGNORE INTO barcodes VALUES(?,?)", (code, item_id))
+    if data.get("cover_url"):
+        save_cover(item_id)
+    return item(item_id)
+
+
+@app.delete("/api/items/{item_id}", dependencies=[Auth], status_code=204)
+def delete(item_id: str):
+    with db.session() as con:
+        cover = full(con, item_id)["cover"]
+        con.execute("DELETE FROM items WHERE id=?", (item_id,))
+        shared = con.execute("SELECT 1 FROM items WHERE cover=?", (cover,)).fetchone()
+    if cover and not shared:
+        (db.COVERS / cover).unlink(missing_ok=True)
+
+
+@app.post("/api/items/{item_id}/copies", dependencies=[Auth], status_code=201)
+def copy_add(item_id: str, body: CopyIn):
+    data = check(body)
+    with db.session() as con:
+        full(con, item_id)
+        add_copy(con, item_id, data.pop("acquired_on", None) or date.today().isoformat(), **data)
+        return full(con, item_id)
+
+
+@app.patch("/api/copies/{copy_id}", dependencies=[Auth])
+def copy_update(copy_id: str, body: CopyIn):
+    data = check(body)
+    with db.session() as con:
+        row = con.execute("SELECT item_id FROM copies WHERE id=?", (copy_id,)).fetchone()
+        if not row:
+            raise HTTPException(404, "No such copy")
+        if data:
+            con.execute(f"UPDATE copies SET {','.join(f'{k}=?' for k in data)} WHERE id=?", [*data.values(), copy_id])
+        return full(con, row["item_id"])
+
+
+@app.delete("/api/copies/{copy_id}", dependencies=[Auth])
+def copy_delete(copy_id: str):
+    with db.session() as con:
+        row = con.execute("SELECT item_id FROM copies WHERE id=?", (copy_id,)).fetchone()
+        if not row:
+            raise HTTPException(404, "No such copy")
+        if len(full(con, row["item_id"])["copies"]) == 1:
+            raise HTTPException(409, "This is the only copy. Delete the item instead.")
+        con.execute("DELETE FROM copies WHERE id=?", (copy_id,))
+        return full(con, row["item_id"])
+
+
+@app.post("/api/scan", dependencies=[Auth])
+def scan(body: ScanIn):
+    """result: added | owned | review (saved, needs a title) | found | not_found | not_a_product.
+    Scanning the same thing twice never adds it twice, so the phone can safely resend."""
+    code = codes.normalize(body.code)
+    if not code or codes.is_japanese_price_code(code):
+        return {"result": "not_a_product", "code": body.code}
+
+    def owned(con):
+        hit = con.execute("SELECT item_id FROM barcodes WHERE code=?", (code,)).fetchone()
+        return {"result": "owned", "code": code, "item": full(con, hit["item_id"])} if hit else None
+
+    with db.session() as con:
+        if hit := owned(con):
+            return hit
+        # Picking a library beats guessing. If it was removed meanwhile, guess after all.
+        chosen = next((x for x in libraries(con) if x["id"] == body.library), None)
+        details, busy = lookup.by_code(con, code, hint(chosen))
+        kind = details["kind"] if details else guess(code)
+        home_id = (chosen or route(con, kind))["id"]
+    close = ""
+    if codes.is_card(code) and not details and not busy:
+        return {"result": "no_card", "code": code}  # a mistyped number, so there is nothing to keep
+    if details and not codes.is_card(code):
+        with db.session() as con:
+            if match := same_without_barcode(con, details, home_id):
+                con.execute("INSERT OR IGNORE INTO barcodes VALUES(?,?)", (code, match))
+                fill_blanks(con, match, details)
+            else:
+                close = similar(con, details, home_id)
+        if match:
+            save_cover(match)
+            with db.session() as con:
+                return owned(con)
+    if not body.add:
+        return {"result": "found" if details else "not_found", "code": code, "details": details, "busy": busy, "similar": close}
+    on = body.on.isoformat() if body.on else None
+    with db.session() as con:
+        con.execute("BEGIN IMMEDIATE")
+        if hit := owned(con):
+            return hit
+        item_id = insert(con, details or dict(title=f"Unknown item {code}", needs_review=1, source=""), home_id, code, on)
+    save_cover(item_id)
+    return {"result": "added" if details else "review", "code": code, "busy": busy, "similar": close, "item": item(item_id)}
+
+
+def guess(code: str) -> str:
+    if codes.is_card(code):
+        return "mtg" if code.startswith("mtg:") else "pokemon"
+    return "book" if codes.is_isbn(code) else "game"
+
+
+def fill(item_id: str) -> tuple[bool, bool]:
+    """Look an unknown item up again. Returns (found, was_busy)."""
+    with db.session() as con:
+        code = con.execute("SELECT code FROM barcodes WHERE item_id=?", (item_id,)).fetchone()
+        details, busy = lookup.by_code(con, code["code"]) if code else (None, False)
+        if details:
+            cols = {k: v for k, v in details.items() if k in ITEM_FIELDS | {"source"} and v is not None}
+            cols |= {"needs_review": 0, "updated_at": db.now()}
+            # It may have been put in a library by guesswork. If so, now it can go to the right one.
+            if full(con, item_id)["library_id"] == route(con, guess(code["code"]))["id"]:
+                cols["library_id"] = route(con, details["kind"])["id"]
+            con.execute(f"UPDATE items SET {','.join(f'{k}=?' for k in cols)} WHERE id=?", [*cols.values(), item_id])
+    if details:
+        save_cover(item_id)
+    return bool(details), busy
+
+
+@app.post("/api/items/{item_id}/retry", dependencies=[Auth])
+def retry(item_id: str):
+    found, busy = fill(item_id)
+    if not found:
+        raise HTTPException(503 if busy else 404, "The lookup service is busy. It will be tried again on its own."
+                            if busy else "Still no match for that barcode")
+    return item(item_id)
+
+
+def enrich(pause=1.5) -> None:
+    """Give imported or typed items the cover and details they came without, a few hundred an hour at most."""
+    with db.session() as con:
+        books = con.execute(
+            """SELECT i.id, min(b.code) code FROM items i JOIN barcodes b ON b.item_id=i.id
+               WHERE cover='' AND cover_url='' AND needs_review=0 AND (b.code LIKE '97%' OR b.code LIKE 'mtg:%' OR b.code LIKE 'pkm:%')
+               AND NOT EXISTS(SELECT 1 FROM lookup_cache c WHERE c.code=b.code) GROUP BY i.id LIMIT 400""").fetchall()
+        games = con.execute(
+            """SELECT i.id, i.title, i.platform FROM items i JOIN libraries l ON l.id=i.library_id AND l.format='game'
+               WHERE cover='' AND cover_url='' AND needs_review=0
+               AND NOT EXISTS(SELECT 1 FROM lookup_cache c WHERE c.code='title:'||i.id) LIMIT 400""").fetchall()
+    for row in books:
+        with db.session() as con:
+            details, _ = lookup.by_code(con, row["code"])
+            if details:
+                fill_blanks(con, row["id"], details)
+        if details:
+            save_cover(row["id"])
+        time.sleep(pause)
+    if not keys.status()["igdb"]["on"]:
+        return
+    for row in games:
+        try:
+            with db.session() as con:
+                found = lookup.by_title(con, row["title"], "game")
+        except lookup.SourceBusy:
+            return
+        match = next((g for g in found if db.plain(g["title"]) == db.plain(row["title"])), None)
+        with db.session() as con:
+            if match:
+                fill_blanks(con, row["id"], {**match, "platform": ""})
+            con.execute("INSERT OR REPLACE INTO lookup_cache VALUES(?,?,?)", (f"title:{row['id']}", "null", db.now()))
+        if match:
+            save_cover(row["id"])
+        time.sleep(pause)
+
+
+def catch_up(pause=12.0) -> None:
+    """Finish what a busy service or bad connection left undone. The free game lookup allows
+    6 a minute and 100 a day, so a big scanning session completes itself over the next days."""
+    with db.session() as con:
+        unknown = [r[0] for r in con.execute(
+            """SELECT i.id FROM items i JOIN barcodes b ON b.item_id=i.id WHERE needs_review=1 AND source=''
+               AND NOT EXISTS(SELECT 1 FROM lookup_cache c WHERE c.code=b.code) ORDER BY i.created_at""")]
+        bare = [r[0] for r in con.execute("SELECT id FROM items WHERE cover='' AND cover_url<>'' LIMIT 50")]
+    for item_id in bare:
+        save_cover(item_id)
+    for item_id in unknown:
+        if fill(item_id)[1]:
+            break
+        time.sleep(pause)
+
+
+def catch_up_loop() -> None:
+    first = True
+    while True:
+        time.sleep(60 if first else 900)
+        first = False
+        try:
+            catch_up()
+            enrich()
+        except Exception:
+            log.exception("catch-up failed, will try again")
+
+
+@app.get("/api/search", dependencies=[Auth])
+def search(q: str, library_id: str):
+    with db.session() as con:
+        try:
+            return {"results": lookup.by_title(con, q, hint(library(con, library_id)))}
+        except lookup.SourceBusy as e:
+            raise HTTPException(503, str(e)) from e
+
+
+@app.get("/api/cardsets", dependencies=[Auth])
+def cardsets(game: str):
+    if game not in ("mtg", "pkm"):
+        raise HTTPException(422, "game must be mtg or pkm")
+    with db.session() as con:
+        try:
+            return {"sets": lookup.card_sets(con, game)}
+        except lookup.SourceBusy as e:
+            raise HTTPException(503, str(e)) from e
+
+
+@app.post("/api/items/move", dependencies=[Auth])
+def move(body: MoveIn):
+    with db.session() as con:
+        library(con, body.library_id)
+        con.executemany("UPDATE items SET library_id=?, updated_at=? WHERE id=?",
+                        [(body.library_id, db.now(), i) for i in body.ids])
+    return {"moved": len(body.ids)}
+
+
+def store_library(con, library_id: str, data: dict) -> None:
+    """Each kind of scan is sorted into one library, so claiming it here releases it elsewhere."""
+    if data.get("sorts") is not None:
+        if unknown := set(data["sorts"]) - set(db.KINDS):
+            raise HTTPException(422, f"unknown kind: {', '.join(sorted(unknown))}")
+        for other in libraries(con):
+            left = [k for k in other["sorts"] if k not in data["sorts"]]
+            con.execute("UPDATE libraries SET sorts=? WHERE id=?", (" ".join(left), other["id"]))
+        data["sorts"] = " ".join(data["sorts"])
+    con.execute(f"UPDATE libraries SET {','.join(f'{k}=?' for k in data)} WHERE id=?", [*data.values(), library_id])
+
+
+@app.post("/api/libraries", dependencies=[Auth], status_code=201)
+def library_add(body: LibraryIn):
+    data = {k: v for k, v in check(body).items() if v is not None}
+    if not data.get("name") or not data.get("format"):
+        raise HTTPException(422, "name and format are required")
+    with db.session() as con:
+        library_id = db.new_id()
+        con.execute("INSERT INTO libraries(id,name,format,position) SELECT ?,?,?,coalesce(max(position),0)+1 FROM libraries",
+                    (library_id, data["name"], data["format"]))
+        store_library(con, library_id, data)
+        return library(con, library_id)
+
+
+@app.put("/api/libraries/order", dependencies=[Auth])
+def library_order(ids: list[str]):
+    with db.session() as con:
+        con.executemany("UPDATE libraries SET position=? WHERE id=?", [(n, i) for n, i in enumerate(ids)])
+        return {"libraries": libraries(con)}
+
+
+@app.patch("/api/libraries/{library_id}", dependencies=[Auth])
+def library_update(library_id: str, body: LibraryIn):
+    data = {k: v for k, v in check(body).items() if v is not None}
+    with db.session() as con:
+        library(con, library_id)
+        if data:
+            store_library(con, library_id, data)
+        return library(con, library_id)
+
+
+@app.delete("/api/libraries/{library_id}", dependencies=[Auth])
+def library_delete(library_id: str, move_to=""):
+    """Removing a library never deletes what is in it."""
+    with db.session() as con:
+        library(con, library_id)
+        if len(libraries(con)) == 1:
+            raise HTTPException(409, "You need at least one library")
+        if con.execute("SELECT 1 FROM items WHERE library_id=?", (library_id,)).fetchone():
+            if not move_to or move_to == library_id:
+                raise HTTPException(409, "Choose where its items should go")
+            library(con, move_to)
+            con.execute("UPDATE items SET library_id=?, updated_at=? WHERE library_id=?", (move_to, db.now(), library_id))
+        con.execute("DELETE FROM libraries WHERE id=?", (library_id,))
+        return {"libraries": libraries(con)}
+
+
+@app.put("/api/keys/{service}", dependencies=[Auth])
+def key_save(service: str, values: dict[str, str]):
+    """Check a key with its service, then save it. Empty values remove it."""
+    names = keys.SERVICES.get(service)
+    if not names or set(values) != set(names):
+        raise HTTPException(422, "Fill in every box")
+    values = {k: v.strip() for k, v in values.items()}
+    checked = True
+    if any(values.values()):
+        if not all(values.values()):
+            raise HTTPException(422, "Fill in every box")
+        try:
+            checked = keys.verify(service, values)
+        except keys.Rejected as e:
+            raise HTTPException(422, str(e)) from e
+        with db.session() as con:  # a better source may know what the others didn't
+            con.execute("DELETE FROM lookup_cache")
+    keys.save(values)
+    lookup.forget_session()
+    return {"checked": checked, "keys": keys.status()}
+
+
+@app.get("/api/covers/{name}", dependencies=[Auth])
+def cover(name: str):
+    path = db.COVERS / Path(name).name
+    if not path.is_file():
+        raise HTTPException(404)
+    return FileResponse(path, headers={"Cache-Control": "private, max-age=31536000, immutable"})
+
+
+@app.post("/api/backup", dependencies=[Auth])
+def backup_now():
+    r = backup.run()
+    return JSONResponse(r, 200 if r["ok"] else 500)
+
+
+@app.get("/")
+def home():
+    return FileResponse(WEB / "index.html")

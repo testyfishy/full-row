@@ -1,0 +1,369 @@
+"""Turn a barcode or title into catalog details, using free sources in order."""
+import html
+import json
+import re
+import time
+from urllib.parse import quote
+
+import httpx
+
+from . import codes, keys
+
+UA = {"User-Agent": "PersonalLibrary/1.0 (+https://github.com/testyfishy/personal-library)"}
+_igdb = {"token": "", "until": 0.0}
+
+
+def forget_session() -> None:
+    """After a key change, sign in to IGDB again."""
+    _igdb.update(token="", until=0.0)
+
+
+class SourceBusy(Exception):
+    """A source refused because of its rate limit, so 'not found' would be wrong."""
+
+
+VOLUME = re.compile(
+    r"[\s,:(\-–]*(?:\b(?:vol(?:ume)?s?|v|book|part|tome)\b\.?|第)\s*#?(\d+(?:\.\d+)?)(?!\d|\s*[-–]\s*\d)\s*(?:巻)?\)?", re.I)
+OMNIBUS = re.compile(r"\bomnibus\s+(\d+)\b", re.I)
+TRAILING = re.compile(r"[\s,#]+(\d{1,3})$")
+PLATFORMS = [  # longest names first so 'Switch 2' wins over 'Switch'
+    ("Nintendo Switch 2", r"switch 2"), ("Nintendo Switch", r"switch"),
+    ("Nintendo 3DS", r"3ds"), ("Nintendo DS", r"(?:nintendo ds|\bnds\b|\bds\b)"),
+    ("Wii U", r"wii ?u"), ("Wii", r"\bwii\b"), ("GameCube", r"game ?cube"),
+    ("Nintendo 64", r"(?:nintendo 64|\bn64\b)"), ("Super Nintendo", r"(?:super nintendo|\bsnes\b)"),
+    ("Game Boy Advance", r"(?:game ?boy advance|\bgba\b)"), ("Game Boy Color", r"game ?boy color"),
+    ("Game Boy", r"game ?boy"), ("NES", r"\bnes\b"),
+    ("PlayStation 5", r"(?:play ?station ?5|\bps5\b)"), ("PlayStation 4", r"(?:play ?station ?4|\bps4\b)"),
+    ("PlayStation 3", r"(?:play ?station ?3|\bps3\b)"), ("PlayStation 2", r"(?:play ?station ?2|\bps2\b)"),
+    ("PS Vita", r"vita"), ("PSP", r"\bpsp\b"), ("PlayStation", r"(?:play ?station|\bpsx?1?\b)"),
+    ("Xbox Series X", r"xbox series"), ("Xbox One", r"xbox one"), ("Xbox 360", r"xbox 360"), ("Xbox", r"xbox"),
+    ("Dreamcast", r"dreamcast"), ("Sega Saturn", r"saturn"), ("Sega Genesis", r"genesis"), ("PC", r"\bpc\b"),
+]
+
+
+def split_volume(title: str, subtitle: str = "") -> tuple[str, float | None]:
+    """'Demon Slayer' + 'Kimetsu no Yaiba, Vol. 1' -> ('Demon Slayer', 1)."""
+    if m := OMNIBUS.search(title):  # "Initial D Omnibus 3 (Vol. 5-6)" is the third book
+        return title[: m.start(1)].strip(), float(m.group(1))
+    for i, text in enumerate((title, subtitle)):
+        m = VOLUME.search(text or "")
+        if m:
+            series = title[: m.start()] if i == 0 else title
+            return series.strip(" ,:-–(") or title, float(m.group(1))
+    m = TRAILING.search(title)
+    if m:
+        return title[: m.start()].strip(" ,:-–"), float(m.group(1))
+    return title, None
+
+
+def guess_platform(text: str) -> str:
+    for name, pattern in PLATFORMS:
+        if re.search(pattern, text, re.I):
+            return name
+    return ""
+
+
+ART = re.compile(r"\bart ?books?\b|\bartworks?\b|(?<!with )\billustrations\b(?! by)|\billustration (?:book|collection|works)\b|\bvisual (?:book|works)\b|"
+                 r"\b(?:official|concept|character|design|complete) art\b|\bdesign works\b|\bart (?:&|and) (?:artifacts|design)\b|画集|設定資料|原画集", re.I)
+
+
+def book_kind(title: str, cats: str = "", publisher: str = "", hint: str = "") -> str:
+    """Manga and light novels share publishers, so category words decide, then the hint."""
+    t = f"{title} {cats}".lower()
+    if ART.search(title) or re.search(r"\bthe art of\b", t) and re.search(r"game|comic|manga|anime|design|film|animation", t):
+        return "art_book"
+    if re.search(r"light novel|ライトノベル", t):
+        return "light_novel"
+    if re.search(r"manga|comic|graphic novel|コミック|漫画|マンガ", t):
+        return "manga"
+    if hint in ("manga", "light_novel", "art_book", "book"):
+        return hint
+    if re.search(r"\bj-novel|yen on|airship", publisher.lower()):
+        return "light_novel"
+    return "book"
+
+
+def _clean(s) -> str:
+    return re.sub(r"\s+", " ", html.unescape(re.sub(r"<[^>]+>", " ", str(s or "")))).strip()
+
+
+def _get(client: httpx.Client, url: str, **kw):
+    for attempt in (1, 2):
+        try:
+            r = client.get(url, **kw)
+            break
+        except httpx.HTTPError as e:
+            if attempt == 2:
+                raise SourceBusy(f"no answer from {httpx.URL(url).host}") from e
+    if r.status_code in (403, 429) or r.status_code >= 500:
+        raise SourceBusy(f"{httpx.URL(url).host} said {r.status_code}")
+    if r.status_code != 200:
+        return None
+    try:
+        return r.json()
+    except ValueError:
+        return None
+
+
+def _book(title, subtitle="", creators="", publisher="", released="", pages=None, description="",
+          cover_url="", language="", cats="", source="", hint=""):
+    title, subtitle = _clean(title), _clean(subtitle)
+    series, vol = split_volume(title, subtitle)
+    kind = book_kind(f"{title} {subtitle}", cats, publisher, hint)
+    return dict(kind=kind, title=title, subtitle=subtitle, series=series if vol is not None else "",
+                volume=vol, creators=_clean(creators), publisher=_clean(publisher), released=_clean(released),
+                pages=pages, description=_clean(description), cover_url=cover_url, language=language,
+                platform="", source=source)
+
+
+def google_books(client, q: str, hint="") -> list[dict]:
+    if not keys.get("GOOGLE_BOOKS_KEY"):
+        return []  # without a key Google refuses nearly every request
+    params = {"q": q, "maxResults": 10, "key": keys.get("GOOGLE_BOOKS_KEY")}
+    data = _get(client, "https://www.googleapis.com/books/v1/volumes", params=params) or {}
+    out = []
+    for it in data.get("items", []):
+        v = it.get("volumeInfo", {})
+        if not v.get("title"):
+            continue
+        cover = v.get("imageLinks", {}).get("thumbnail", "").replace("http://", "https://").replace("&edge=curl", "")
+        item = _book(v["title"], v.get("subtitle", ""), ", ".join(v.get("authors", [])), v.get("publisher", ""),
+                     v.get("publishedDate", ""), v.get("pageCount") or None, v.get("description", ""), cover,
+                     v.get("language", ""), " ".join(v.get("categories", [])), "Google Books", hint)
+        item["isbn"] = next((x["identifier"] for x in v.get("industryIdentifiers", []) if x["type"] == "ISBN_13"), "")
+        out.append(item)
+    return out
+
+
+def open_library(client, isbn: str, hint="") -> dict | None:
+    data = _get(client, "https://openlibrary.org/api/books",
+                params={"bibkeys": f"ISBN:{isbn}", "format": "json", "jscmd": "data"}) or {}
+    v = data.get(f"ISBN:{isbn}")
+    if not v or not v.get("title"):
+        return None
+    return _book(v["title"], v.get("subtitle", ""), ", ".join(a["name"] for a in v.get("authors", [])),
+                 ", ".join(p["name"] for p in v.get("publishers", [])[:1]), v.get("publish_date", ""),
+                 v.get("number_of_pages"), "", (v.get("cover") or {}).get("large", ""), "",
+                 " ".join(s["name"] for s in v.get("subjects", [])), "Open Library", hint)
+
+
+def openbd(client, isbn: str, hint="") -> dict | None:
+    data = _get(client, "https://api.openbd.jp/v1/get", params={"isbn": isbn}) or [None]
+    if not data[0]:
+        return None
+    s = data[0]["summary"]
+    codes_ = data[0].get("onix", {}).get("DescriptiveDetail", {}).get("Subject", [])
+    ccode = next((str(c.get("SubjectCode", "")) for c in codes_ if c.get("SubjectSchemeIdentifier") == "78"), "")
+    cats = ("コミック" if ccode.endswith("79") else "") + " " + s.get("series", "")
+    return _book(s["title"] + (f" {s['volume']}" if s.get("volume") else ""), "", s.get("author", ""),
+                 s.get("publisher", ""), s.get("pubdate", ""), None, "", s.get("cover", ""), "ja", cats, "openBD", hint)
+
+
+RETAIL_NOISE = re.compile(
+    r"\s*[-–|(\[]?\s*(?:pre-?owned|used|brand new|new|sealed|standard edition|refurbished|"
+    r"video game|physical|disc|cartridge|us version|north america)\b[^-–|]*$", re.I)
+
+
+def tidy_retail_title(title: str, platform: str) -> str:
+    t = _clean(title)
+    for name, pattern in PLATFORMS:
+        if name == platform:
+            maker = r"(?:for |on )?(?:sony |microsoft |nintendo )?"
+            t = re.sub(rf"\s*[-–|,:(\[]*\s*{maker}{pattern}\s*[)\]]*", " ", t, flags=re.I)
+    prev = None
+    while prev != t:
+        prev, t = t, RETAIL_NOISE.sub("", t).strip(" -–|,:")
+    return t or _clean(title)
+
+
+def upcitemdb(client, code: str, hint="") -> dict | None:
+    upc = code[1:] if code.startswith("0") else code
+    data = _get(client, "https://api.upcitemdb.com/prod/trial/lookup", params={"upc": upc}) or {}
+    if not data.get("items"):
+        return None
+    v = data["items"][0]
+    text = f"{v.get('title', '')} {v.get('category', '')}"
+    platform = guess_platform(v.get("title", ""))
+    # Shops file games under 'Video Game Consoles', so only words in the title mark hardware.
+    t = v.get("title", "").lower()
+    if hint in ("game", "console", "accessory"):
+        kind = hint
+    elif re.search(r"\b(controller|joy-?con|charger|headset|memory card|adapter|dock)\b", t):
+        kind = "accessory"
+    elif re.search(r"\b(console|system|handheld)\b", t) and not re.search(r"\bgame for\b", t):
+        kind = "console"
+    elif platform or re.search(r"video game", text, re.I):
+        kind = "game"
+    else:
+        kind = "book" if "book" in text.lower() else "accessory"
+    title = tidy_retail_title(v["title"], platform) if kind == "game" else _clean(v["title"])
+    return dict(kind=kind, title=title, subtitle="", series="", volume=None, creators="",
+                publisher=v.get("brand") or v.get("publisher") or "", released="", pages=None,
+                description=_clean(v.get("description")), cover_url=(v.get("images") or [""])[0], language="",
+                platform=platform, source="UPCitemdb")
+
+
+def igdb_search(client, title: str, platform="") -> list[dict]:
+    cid, secret = keys.get("IGDB_CLIENT_ID"), keys.get("IGDB_CLIENT_SECRET")
+    if not (cid and secret):
+        return []
+    try:
+        if _igdb["until"] < time.time():
+            r = client.post("https://id.twitch.tv/oauth2/token",
+                            data={"client_id": cid, "client_secret": secret, "grant_type": "client_credentials"})
+            r.raise_for_status()
+            _igdb.update(token=r.json()["access_token"], until=time.time() + r.json()["expires_in"] - 300)
+        q = title.replace("\\", "").replace('"', "")
+        r = client.post("https://api.igdb.com/v4/games",
+                        headers={"Client-ID": cid, "Authorization": f"Bearer {_igdb['token']}"},
+                        content=f'search "{q}"; limit 10; fields name,summary,first_release_date,cover.image_id,'
+                                "platforms.name,involved_companies.company.name,involved_companies.publisher,"
+                                "involved_companies.developer;")
+        r.raise_for_status()
+    except httpx.HTTPError as e:
+        raise SourceBusy("IGDB did not answer") from e
+    out = []
+    for g in r.json():
+        names = [p["name"] for p in g.get("platforms", [])]
+        comp = g.get("involved_companies", [])
+        out.append(dict(
+            kind="game", title=g["name"], subtitle="", series="", volume=None,
+            creators=", ".join(c["company"]["name"] for c in comp if c.get("developer")),
+            publisher=next((c["company"]["name"] for c in comp if c.get("publisher")), ""),
+            released=time.strftime("%Y-%m-%d", time.gmtime(g["first_release_date"])) if g.get("first_release_date") else "",
+            pages=None, description=g.get("summary", ""), language="",
+            cover_url=f"https://images.igdb.com/igdb/image/upload/t_cover_big_2x/{g['cover']['image_id']}.jpg" if g.get("cover") else "",
+            platform=platform or (names[0] if len(names) == 1 else ""), platforms=names, source="IGDB"))
+    return out
+
+
+def _magic(c: dict, finish="") -> dict:
+    face = c if c.get("image_uris") else (c.get("card_faces") or [{}])[0]
+    text = "\n".join(filter(None, [c.get("type_line"), c.get("oracle_text") or "\n".join(
+        f.get("oracle_text", "") for f in c.get("card_faces", []))]))
+    return dict(kind="mtg", title=c["name"], subtitle="", series=c["set_name"], volume=None, creators=c.get("artist", ""),
+                publisher="", platform="", language=c.get("lang", ""), released=c.get("released_at", ""), pages=None,
+                description=text, cover_url=face.get("image_uris", {}).get("normal", ""), tags=c.get("rarity", ""),
+                number=f"{c['set'].upper()} {c['collector_number']}", finish=finish, source="Scryfall",
+                code=f"mtg:{c['set']}:{c['collector_number']}".lower())
+
+
+def _pokemon(c: dict, set_name: str, total=0, finish="") -> dict:
+    return dict(kind="pokemon", title=c["name"], subtitle="", series=set_name, volume=None, creators=c.get("illustrator", ""),
+                publisher="", platform="", language="en", released="", pages=None, description=c.get("description", ""),
+                cover_url=f"{c['image']}/high.webp" if c.get("image") else "", tags=c.get("rarity", ""),
+                number=f"{c['localId']}/{total}" if total else c["localId"], finish=finish, source="TCGdex",
+                code=codes.normalize(f"pkm:{c['id'].rsplit('-', 1)[0]}:{c['localId']}"))
+
+
+def card(client, code: str) -> dict | None:
+    game, set_id, number, finish = codes.split_card(code)
+    if game == "mtg":
+        c = _get(client, f"https://api.scryfall.com/cards/{quote(set_id)}/{quote(number)}")
+        return _magic(c, finish) if c else None
+    for local_id in dict.fromkeys((number.upper(), number.upper().zfill(3), number.upper().zfill(2))):  # sets differ: 6, 06 or 006
+        if c := _get(client, f"https://api.tcgdex.net/v2/en/sets/{quote(set_id)}/{quote(local_id)}"):
+            return _pokemon(c, c["set"]["name"], c["set"]["cardCount"]["official"], finish)
+    return None
+
+
+def card_sets(con, game: str) -> list[dict]:
+    """Every set, newest first, fetched at most once a week."""
+    from .db import now
+    row = con.execute("SELECT body FROM lookup_cache WHERE code=? AND at>datetime('now','-7 days')", (f"sets:{game}",)).fetchone()
+    if row:
+        return json.loads(row["body"])
+    with httpx.Client(timeout=20, headers=UA, follow_redirects=True) as client:
+        if game == "mtg":
+            data = (_get(client, "https://api.scryfall.com/sets") or {}).get("data", [])
+            sets = [dict(id=s["code"], name=s["name"], hint=f"{s['code'].upper()}, {s.get('released_at', '')[:4]}")
+                    for s in data if not s.get("digital")]
+        else:
+            data = _get(client, "https://api.tcgdex.net/v2/en/sets") or []
+            sets = [dict(id=s["id"], name=s["name"], hint=f"{s['cardCount']['official']} cards") for s in reversed(data) if s["id"].islower()]  # capitals mark the phone game, which has no real cards
+    if sets:
+        con.execute("INSERT OR REPLACE INTO lookup_cache VALUES(?,?,?)", (f"sets:{game}", json.dumps(sets), now()))
+    return sets
+
+
+def cards_by_name(con, q: str, kind: str) -> list[dict]:
+    with httpx.Client(timeout=12, headers=UA, follow_redirects=True) as client:
+        if kind == "mtg":
+            data = _get(client, "https://api.scryfall.com/cards/search", params={"q": q, "unique": "prints", "order": "released"}) or {}
+            return [_magic(c) for c in data.get("data", [])[:40]]
+        found = _get(client, "https://api.tcgdex.net/v2/en/cards", params={"name": q, "pagination:itemsPerPage": 40}) or []
+    names = {s["id"]: s["name"] for s in card_sets(con, "pkm")}
+    return [_pokemon(c, names.get(c["id"].rsplit("-", 1)[0], "")) for c in found if c["id"].rsplit("-", 1)[0].islower()]
+
+
+def by_code(con, code: str, hint="") -> tuple[dict | None, bool]:
+    """(details or None, was_busy). Complete answers are cached so a barcode is only looked up once."""
+    row = con.execute("SELECT body FROM lookup_cache WHERE code=?", (code,)).fetchone()
+    if row and (known := json.loads(row["body"])):
+        return known, False
+    found, busy = None, False
+    with httpx.Client(timeout=12, headers=UA, follow_redirects=True) as client:
+        if codes.is_card(code):
+            steps = [lambda: card(client, code)]
+        elif codes.is_isbn(code):
+            steps = [lambda: next(iter(google_books(client, f"isbn:{code}", hint)), None),
+                     lambda: open_library(client, code, hint)]
+            if code.startswith("9784"):
+                steps.insert(0, lambda: openbd(client, code, hint))
+        else:
+            steps = [lambda: upcitemdb(client, code, hint)]
+        for step in steps:
+            try:
+                got = step()
+            except SourceBusy:
+                busy = True
+                continue
+            if not got:
+                continue
+            if not found:
+                found = got
+            else:  # a later source fills blanks the first one left
+                for k, v in got.items():
+                    if v and not found.get(k):
+                        found[k] = v
+                if found["kind"] == "book" and got["kind"] != "book":
+                    found["kind"] = got["kind"]
+            if found.get("cover_url") and found.get("description") and found["kind"] != "book":
+                break
+        if found and found["kind"] == "game":
+            try:
+                match = next(iter(igdb_search(client, found["title"], found["platform"])), None)
+                if match and match["title"].lower()[:8] == found["title"].lower()[:8]:
+                    found = {**found, **{k: v for k, v in match.items() if v and k != "platforms"}}
+            except SourceBusy:
+                pass
+    if not busy:  # a firm 'no match' is noted too, so the catch-up loop skips it
+        from .db import now
+        con.execute("INSERT OR REPLACE INTO lookup_cache VALUES(?,?,?)", (code, json.dumps(found), now()))
+    return found, busy
+
+
+def by_title(con, q: str, kind="") -> list[dict]:
+    if kind in ("mtg", "pokemon"):
+        return cards_by_name(con, q, kind)
+    with httpx.Client(timeout=12, headers=UA, follow_redirects=True) as client:
+        if kind in ("console", "accessory"):
+            return []  # no free database lists hardware
+        if kind == "game":
+            if not keys.get("IGDB_CLIENT_ID"):
+                raise SourceBusy("Game search needs an IGDB key. Add one in Settings, or add this as typed.")
+            return igdb_search(client, q)
+        try:
+            found = google_books(client, f"intitle:{q}", kind)
+        except SourceBusy:
+            found = []
+        if found:
+            return found
+        data = _get(client, "https://openlibrary.org/search.json",
+                    params={"title": q, "limit": 10, "fields": "title,subtitle,author_name,publisher,first_publish_year,isbn,cover_i"}) or {}
+        return [dict(_book(d["title"], d.get("subtitle", ""), ", ".join(d.get("author_name", [])),
+                           (d.get("publisher") or [""])[0], str(d.get("first_publish_year", "")),
+                           cover_url=f"https://covers.openlibrary.org/b/id/{d['cover_i']}-L.jpg" if d.get("cover_i") else "",
+                           source="Open Library", hint=kind),
+                     isbn=next((i for i in d.get("isbn", []) if len(i) == 13), ""))
+                for d in data.get("docs", [])]

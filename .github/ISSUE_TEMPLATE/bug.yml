@@ -1,0 +1,21 @@
+name: Something is wrong
+description: Report a bug
+labels: [bug]
+body:
+  - type: textarea
+    attributes:
+      label: What happened, and what did you expect?
+    validations:
+      required: true
+  - type: textarea
+    attributes:
+      label: Steps to make it happen again
+  - type: input
+    attributes:
+      label: Phone and version, or browser
+  - type: input
+    attributes:
+      label: Barcode or card number, if it is about a lookup
+  - type: markdown
+    attributes:
+      value: Please leave out your access key and server address.

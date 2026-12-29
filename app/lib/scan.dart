@@ -1,0 +1,402 @@
+import 'package:material_ui/material_ui.dart';
+import 'package:flutter/services.dart';
+import 'package:mobile_scanner/mobile_scanner.dart';
+
+import 'add.dart';
+import 'cards.dart';
+import 'main.dart';
+import 'model.dart';
+import 'state.dart';
+import 'ui.dart';
+
+/// Keep the camera open and scan a whole stack. Each code lands in the list below it.
+class ScanScreen extends StatefulWidget {
+  const ScanScreen({super.key});
+  @override
+  State<ScanScreen> createState() => _ScanScreenState();
+}
+
+class _ScanScreenState extends State<ScanScreen> {
+  final camera = preview
+      ? null
+      : MobileScannerController(
+          formats: const [BarcodeFormat.ean13, BarcodeFormat.upcA],
+          detectionSpeed: DetectionSpeed.normal,
+          detectionTimeoutMs: 400,
+        );
+  final results = <ScanResult>[];
+  final busy = <String>{};
+  String last = '', library = '';
+  DateTime lastAt = DateTime(0), on = DateTime.now();
+  bool add = true, started = false;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (!started) {
+      final open = AppScope.of(context).library;
+      if (open.isCard) library = open.id; // no barcodes there, so go straight to set and number
+      started = true;
+    }
+    if (preview && results.isEmpty) {
+      final app = AppScope.of(context);
+      Item? find(String t) => app.items.where((i) => i.heading == t).firstOrNull;
+      for (final (t, r) in [
+        ('Chainsaw Man, Vol. 12', 'added'),
+        ('Chainsaw Man, Vol. 11', 'added'),
+        ('Berserk Deluxe, Vol. 4', 'owned'),
+        ('Metroid Dread', 'added'),
+        ('', 'review'),
+      ]) {
+        results.add(ScanResult('4902370550733', r, item: find(t), title: t));
+      }
+    }
+  }
+
+  @override
+  void dispose() {
+    camera?.dispose();
+    super.dispose();
+  }
+
+  Future<void> handle(String code) async {
+    // The camera reports the same barcode many times a second.
+    if (code == last && DateTime.now().difference(lastAt).inSeconds < 4 || busy.contains(code)) return;
+    last = code;
+    lastAt = DateTime.now();
+    if (code.startsWith(RegExp('19[12]')) && code.length == 13) return; // price code on Japanese books
+    HapticFeedback.mediumImpact();
+    setState(() => busy.add(code));
+    final app = AppScope.of(context);
+    try {
+      final r = await app.scan(code, library: library, on: on, add: add);
+      if (r.result == 'owned') HapticFeedback.heavyImpact();
+      if (mounted) setState(() => results.insert(0, r));
+    } on ApiError catch (e) {
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(e.message)));
+    } finally {
+      if (mounted) setState(() => busy.remove(code));
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final look = Look.of(context);
+    final today = isoDate(on) == isoDate(DateTime.now());
+    final cards = AppScope.of(context).libraries.where((l) => l.id == library && l.isCard).firstOrNull;
+    final scanner = Stack(
+      fit: StackFit.expand,
+      children: [
+        if (camera == null)
+          const ColoredBox(
+            color: Color(0xFF3A3D40),
+            child: Center(child: _SampleBarcode()),
+          )
+        else
+          MobileScanner(
+            controller: camera,
+            onDetect: (c) {
+              for (final b in c.barcodes) {
+                if (b.rawValue != null) handle(b.rawValue!);
+              }
+            },
+            errorBuilder: (_, _) => const ColoredBox(
+              color: Colors.black,
+              child: Center(
+                child: Padding(
+                  padding: EdgeInsets.all(24),
+                  child: Text(
+                    'Turn on camera access in your phone’s Settings.',
+                    textAlign: TextAlign.center,
+                    style: TextStyle(color: Colors.white, fontSize: 16),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        Center(
+          child: FractionallySizedBox(
+            widthFactor: .72,
+            heightFactor: .62,
+            child: DecoratedBox(
+              decoration: BoxDecoration(
+                border: Border.all(color: Colors.white, width: 2),
+                borderRadius: BorderRadius.circular(6),
+              ),
+            ),
+          ),
+        ),
+        Positioned(
+          right: 4,
+          bottom: 4,
+          child: Row(
+            children: [
+              IconButton(
+                tooltip: 'Type a barcode',
+                onPressed: _type,
+                icon: const Icon(Icons.keyboard, color: Colors.white),
+              ),
+              IconButton(
+                tooltip: 'Light',
+                onPressed: () => camera?.toggleTorch(),
+                icon: const Icon(Icons.flashlight_on, color: Colors.white),
+              ),
+            ],
+          ),
+        ),
+      ],
+    );
+
+    final view = cards == null ? scanner : CardEntry(cards, handle, key: ValueKey(cards.game));
+    Widget option(String label, String value, VoidCallback onTap) => Expanded(
+      child: InkWell(
+        onTap: onTap,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(label, style: TextStyle(fontSize: 12, color: look.dim)),
+              Row(
+                children: [
+                  Flexible(
+                    child: Text(
+                      value,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w600),
+                    ),
+                  ),
+                  Icon(Icons.arrow_drop_down, size: 20, color: look.dim),
+                ],
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+    final names = {for (final l in AppScope.of(context).libraries) l.id: l.name};
+    final list = Column(
+      children: [
+        Container(
+          decoration: BoxDecoration(
+            color: look.row,
+            border: Border(bottom: BorderSide(color: look.line)),
+          ),
+          child: Row(
+            children: [
+              option('When scanned', add ? 'Add it' : 'Check only', () async {
+                final v = await pick(context, 'When scanned', const {true: 'Add it to my library', false: 'Only check if I own it'}, add);
+                if (v != null) setState(() => add = v);
+              }),
+              option('Library', library.isEmpty ? 'Automatic' : names[library] ?? 'Automatic', () async {
+                final v = await pick(context, 'Put scans in', {'': 'Automatic', ...names}, library);
+                if (v != null) setState(() => library = v);
+              }),
+              option('Date added', today ? 'Today' : prettyDate(isoDate(on)), () async {
+                final d = await showDatePicker(context: context, initialDate: on, firstDate: DateTime(1980), lastDate: DateTime.now());
+                if (d != null) setState(() => on = d);
+              }),
+            ],
+          ),
+        ),
+        if (busy.isNotEmpty) LinearProgressIndicator(minHeight: 2, color: look.accent),
+        Expanded(
+          child: results.isEmpty
+              ? Center(
+                  child: Text(
+                    cards == null ? 'Point the camera at a barcode' : 'Pick a set, then type each card’s number',
+                    textAlign: TextAlign.center,
+                    style: TextStyle(fontSize: 16, color: look.dim),
+                  ),
+                )
+              : ListView.builder(
+                  padding: const EdgeInsets.only(bottom: 34),
+                  itemCount: results.length,
+                  itemBuilder: (_, i) => _ResultRow(results[i]),
+                ),
+        ),
+      ],
+    );
+
+    return LayoutBuilder(
+      builder: (context, box) {
+        final sideways = box.maxWidth > box.maxHeight;
+        final bar = TitleBar(
+          'Scan',
+          leading: TextButton(
+            onPressed: () => showDialog<void>(context: context, builder: (_) => AddByTitle(AppScope.of(context), library, on)),
+            child: Text(cards == null ? 'Type a title' : 'Find by name', style: const TextStyle(color: Colors.white, fontSize: 16)),
+          ),
+          actions: [
+            if (results.isNotEmpty)
+              TextButton(
+                onPressed: () => setState(results.clear),
+                child: const Text('Clear', style: TextStyle(color: Colors.white, fontSize: 16)),
+              ),
+          ],
+        );
+        return Column(
+          children: [
+            bar,
+            Expanded(
+              child: sideways
+                  ? Row(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        Expanded(child: view),
+                        Expanded(child: list),
+                      ],
+                    )
+                  : Column(
+                      children: [
+                        SizedBox(height: box.maxHeight * .34, child: view),
+                        Expanded(child: list),
+                      ],
+                    ),
+            ),
+          ],
+        );
+      },
+    );
+  }
+
+  Future<void> _type() async {
+    final c = TextEditingController();
+    final v = await showDialog<String>(
+      context: context,
+      builder: (d) => AlertDialog(
+        title: const Text('Type a barcode or ISBN', style: TextStyle(fontSize: 18)),
+        content: TextField(controller: c, autofocus: true, keyboardType: TextInputType.number, onSubmitted: (v) => Navigator.pop(d, v)),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(d), child: const Text('Cancel')),
+          TextButton(onPressed: () => Navigator.pop(d, c.text), child: const Text('Look up')),
+        ],
+      ),
+    );
+    if (v != null && v.trim().isNotEmpty) await handle(v.trim());
+  }
+}
+
+class _ResultRow extends StatelessWidget {
+  const _ResultRow(this.r);
+  final ScanResult r;
+  @override
+  Widget build(BuildContext context) {
+    final app = AppScope.of(context);
+    final look = Look.of(context);
+    final warn = look.dark ? const Color(0xFFFFB454) : const Color(0xFFB25B00);
+    final (icon, text, color) = switch (r.result) {
+      'added' => (Icons.check_circle, 'Added', look.dark ? const Color(0xFF6FCF97) : const Color(0xFF1E7F45)),
+      'owned' => (
+        Icons.error,
+        r.item!.isCard ? 'You own ${app.items.where((i) => i.id == r.item!.id).firstOrNull?.copyCount ?? 1}' : 'Already own this',
+        warn,
+      ),
+      'review' => (Icons.help, 'Saved. Needs a title', warn),
+      'found' => (Icons.radio_button_unchecked, 'You don’t own this', look.accent),
+      'no_card' => (Icons.help, 'No card with that number in this set', warn),
+      'queued' => (Icons.schedule, 'Saved. Will add when online', look.dim),
+      'not_found' => (Icons.help, 'You don’t own this. No match found', look.dim),
+      _ => (Icons.block, 'Not a product barcode', look.dim),
+    };
+    final item = r.item;
+    return InkWell(
+      onTap: item == null
+          ? null
+          : () => app.go(() {
+              app.tab = 0;
+              app.select(item.id);
+            }),
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+        decoration: BoxDecoration(
+          color: look.row,
+          border: Border(bottom: BorderSide(color: look.line)),
+        ),
+        child: Row(
+          children: [
+            if (item != null)
+              Cover(item, width: 34)
+            else
+              Container(
+                width: 34,
+                height: 48,
+                color: look.line,
+                child: Icon(Icons.question_mark, size: 18, color: look.dim),
+              ),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    item?.heading ??
+                        (r.title.isEmpty
+                            ? r.code.contains(':')
+                                  ? 'Number ${r.code.split(':')[2].toUpperCase()}'
+                                  : 'Barcode ${r.code}'
+                            : r.title),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
+                  ),
+                  Row(
+                    children: [
+                      Icon(icon, size: 15, color: color),
+                      const SizedBox(width: 4),
+                      Flexible(
+                        child: Text(
+                          text,
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(fontSize: 14, color: color),
+                        ),
+                      ),
+                    ],
+                  ),
+                  if (r.similar.isNotEmpty) Text('Check first: you own “${r.similar}”', style: TextStyle(fontSize: 14, color: warn)),
+                ],
+              ),
+            ),
+            if (r.result == 'owned' && item != null)
+              TextButton(
+                onPressed: () => addAnother(context, app, item),
+                child: Text('Add copy', style: TextStyle(color: look.accent, fontSize: 15)),
+              )
+            else if (item != null)
+              Icon(Icons.chevron_right, color: look.dim),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// Stands in for the camera picture in design previews.
+class _SampleBarcode extends StatelessWidget {
+  const _SampleBarcode();
+  @override
+  Widget build(BuildContext context) => Container(
+    color: Colors.white,
+    padding: const EdgeInsets.fromLTRB(14, 10, 14, 6),
+    child: Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            for (final n in const [1, 2, 1, 3, 1, 1, 2, 1, 3, 2, 1, 1, 2, 3, 1, 1, 2, 1, 1, 3, 1, 2, 1, 1, 2, 1, 3, 1, 1, 2])
+              Container(
+                width: n * 1.8,
+                height: 62,
+                color: Colors.black,
+                margin: EdgeInsets.only(right: 1.8 * (4 - n) * .8),
+              ),
+          ],
+        ),
+        const Text('Camera view (sample)', style: TextStyle(fontSize: 12, color: Colors.black87)),
+      ],
+    ),
+  );
+}

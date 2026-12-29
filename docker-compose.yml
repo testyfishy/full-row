@@ -1,0 +1,21 @@
+name: personal-library
+
+services:
+  library:
+    build: ./server
+    image: personal-library
+    restart: unless-stopped
+    environment:   # only what the app needs; DATA_DIR and BACKUP_DIR in .env are paths on this machine
+      API_TOKEN: ${API_TOKEN:?Set API_TOKEN in .env}
+      BACKUP_HOUR: ${BACKUP_HOUR:-1}
+      TZ: ${TZ:-Etc/UTC}   # decides what counts as "today" and when 1 AM is
+    ports: ["127.0.0.1:${PORT:-8080}:8080"]   # Tailscale is the only way in from other devices
+    volumes:
+      - ${DATA_DIR:?Set DATA_DIR in .env}:/data
+      - ${BACKUP_DIR:?Set BACKUP_DIR in .env}:/backups
+    mem_limit: 256m
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    logging:
+      driver: json-file
+      options: { max-size: 5m, max-file: "2" }

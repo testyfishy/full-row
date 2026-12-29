@@ -1,0 +1,33 @@
+# Builds the iPhone app and sends it to TestFlight when you press Start new build.
+# To build your own copy, change the key name, Apple ID and bundle ID. See docs/building.md.
+workflows:
+  testflight:
+    name: Personal Library to TestFlight
+    working_directory: app
+    instance_type: mac_mini_m2
+    max_build_duration: 40
+    integrations:
+      app_store_connect: Aassaan            # the App Store Connect key's name in Codemagic
+    environment:
+      flutter: 3.50.4
+      xcode: latest                         # needs 27.1 or newer to fill iPhone Duo's inner screen
+      vars:
+        APP_STORE_APPLE_ID: "6853377667"    # the app's Apple ID number in App Store Connect
+      ios_signing:
+        distribution_type: app_store
+        bundle_identifier: com.testyfishy.mylibrary
+    scripts:
+      - name: Signing
+        script: xcode-project use-profiles
+      - name: Check and test
+        script: flutter pub get && flutter analyze && flutter test
+      - name: Build
+        script: |
+          BUILD=$(($(app-store-connect get-latest-testflight-build-number "$APP_STORE_APPLE_ID" || echo 0) + 1))
+          flutter build ipa --release --build-number=$BUILD --export-options-plist=/Users/builder/export_options.plist
+    artifacts:
+      - app/build/ios/ipa/*.ipa
+      - /tmp/xcodebuild_logs/*.log
+    publishing:
+      app_store_connect:
+        auth: integration

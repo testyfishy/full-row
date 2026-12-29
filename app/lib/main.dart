@@ -1,0 +1,242 @@
+import 'package:cupertino_ui/cupertino_ui.dart' show CupertinoIcons;
+import 'package:flutter/services.dart' show SystemUiOverlayStyle;
+import 'package:material_ui/material_ui.dart';
+
+import 'detail.dart';
+import 'library.dart';
+import 'scan.dart';
+import 'settings.dart';
+import 'state.dart';
+import 'ui.dart';
+
+void main() {
+  WidgetsFlutterBinding.ensureInitialized();
+  runApp(LibraryApp(AppState()..load()));
+}
+
+class AppScope extends InheritedNotifier<AppState> {
+  const AppScope({super.key, required AppState state, required super.child}) : super(notifier: state);
+  static AppState of(BuildContext c) => c.dependOnInheritedWidgetOfExactType<AppScope>()!.notifier!;
+}
+
+class LibraryApp extends StatelessWidget {
+  const LibraryApp(this.state, {super.key});
+  final AppState state;
+
+  @override
+  Widget build(BuildContext context) => AppScope(
+    state: state,
+    child: Builder(
+      builder: (context) {
+        final look = Look.of(context);
+        final base = ThemeData(
+          colorScheme: ColorScheme.fromSeed(
+            seedColor: look.accent,
+            primary: look.accent,
+            surface: look.sheet,
+            brightness: look.dark ? Brightness.dark : Brightness.light,
+          ),
+          fontFamily: preview ? 'Inter' : null,
+          splashFactory: NoSplash.splashFactory,
+        );
+        return MaterialApp(
+          title: 'Personal Library',
+          debugShowCheckedModeBanner: false,
+          theme: base.copyWith(
+            scaffoldBackgroundColor: look.page,
+            textTheme: base.textTheme.apply(bodyColor: look.text, displayColor: look.text),
+            dialogTheme: DialogThemeData(
+              backgroundColor: look.sheet,
+              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+            ),
+          ),
+          builder: (context, child) => preview ? _duoInsets(context, child!) : child!,
+          home: const Shell(),
+        );
+      },
+    ),
+  );
+}
+
+/// Preview builds run in a desktop browser, so copy the insets iPhone Duo reports.
+Widget _duoInsets(BuildContext context, Widget child) => MediaQuery(
+  data: MediaQuery.of(context).copyWith(padding: const EdgeInsets.only(right: 84, bottom: 34)),
+  child: child,
+);
+
+class Shell extends StatelessWidget {
+  const Shell({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    final app = AppScope.of(context);
+    final look = Look.of(context);
+    final size = MediaQuery.sizeOf(context);
+    final pad = MediaQuery.paddingOf(context);
+    final wide = size.shortestSide >= 600 && size.longestSide >= 640;
+    if (!app.ready) {
+      return Scaffold(
+        backgroundColor: look.page,
+        body: const Center(child: CircularProgressIndicator()),
+      );
+    }
+    if (app.server.isEmpty) return const ConnectScreen();
+
+    final side = pad.right >= 60; // iPhone Duo puts the clock, camera and tabs down one side
+    final sideWidth = side ? pad.right : 0.0;
+    final onDetail = app.selectedId != null && app.tab < 2;
+    final Widget page = switch (app.tab) {
+      1 => const ReadingScreen(),
+      2 => const SettingsScreen(),
+      3 => const ScanScreen(),
+      _ => const LibraryScreen(),
+    };
+
+    Widget body;
+    if (wide && size.width > size.height && app.tab < 2) {
+      final fold = size.width / 2;
+      body = Row(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          SizedBox(width: fold, child: page),
+          VerticalDivider(width: 1, color: look.line),
+          Expanded(child: app.selectedId == null ? const EmptyDetail() : DetailScreen(key: ValueKey(app.selectedId), embedded: true)),
+        ],
+      );
+    } else {
+      body = onDetail ? DetailScreen(key: ValueKey(app.selectedId)) : page;
+    }
+    body = Strip(
+      wide: wide,
+      child: MediaQuery.removePadding(context: context, removeRight: side, child: body),
+    );
+
+    return PopScope(
+      canPop: app.back == null,
+      onPopInvokedWithResult: (did, _) => did ? null : app.back?.call(),
+      child: AnnotatedRegion(
+        value: SystemUiOverlayStyle(
+          statusBarColor: Colors.transparent,
+          statusBarIconBrightness: Brightness.light, // the title bar is always dark enough for white
+          statusBarBrightness: Brightness.dark,
+          systemNavigationBarColor: Colors.transparent,
+          systemNavigationBarIconBrightness: look.dark ? Brightness.light : Brightness.dark,
+        ),
+        child: Scaffold(
+          body: side
+              ? Row(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Expanded(child: body),
+                    SideTabs(width: sideWidth, clear: wide ? 120 : 170),
+                  ],
+                )
+              : body,
+          bottomNavigationBar: side ? null : const BottomTabs(),
+        ),
+      ),
+    );
+  }
+}
+
+const _tabs = [
+  (3, CupertinoIcons.barcode_viewfinder, 'Scan'),
+  (0, Icons.menu_book, 'Library'),
+  (1, Icons.bookmark_border, 'Progress'),
+  (2, Icons.settings_outlined, 'Settings'),
+];
+
+class _Tab extends StatelessWidget {
+  const _Tab(this.index, this.icon, this.label);
+  final int index;
+  final IconData icon;
+  final String label;
+
+  @override
+  Widget build(BuildContext context) {
+    final app = AppScope.of(context);
+    final look = Look.of(context);
+    final on = app.tab == index;
+    final color = on ? look.accent : look.dim;
+    return Semantics(
+      button: true,
+      selected: on,
+      child: InkWell(
+        onTap: () => app.go(() {
+          if (on) {
+            app.selectedId = app.detail = app.openSeries = null;
+            app.showDuplicates = false;
+          }
+          app.page = '';
+          app.tab = index;
+        }),
+        child: SizedBox(
+          width: 84,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (index == 3)
+                Container(
+                  width: 46,
+                  height: 40,
+                  decoration: BoxDecoration(color: look.accent, borderRadius: BorderRadius.circular(10)),
+                  child: Icon(icon, color: look.dark ? Colors.black : Colors.white, size: 24),
+                )
+              else
+                Icon(icon, color: color, size: 26),
+              const SizedBox(height: 3),
+              Text(
+                label,
+                style: TextStyle(fontSize: 12, color: index == 3 ? look.accent : color, fontWeight: on ? FontWeight.w600 : FontWeight.w400),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class SideTabs extends StatelessWidget {
+  const SideTabs({super.key, required this.width, required this.clear});
+  final double width, clear;
+  @override
+  Widget build(BuildContext context) {
+    final look = Look.of(context);
+    return Container(
+      width: width,
+      decoration: BoxDecoration(
+        color: look.row,
+        border: Border(left: BorderSide(color: look.line)),
+      ),
+      padding: EdgeInsets.only(top: clear + 8),
+      child: SingleChildScrollView(
+        child: Column(
+          children: [for (final (i, icon, label) in _tabs) Padding(padding: const EdgeInsets.only(bottom: 20), child: _Tab(i, icon, label))],
+        ),
+      ),
+    );
+  }
+}
+
+class BottomTabs extends StatelessWidget {
+  const BottomTabs({super.key});
+  @override
+  Widget build(BuildContext context) {
+    final look = Look.of(context);
+    return Container(
+      decoration: BoxDecoration(
+        color: look.row,
+        border: Border(top: BorderSide(color: look.line)),
+      ),
+      child: SafeArea(
+        top: false,
+        minimum: const EdgeInsets.only(bottom: 6),
+        child: Padding(
+          padding: const EdgeInsets.only(top: 8),
+          child: Row(mainAxisAlignment: MainAxisAlignment.spaceEvenly, children: [for (final (i, icon, label) in _tabs) _Tab(i, icon, label)]),
+        ),
+      ),
+    );
+  }
+}

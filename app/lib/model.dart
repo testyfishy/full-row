@@ -1,0 +1,181 @@
+/// Catalog types and labels shared by every screen.
+library;
+
+/// What a scan can be recognised as. Each library chooses which of these it collects.
+const kindNames = {
+  'manga': 'Manga',
+  'light_novel': 'Light novels',
+  'art_book': 'Art books',
+  'book': 'Other books',
+  'game': 'Video games',
+  'mtg': 'Magic: The Gathering',
+  'pokemon': 'Pokémon cards',
+  'console': 'Consoles',
+  'accessory': 'Accessories',
+};
+const formatNames = {'print': 'Books', 'game': 'Games', 'card': 'Trading cards', 'hardware': 'Consoles and gear'};
+const formatKinds = {
+  'print': ['manga', 'light_novel', 'art_book', 'book'],
+  'game': ['game'],
+  'card': ['mtg', 'pokemon'],
+  'hardware': ['console', 'accessory'],
+};
+const viewNames = {'series': 'Series', 'list': 'List', 'covers': 'Covers'};
+
+/// One of the person's own shelves: named, ordered and set up in Settings.
+class Library {
+  Library(this.json);
+  final Map<String, dynamic> json;
+  String get id => json['id'];
+  String get name => json['name'];
+  String get format => json['format'];
+  String get icon => json['icon'] ?? '';
+  String get view => json['view'];
+  List<String> get sorts => List<String>.from(json['sorts']);
+  bool get isPrint => format == 'print';
+  bool get isHardware => format == 'hardware';
+  bool get isCard => format == 'card';
+
+  /// How a card code starts: which game this library collects.
+  String get game => sorts.contains('pokemon') && !sorts.contains('mtg') ? 'pkm' : 'mtg';
+  String get noun => isCard ? 'card' : 'volume';
+  String get seriesName => isCard ? 'Sets' : 'Series';
+  Map<String, String> get conditions => isCard ? cardConditions : completenessNames;
+  double get coverRatio => switch (format) {
+    'print' => 1.48,
+    'game' => 1.3,
+    'card' => 1.396,
+    _ => 1,
+  };
+  String status(String status) => switch ((isPrint, status)) {
+    (true, 'unread') => 'Not read',
+    (true, 'in_progress') => 'Reading',
+    (true, 'done') => 'Read',
+    (false, 'unread') => 'Not played',
+    (false, 'in_progress') => 'Playing',
+    (false, 'done') => 'Beaten',
+    (_, 'paused') => 'Paused',
+    _ => 'Dropped',
+  };
+}
+
+const completenessNames = {'': 'Not set', 'loose': 'Loose', 'no_manual': 'No manual', 'no_box': 'No box', 'complete': 'Complete', 'sealed': 'Sealed'};
+const completenessShort = {'loose': 'Loose', 'no_manual': 'No manual', 'no_box': 'No box', 'complete': 'CIB', 'sealed': 'New'};
+
+const cardConditions = {
+  '': 'Not set',
+  'mint': 'Mint',
+  'near_mint': 'Near mint',
+  'light': 'Lightly played',
+  'moderate': 'Moderately played',
+  'heavy': 'Heavily played',
+  'damaged': 'Damaged',
+  'graded': 'Graded',
+};
+const finishNames = {
+  'mtg': {'': 'Regular', 'foil': 'Foil', 'etched': 'Etched foil'},
+  'pkm': {'': 'Regular', 'holo': 'Holo', 'reverse': 'Reverse holo'},
+};
+
+/// A card has no barcode, so its game, set, number and finish stand in for one. The server writes it the same way.
+String cardCode(String game, String set, String number, String finish) =>
+    [game, set, number.trim().toLowerCase().split('/').first.replaceFirst(RegExp('^0+(?=.)'), ''), if (finish.isNotEmpty) finish].join(':');
+
+const duplicateNames = {'': 'Not decided', 'wanted': 'On purpose', 'accident': 'By accident', 'no': 'Not a duplicate'};
+
+final _marks = RegExp(r'[^\p{L}\p{N}]+', unicode: true);
+String plain(String s) => s.toLowerCase().replaceAll('&', 'and').replaceAll(_marks, '');
+
+String volumeText(double v) => v == v.roundToDouble() ? '${v.toInt()}' : '$v';
+
+const _months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+String prettyDate(String? iso) {
+  final d = DateTime.tryParse(iso ?? '');
+  return d == null ? (iso ?? '') : '${_months[d.month - 1]} ${d.day}, ${d.year}';
+}
+
+String isoDate(DateTime d) => '${d.year}-${d.month.toString().padLeft(2, '0')}-${d.day.toString().padLeft(2, '0')}';
+
+class Item {
+  Item(this.json);
+  final Map<String, dynamic> json;
+
+  String _s(String k) => (json[k] ?? '').toString();
+  String get id => _s('id');
+  String get libraryId => _s('library_id');
+  String get title => _s('title');
+  String get subtitle => _s('subtitle');
+  String get series => _s('series');
+  String get creators => _s('creators');
+  String get publisher => _s('publisher');
+  String get platform => _s('platform');
+  String get released => _s('released');
+  String get cover => _s('cover');
+  String get status => _s('status');
+  String get description => _s('description');
+  String get notes => _s('notes');
+  String get completeness => _s('completeness');
+  String get acquiredOn => _s('acquired_on');
+  String get createdAt => _s('created_at');
+  double? get volume => (json['volume'] as num?)?.toDouble();
+  int? get pages => json['pages'] as int?;
+  int? get rating => json['rating'] as int?;
+  bool get needsReview => json['needs_review'] == 1;
+  List<String> get barcodes =>
+      json['barcodes'] is List ? List<String>.from(json['barcodes']) : _s('barcodes').split(' ').where((s) => s.isNotEmpty).toList();
+  List<Map<String, dynamic>> get copies => json['copies'] is List ? List<Map<String, dynamic>>.from(json['copies']) : const [];
+  int get copyCount => json['copies'] is List ? copies.length : (json['copies'] as int? ?? 1);
+
+  String get number => _s('number');
+  String get finish => _s('finish');
+  String get rarity {
+    final r = _s('tags');
+    return r.isEmpty ? '' : r[0].toUpperCase() + r.substring(1);
+  }
+
+  String get finishName => finishNames.values.map((f) => f[finish]).nonNulls.first;
+  bool get isCard => number.isNotEmpty;
+
+  /// Where it sits in its series or set.
+  double get place => volume ?? double.tryParse(RegExp(r'\d+').firstMatch(number.split(' ').last)?[0] ?? '') ?? 0;
+  String get duplicate => _s('duplicate');
+
+  /// The same for two entries that amount to the same thing, whatever the punctuation.
+  String get sameAs => '$libraryId|${plain(volume == null ? title : group)}|$volume|$platform';
+  String get group => series.isEmpty ? title : series;
+  String get heading => volume != null && series.isNotEmpty ? '$series, Vol. ${volumeText(volume!)}' : title;
+  String get searchText => '$title $subtitle $series $creators $platform $number $finish $publisher ${_s('tags')} ${_s('barcodes')}'.toLowerCase();
+}
+
+class Series {
+  Series(this.name, this.items);
+  final String name;
+  final List<Item> items;
+  int get read => items.where((i) => i.status == 'done').length;
+  List<int> get missing {
+    final have = {
+      for (final i in items)
+        if (i.volume != null) i.volume!.floor(),
+    };
+    if (have.isEmpty) return const [];
+    final top = have.reduce((a, b) => a > b ? a : b);
+    return [
+      for (var n = 1; n < top; n++)
+        if (!have.contains(n)) n,
+    ];
+  }
+}
+
+/// "3, 5-7" reads better than a long list of numbers.
+String ranges(List<int> ns) {
+  final out = <String>[];
+  for (var i = 0; i < ns.length; i++) {
+    var j = i;
+    while (j + 1 < ns.length && ns[j + 1] == ns[j] + 1) {
+      j++;
+    }
+    out.add(i == j ? '${ns[i]}' : '${ns[i]}–${ns[j]}');
+    i = j;
+  }
+  return out.join(', ');
+}
