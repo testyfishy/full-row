@@ -28,12 +28,13 @@ class ApiError implements Exception {
 }
 
 class ScanResult {
-  ScanResult(this.code, this.result, {this.item, this.title = '', this.similar = ''});
+  ScanResult(this.code, this.result, {this.item, this.title = '', this.similar = '', this.edition = '', this.note = ''});
   final String code;
-  final String result; // added, owned, review, found, not_found, queued, not_a_product
+  final String result; // added, owned, review, found, not_found, queued, not_a_product, twin, check, linked
   final Item? item;
   final String title;
   final String similar; // something already owned that may be the same thing
+  final String edition, note; // the language, if not English, and what the sources disagree about
 }
 
 /// Holds the whole catalog in memory and on disk, so browsing and the
@@ -85,6 +86,7 @@ class AppState extends ChangeNotifier {
     'home': '', // all libraries, 'scan', or the id of one library
     'missing': true, // point out missing volumes
     'duplicates': true, // the Duplicates line under the libraries
+    'english': true, // ask before adding a book from abroad
   };
 
   Future<void> setDefault(String k, Object v) async {
@@ -979,15 +981,44 @@ class AppState extends ChangeNotifier {
 
   // Scanning ----------------------------------------------------------------
 
-  String _ean(String code) => code.length == 12 ? '0$code' : code;
-  Item? owned(String code) => items.where((i) => i.barcodes.contains(_ean(code))).firstOrNull;
+  /// One form for every barcode, as the server keeps them.
+  static String ean(String raw) {
+    var c = raw.replaceAll(RegExp('[^0-9]'), '');
+    if (c.length == 8 && '01'.contains(c[0])) {
+      // UPC-E, the short barcode on small boxes. Its last digits say where the zeros went.
+      final d = c.substring(1, 6), x = c[6];
+      final long = switch (x) {
+        '0' || '1' || '2' => '${d.substring(0, 2)}${x}0000${d.substring(2)}',
+        '3' => '${d.substring(0, 3)}00000${d.substring(3)}',
+        '4' => '${d.substring(0, 4)}00000${d[4]}',
+        _ => '${d}0000$x',
+      };
+      c = '${c[0]}$long${c[7]}';
+    }
+    return c.length == 12 ? '0$c' : c;
+  }
 
-  Future<ScanResult> scan(String code, {String library = '', required DateTime on, bool add = true}) async {
+  /// The last digit of a barcode is a sum of the others, so a slip of the finger shows.
+  static bool isBarcode(String raw) {
+    if (RegExp(r'^\d{9}[\dXx]$').hasMatch(raw.replaceAll(RegExp('[ -]'), ''))) return true; // an old ISBN, checked by the server
+    final c = ean(raw);
+    if (c.length != 13) return false;
+    var sum = 0;
+    for (var i = 0; i < 13; i++) {
+      sum += int.parse(c[i]) * (i.isOdd ? 3 : 1);
+    }
+    return sum % 10 == 0;
+  }
+
+  Item? owned(String code) => items.where((i) => i.barcodes.contains(ean(code))).firstOrNull;
+
+  Future<ScanResult> scan(String code, {String library = '', required DateTime on, bool add = true, bool ask = true}) async {
     final mine = owned(code);
     if (mine != null) return ScanResult(code, 'owned', item: mine);
+    if (!isBarcode(code)) return ScanResult(code, 'not_a_product');
     final body = {'code': code, 'library': library, 'on': isoDate(on), 'add': add};
     try {
-      final r = await call('POST', '/api/scan', body: body, seconds: 15);
+      final r = await call('POST', '/api/scan', body: {...body, 'ask': ask, 'english': defaults['english']}, seconds: 20);
       if (r['item'] != null) _take(r['item']);
       final j = r['item'] ?? r['details'];
       if (r['result'] == 'review' || r['result'] == 'not_found' || r['result'] == 'not_a_product') {
@@ -999,6 +1030,8 @@ class AppState extends ChangeNotifier {
         item: r['item'] == null ? null : Item(Map<String, dynamic>.from(r['item'])),
         title: j == null ? '' : j['title'],
         similar: r['similar'] ?? '',
+        edition: r['edition'] ?? '',
+        note: r['note'] ?? '',
       );
     } on ApiError catch (e) {
       if (!e.offline) rethrow;
@@ -1006,6 +1039,15 @@ class AppState extends ChangeNotifier {
       await _enqueue('POST', '/api/scan', body);
       return ScanResult(code, 'queued');
     }
+  }
+
+  /// This barcode is on this item: it takes the place of a wrong one, or of an item saved without a title.
+  Future<ScanResult> link(String code, String id) async {
+    _take(await call('POST', '/api/items/$id/barcodes', body: {'code': code}, seconds: 20));
+    items.removeWhere((i) => i.id != id && i.needsReview && i.barcodes.contains(ean(code)));
+    _owned = null;
+    notifyListeners();
+    return ScanResult(code, 'linked', item: items.firstWhere((i) => i.id == id));
   }
 
   /// The queue and the scan list are saved as one, so a card is always in exactly one of them.

@@ -694,3 +694,83 @@ def test_covers_come_from_sources_that_need_no_key():
     assert lookup.isbn_cover(client, "9780000000003") == ""  # and neither is a page of text
     lookup._no_cover.clear()
 
+
+
+def test_a_short_barcode_is_the_long_one():
+    assert codes.normalize("04252614") == codes.normalize("042100005264") == "0042100005264"
+    assert codes.normalize("04252615") == ""
+
+
+def test_an_isbn_says_what_language_it_is_from():
+    say = codes.edition
+    assert [say(c) for c in ("9781935429234", "9798400900464", "9780316399159", "0045496590420", "mtg:fin:100")] == [""] * 5
+    assert say("9789792794526") == say("9786020001708") == "Indonesian"
+    assert say("9789875623606") == "Spanish" and say("9784088820118") == "Japanese"
+
+
+def book(title, **more):
+    return dict(lookup._book(title, cats="Manga"), source="Open Library", **more)
+
+
+def answers(monkeypatch, **by):
+    known = {k.lstrip("_"): v for k, v in by.items()}
+    monkeypatch.setattr(lookup, "by_code", lambda con, code, hint="": (dict(known[code]) if code in known else None, False))
+
+
+def test_the_same_volume_under_another_barcode_is_asked_about_then_put_right(api, monkeypatch):
+    wrong, right = "9789792794526", "9781935429234"
+    foreign = book("Bloody Monday 2")
+    foreign["publisher"] = "Level Comics"
+    english = book("Bloody Monday 2")
+    english |= {"publisher": "Kodansha Comics", "cover_url": "https://covers.openlibrary.org/b/id/1-L.jpg"}
+    answers(monkeypatch, _9789792794526=foreign, _9781935429234=english)
+    mine = api.post("/api/scan", json={"code": wrong}).json()["item"]
+    api.patch(f"/api/items/{mine['id']}", json={"notes": "gift", "status": "done"})
+    r = api.post("/api/scan", json={"code": right, "ask": True}).json()
+    assert r["result"] == "twin" and r["item"]["id"] == mine["id"]
+    assert api.get("/api/items").json()["total"] == 1  # nothing was added yet
+    for _ in range(2):  # a resend changes nothing
+        fixed = api.post(f"/api/items/{mine['id']}/barcodes", json={"code": right}).json()
+    assert fixed["barcodes"] == [right] and fixed["publisher"] == "Kodansha Comics" and fixed["cover_url"]
+    assert (fixed["notes"], fixed["status"], len(fixed["copies"])) == ("gift", "done", 1)
+    assert api.post("/api/scan", json={"code": right, "ask": True}).json()["result"] == "owned"
+    assert api.post("/api/scan", json={"code": wrong, "ask": False}).json()["result"] == "added"  # the person said it is another one
+    assert api.post(f"/api/items/{mine['id']}/barcodes", json={"code": wrong}).status_code == 409
+
+
+def test_a_foreign_edition_or_a_disputed_barcode_is_asked_about(api, monkeypatch):
+    answers(monkeypatch, _9789875623606=book("MAR 2"), _9781591169031=book("MAR 2", doubt="Open Library says this is “Bleach 9”"))
+    r = api.post("/api/scan", json={"code": "9789875623606", "ask": True}).json()
+    assert r["result"] == "check" and r["edition"] == "Spanish"
+    r = api.post("/api/scan", json={"code": "9781591169031", "ask": True}).json()
+    assert r["result"] == "check" and "Bleach" in r["note"]
+    assert api.get("/api/items").json()["total"] == 0
+    assert api.post("/api/scan", json={"code": "9789875623606", "ask": True, "english": False}).json()["result"] == "added"
+
+
+def test_an_unknown_barcode_can_be_matched_to_something_here(api):
+    mine = api.post("/api/items", json={"library_id": lib(api, "Manga"), "title": "Old Book 1"}).json()
+    unknown = api.post("/api/scan", json={"code": "9780316399159", "ask": True}).json()
+    assert unknown["result"] == "review"
+    fixed = api.post(f"/api/items/{mine['id']}/barcodes", json={"code": "9780316399159"}).json()
+    assert fixed["barcodes"] == ["9780316399159"] and fixed["title"] == "Old Book 1"
+    assert api.get("/api/items").json()["total"] == 1  # the unknown one is gone
+    assert api.post(f"/api/items/{mine['id']}/barcodes", json={"code": "9780316399150"}).status_code == 422
+
+
+def test_sources_that_disagree_are_not_mixed():
+    no = lookup.disagree
+    assert no(book("Bleach, Vol. 9"), book("Bleach, Vol. 8")) and no(book("MAR, Vol. 2"), book("Cooking for One"))
+    assert not no(book("Bleach, Vol. 9"), book("BLEACH 9: Fourteen Days for Conspiracy"))
+    assert not no(book("Bleach, Vol. 9"), book("ブリーチ 9")) and not no(book("Frieren"), book("Frieren: Beyond Journey's End, Vol. 1"))
+
+
+def test_the_audit_notes_a_number_that_belongs_to_another_book(api, monkeypatch):
+    noted = []
+    monkeypatch.setattr(main.problems, "note", lambda *a: noted.append(a))
+    monkeypatch.setattr(lookup, "open_library", lambda client, code, hint="": book("Naruto, Vol. 3") if code == MANGA else None)
+    api.post("/api/scan", json={"code": MANGA})
+    noted.clear()
+    main.audit(0)
+    main.audit(0)  # each number is looked up once
+    assert len(noted) == 1 and "Naruto" in noted[0][1]

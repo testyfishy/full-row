@@ -20,6 +20,7 @@ class SettingsScreen extends StatelessWidget {
       'browsing' => const _Browsing(),
       'tabs' => const _Tabs(),
       'sources' => const _Sources(),
+      'scanning' => const _Scanning(),
       'security' => const _Security(),
       'server' => const _Server(),
       'backups' => const _Backups(),
@@ -85,6 +86,7 @@ class _Topics extends StatelessWidget {
       topic('tabs', Icons.space_dashboard_outlined, 'Tabs and start screen'),
       const SizedBox(height: 22),
       topic('libraries', Icons.menu_book, 'Libraries', '${app.libraries.length}'),
+      topic('scanning', Icons.qr_code_scanner, 'Scanning'),
       topic('sources', Icons.travel_explore, 'Covers and details', on == 0 ? 'Add keys' : '$on of ${keyServices.length} keys'),
       const SizedBox(height: 22),
       topic('security', Icons.lock_outline, 'Sign-in and security'),
@@ -278,6 +280,19 @@ class _Tabs extends StatelessWidget {
       _note(context, 'What you are reading or playing now, and what you have finished.'),
       _head(context, 'Open the app to'),
       _oneOf(context, homes, homes.containsKey(d['home']) ? d['home'] : '', (v) => app.setDefault('home', v)),
+    ]);
+  }
+}
+
+class _Scanning extends StatelessWidget {
+  const _Scanning();
+  @override
+  Widget build(BuildContext context) {
+    final app = AppScope.of(context);
+    return _Page('Scanning', [
+      const SizedBox(height: 14),
+      _Switch('My books are in English', app.defaults['english'], (on) => app.setDefault('english', on)),
+      _note(context, 'A book’s barcode says where it was published. With this on, the app asks before it adds one from abroad.'),
     ]);
   }
 }

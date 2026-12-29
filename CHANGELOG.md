@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.7.0
+
+- Scanning asks instead of guessing. If you own that volume under another barcode, tap Same one and the right barcode, publisher and cover replace the wrong ones
+- Asks before adding a book from abroad. For a collection in other languages, turn this off in Settings, Scanning
+- Two sources check every book. If they disagree about what it is, the app says so
+- Match an unknown barcode to something you already have
+- Reads the short barcodes on small boxes, and catches mistyped ones, with no signal too
+- Every book is checked once against its barcode in the background, and mismatches go to the problem log
+
+**Updating:** update the server before the app.
+
 ## 1.6.0
 
 - Settings has a short first page and a page for each topic

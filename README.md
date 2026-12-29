@@ -6,7 +6,7 @@ Scan, browse and track a collection of manga, light novels, books, games, consol
 
 ## What it does
 
-- **Scan barcodes** on books and games, one after another. Volumes file themselves under their series.
+- **Scan barcodes** on books and games, one after another. Volumes file themselves under their series. When a barcode is doubtful, such as an edition from abroad or a volume you own under another one, it asks first.
 - **Answer "do I own this?"** in a shop. The phone keeps the whole catalog, so it works with no signal.
 - **Scan Magic: The Gathering and Pokémon cards** with the camera, one after another. The phone reads each card itself, with no signal needed, then adds the whole stack at once.
 - **Bring in lists** exported from other card apps.

@@ -11,6 +11,7 @@ import httpx
 from PIL import Image
 
 from . import codes, keys
+from .db import plain
 
 UA = {"User-Agent": "PersonalLibrary/1.0 (+https://github.com/testyfishy/personal-library)"}
 _igdb = {"token": "", "until": 0.0}
@@ -360,6 +361,21 @@ def cards_by_name(con, q: str, kind: str) -> list[dict]:
     return [_pokemon(c, names.get(c["id"].rsplit("-", 1)[0], "")) for c in found if c["id"].rsplit("-", 1)[0].islower()]
 
 
+def _words(d: dict) -> set[str]:
+    return set(re.findall(r"\w{3,}", f"{d.get('title', '')} {d.get('subtitle', '')} {d.get('series', '')}".casefold())) - {"vol", "volume", "the", "and", "edition", "manga", "novel", "light"}
+
+
+def disagree(a: dict, b: dict) -> bool:
+    """Two descriptions that can't be the same book: another volume, or not a word in common.
+    Titles in different scripts can't be compared, so they count as agreeing."""
+    if a.get("volume") is not None and b.get("volume") is not None and float(a["volume"]) != float(b["volume"]):
+        return True
+    x, y = _words(a), _words(b)
+    if not x or not y or all(map(str.isascii, x)) != all(map(str.isascii, y)):
+        return False
+    return not x & y and not (plain(a["title"]) in plain(b["title"]) or plain(b["title"]) in plain(a["title"]))
+
+
 def by_code(con, code: str, hint="") -> tuple[dict | None, bool]:
     """(details or None, was_busy). Complete answers are cached so a barcode is only looked up once."""
     row = con.execute("SELECT body FROM lookup_cache WHERE code=?", (code,)).fetchone()
@@ -386,14 +402,16 @@ def by_code(con, code: str, hint="") -> tuple[dict | None, bool]:
                 continue
             if not found:
                 found = got
+            elif disagree(found, got):  # mixing the two would make a third book out of them
+                found["doubt"] = f"{got['source']} says this is “{got['title']}”"
             else:  # a later source fills blanks the first one left
                 for k, v in got.items():
                     if v and not found.get(k):
                         found[k] = v
                 if found["kind"] == "book" and got["kind"] != "book":
                     found["kind"] = got["kind"]
-            if found.get("cover_url") and found.get("description") and found["kind"] != "book":
-                break
+            if not codes.is_isbn(code) and found.get("cover_url") and found.get("description") and found["kind"] != "book":
+                break  # books always get a second opinion
         if found and codes.is_isbn(code) and not found.get("cover_url"):
             try:
                 found["cover_url"] = isbn_cover(client, code)

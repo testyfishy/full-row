@@ -116,6 +116,8 @@ class ScanIn(BaseModel):
     library: str = ""
     on: date | None = None
     add: bool = True
+    ask: bool = False  # come back with a question instead of adding something doubtful
+    english: bool = True  # an edition in another language counts as doubtful
 
 
 class EventIn(BaseModel):
@@ -248,19 +250,21 @@ def same_without_barcode(con, d: dict, library_id: str) -> str | None:
     return row["id"] if row else None
 
 
-def similar(con, d: dict, library_id: str) -> str:
-    """A title close enough that it may be the same thing under another name, for the person to judge."""
-    if d.get("volume") is not None:  # the same volume under another barcode: a reprint, another edition, or a wrong number
-        row = con.execute("SELECT title FROM items WHERE library_id=? AND volume=? AND family(coalesce(nullif(series,''),title))=?",
+def twin(con, d: dict, library_id: str) -> dict | None:
+    """Something here that is probably this very thing: the same volume under another barcode,
+    or a game with nearly the same name that has no barcode yet. The person decides."""
+    if d.get("volume") is not None:
+        row = con.execute("SELECT id, title FROM items WHERE library_id=? AND volume=? AND family(coalesce(nullif(series,''),title))=?",
                           (library_id, d["volume"], db.family(d["series"] or d["title"]))).fetchone()
-        return row["title"] if row else ""
+        return dict(row) if row else None
     words = lambda t: set(re.findall(r"\w+", t.casefold())) - {"the", "a", "of", "and", "edition"}
-    mine = words(d["title"])
-    for row in con.execute("SELECT title FROM items WHERE library_id=? AND platform=? AND platform<>''", (library_id, d["platform"])):
+    mine, best, most = words(d["title"]), None, 0.6
+    for row in con.execute("""SELECT id, title FROM items WHERE library_id=? AND (platform=? OR platform='' OR ?='') AND (platform<>'' OR ?<>'')
+                              AND NOT EXISTS(SELECT 1 FROM barcodes b WHERE b.item_id=items.id)""", (library_id, d["platform"], d["platform"], d["platform"])):
         other = words(row["title"])
-        if len(mine & other) >= 0.6 * len(mine | other):
-            return row["title"]
-    return ""
+        if mine | other and (alike := len(mine & other) / len(mine | other)) >= most:
+            best, most = dict(row), alike
+    return best
 
 
 def fill_blanks(con, item_id: str, details: dict) -> None:
@@ -539,22 +543,28 @@ def scan(body: ScanIn):
         details, busy = lookup.by_code(con, code, hint(chosen))
         kind = details["kind"] if details else guess(code)
         home_id = (chosen or route(con, kind))["id"]
-    close = ""
     if codes.is_card(code) and not details and not busy:
         return {"result": "no_card", "code": code}  # a mistyped number, so there is nothing to keep
+    near, edition = None, codes.edition(code)
+    note = (details or {}).get("doubt", "")
     if details and not codes.is_card(code):
         with db.session() as con:
             if match := same_without_barcode(con, details, home_id):
                 con.execute("INSERT OR IGNORE INTO barcodes VALUES(?,?)", (code, match))
                 fill_blanks(con, match, details)
             else:
-                close = similar(con, details, home_id)
+                near = twin(con, details, home_id)
         if match:
             save_cover(match)
             with db.session() as con:
                 return owned(con)
+    more = {"code": code, "busy": busy, "similar": near["title"] if near else "", "edition": edition, "note": note}
+    if body.ask and near:
+        return more | {"result": "twin", "details": details, "item": item(near["id"])}
     if not body.add:
-        return {"result": "found" if details else "not_found", "code": code, "details": details, "busy": busy, "similar": close}
+        return more | {"result": "found" if details else "not_found", "details": details}
+    if body.ask and (edition and body.english or note):
+        return more | {"result": "check", "details": details}
     on = body.on.isoformat() if body.on else None
     with db.session() as con:
         con.execute("BEGIN IMMEDIATE")
@@ -562,7 +572,66 @@ def scan(body: ScanIn):
             return hit
         item_id = insert(con, details or dict(title=f"Unknown item {code}", needs_review=1, source=""), home_id, code, on)
     save_cover(item_id)
-    return {"result": "added" if details else "review", "code": code, "busy": busy, "similar": close, "item": item(item_id)}
+    return more | {"result": "added" if details else "review", "item": item(item_id)}
+
+
+class CodeIn(BaseModel):
+    code: str = Field(max_length=60)
+
+
+@app.post("/api/items/{item_id}/barcodes")
+def link_barcode(item_id: str, body: CodeIn):
+    """This barcode is on this very item. One book has one number, so it takes the place of a different one,
+    and the publisher, date and cover follow it. The title stays unless it was another book's."""
+    code = codes.normalize(body.code)
+    if not code or codes.is_card(code) or codes.is_japanese_price_code(code):
+        raise HTTPException(422, "That isn't a barcode")
+    with db.session() as con:
+        home = full(con, item_id)["library_id"]
+        details, _ = lookup.by_code(con, code, hint(next(x for x in libraries(con) if x["id"] == home)))
+    with db.session() as con:
+        con.execute("BEGIN IMMEDIATE")
+        me = full(con, item_id)
+        other = con.execute("SELECT i.id, needs_review, source FROM barcodes b JOIN items i ON i.id=b.item_id WHERE code=? AND i.id<>?", (code, item_id)).fetchone()
+        if other and not (other["needs_review"] and not other["source"]):
+            raise HTTPException(409, "Another item already has that barcode")
+        if other:  # it was saved as unknown when first scanned
+            con.execute("DELETE FROM items WHERE id=?", (other["id"],))
+        wrong = [c for c in me["barcodes"] if c != code] if len(me["copies"]) == 1 else []
+        con.executemany("DELETE FROM barcodes WHERE code=?", [(c,) for c in wrong])
+        con.execute("INSERT OR IGNORE INTO barcodes VALUES(?,?)", (code, item_id))
+        con.execute("UPDATE items SET updated_at=? WHERE id=?", (db.now(), item_id))
+        if details and wrong:
+            new = {k: details[k] for k in ("publisher", "released", "pages", "cover_url") if details.get(k)}
+            if lookup.disagree(me, details):
+                new["title"] = details["title"]
+            if new.get("cover_url"):
+                new["cover"] = ""
+            if new:
+                con.execute(f"UPDATE items SET {','.join(f'{k}=?' for k in new)} WHERE id=?", [*new.values(), item_id])
+        elif details:
+            fill_blanks(con, item_id, details)
+    save_cover(item_id)
+    return item(item_id)
+
+
+def audit(pause=1.0) -> None:
+    """Look every book up once by its number, and note the ones where the number belongs to another book."""
+    with db.session() as con:
+        todo = con.execute("""SELECT b.code, i.title, i.series, i.volume, l.name FROM barcodes b JOIN items i ON i.id=b.item_id JOIN libraries l ON l.id=i.library_id
+                              WHERE b.code LIKE '97%' AND needs_review=0 AND NOT EXISTS(SELECT 1 FROM lookup_cache c WHERE c.code='audit:'||b.code) LIMIT 200""").fetchall()
+    with httpx.Client(timeout=12, headers=lookup.UA, follow_redirects=True) as client:
+        for r in todo:
+            try:
+                seen = lookup.open_library(client, r["code"]) or next(iter(lookup.google_books(client, f"isbn:{r['code']}")), None)
+            except lookup.SourceBusy:
+                return
+            wrong = seen["title"] if seen and lookup.disagree(dict(r), seen) else ""
+            if wrong:
+                problems.note("barcode", f"{r['title']}: {r['code']} belongs to “{wrong}”", {"library": r["name"]})
+            with db.session() as con:
+                con.execute("INSERT OR REPLACE INTO lookup_cache VALUES(?,?,?)", (f"audit:{r['code']}", json.dumps(wrong), db.now()))
+            time.sleep(pause)
 
 
 def guess(code: str) -> str:
@@ -700,7 +769,7 @@ def catch_up_loop() -> None:
     while True:
         time.sleep(60 if first else 900)
         first = False
-        for job in (catch_up, enrich, refresh_cards):
+        for job in (catch_up, enrich, refresh_cards, audit):
             try:
                 job()
             except Exception:  # one failing source must not stop the others

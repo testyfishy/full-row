@@ -21,7 +21,7 @@ DAYS, MOST, LONGEST = 30, 20_000, 12_000
 
 # Most urgent first: kind, what it means.
 KINDS = {"returned": "Cards came back", "refused": "Change refused", "signin": "Sign-in", "error": "App error", "server": "Server error",
-         "camera": "Camera problem", "fixed": "Read wrong, then corrected", "removed": "Scanned, then removed", "unread": "Could not read a card",
+         "camera": "Camera problem", "barcode": "Barcode belongs to another book", "fixed": "Read wrong, then corrected", "removed": "Scanned, then removed", "unread": "Could not read a card",
          "asked": "Had to ask which card", "not_found": "Barcode not found", "slow": "Slow", "offline": "Lost connection"}
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS events(id TEXT PRIMARY KEY, at TEXT, kind TEXT, about TEXT, key TEXT, version TEXT, detail TEXT);
@@ -50,7 +50,7 @@ def clean(text: str) -> str:
 def key(kind: str, about: str) -> str:
     """The same problem gets the same key, whatever the item, address or line number in it."""
     # Card numbers are what tells two misreadings apart.
-    same = about if kind in ("fixed", "removed", "asked") else re.sub(r"[0-9a-f]{12,}|\d+", "#", about)
+    same = about if kind in ("fixed", "removed", "asked", "barcode") else re.sub(r"[0-9a-f]{12,}|\d+", "#", about)
     return hashlib.sha256(f"{kind}|{same}".encode()).hexdigest()[:8]
 
 

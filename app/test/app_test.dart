@@ -177,7 +177,8 @@ void main() {
           () => app.showDuplicates = false,
           () => app.tab = 1,
           () => app.tab = 2,
-          for (final p in ['appearance', 'browsing', 'tabs', 'sources', 'security', 'server', 'backups', 'about', 'libraries']) () => app.page = p,
+          for (final p in ['appearance', 'browsing', 'tabs', 'scanning', 'sources', 'security', 'server', 'backups', 'about', 'libraries'])
+            () => app.page = p,
           () => app.page = 'devices',
           () => app.asking = {
             'id': 'x',
@@ -427,6 +428,108 @@ void main() {
     final saved = jsonDecode((await SharedPreferences.getInstance()).getString('defaults')!);
     expect('${saved['shape']} ${saved['statuses']}', 'compact [done]');
   });
+
+  test('barcodes have one form on the phone too', () {
+    expect(AppState.ean('04252614'), '0042100005264');
+    expect(AppState.ean('045496590420'), '0045496590420');
+    expect(AppState.isBarcode('978-1-9747-2576-2'), isTrue);
+    expect(AppState.isBarcode('9781974725763'), isFalse); // a slip of the finger
+    expect(AppState.isBarcode('1974700526'), isTrue);
+  });
+
+  for (final width in [393.0, 951.0]) {
+    testWidgets('a doubtful barcode is asked about, not added, at $width', (tester) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = Size(width, 852);
+      addTearDown(tester.view.reset);
+      final sent = <String>[];
+      Map<String, dynamic> item(String id, String title, {String code = '', int review = 0}) => {
+        ...vol(title, 2).json,
+        'id': id,
+        'title': title,
+        'series': '',
+        'needs_review': review,
+        'copies': [],
+        'barcodes': [code],
+      };
+      final app = AppState(
+        client: MockClient((r) async {
+          final body = jsonDecode(r.body.isEmpty ? '{}' : r.body);
+          sent.add('${r.url.path} ${body['code']} ${body['ask']}');
+          Object reply = {};
+          if (r.url.path == '/api/items/Frieren2/barcodes') {
+            reply = {...item('Frieren2', 'Frieren 2', code: body['code'])};
+          } else if (r.url.path == '/api/scan') {
+            reply = switch (body['code']) {
+              '9781591169031' => {
+                'result': 'twin',
+                'similar': 'Frieren 2',
+                'item': item('Frieren2', 'Frieren 2'),
+                'details': {'title': 'Frieren, Vol. 2'},
+              },
+              '9789875623606' when body['ask'] == true => {
+                'result': 'check',
+                'edition': 'Spanish',
+                'details': {'title': 'MAR 2'},
+              },
+              '9789875623606' => {'result': 'added', 'item': item('new', 'MAR 2', code: '9789875623606')},
+              _ => {'result': 'review', 'item': item('odd', 'Unknown item', code: '0045496590420', review: 1)},
+            };
+          }
+          return Response(jsonEncode(reply), 200, headers: {'content-type': 'application/json; charset=utf-8'});
+        }),
+      )..ready = true;
+      final like = state();
+      app
+        ..server = like.server
+        ..token = 't'
+        ..libraries = like.libraries
+        ..items = like.items
+        ..tab = 3;
+      await tester.pumpWidget(LibraryApp(app));
+      Future<void> settle() async {
+        for (var i = 0; i < 8; i++) {
+          await tester.pump(const Duration(milliseconds: 100));
+        }
+      }
+
+      Future<void> type(String code) async {
+        await tester.tap(find.byTooltip('Type a barcode'));
+        await settle();
+        await tester.enterText(find.byType(TextField), code);
+        await tester.tap(find.text('Look up'));
+        await settle();
+      }
+
+      final had = app.items.length;
+      await type('9781591169031');
+      expect(find.textContaining('with another barcode'), findsOneWidget);
+      expect(app.items.length, had);
+      await tester.tap(find.text('Same one'));
+      await settle();
+      expect(find.text('Matched. Barcode saved'), findsOneWidget);
+      expect(app.owned('9781591169031')?.id, 'Frieren2');
+
+      await type('9789875623606');
+      expect(find.text('Spanish edition. Add it?'), findsOneWidget);
+      await tester.tap(find.text('Add'));
+      await settle();
+      expect(find.text('Added'), findsOneWidget);
+      expect(sent.last, '/api/scan 9789875623606 false');
+
+      await type('045496590420');
+      expect(app.items.any((i) => i.id == 'odd'), isTrue);
+      await tester.tap(find.text('Match'));
+      await settle();
+      await tester.enterText(find.byType(TextField), 'frieren 2');
+      await settle();
+      await tester.tap(find.byType(ListTile).last);
+      await settle();
+      expect(app.items.any((i) => i.id == 'odd'), isFalse);
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox());
+    });
+  }
 }
 
 // The server's tests hold the same pairs, since both sides have to agree.

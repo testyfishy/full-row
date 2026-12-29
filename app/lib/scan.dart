@@ -46,7 +46,7 @@ class _BarcodeScanState extends State<BarcodeScan> {
   final camera = preview
       ? null
       : MobileScannerController(
-          formats: const [BarcodeFormat.ean13, BarcodeFormat.upcA],
+          formats: const [BarcodeFormat.ean13, BarcodeFormat.upcA, BarcodeFormat.upcE],
           detectionSpeed: DetectionSpeed.normal,
           detectionTimeoutMs: 400,
         );
@@ -98,6 +98,24 @@ class _BarcodeScanState extends State<BarcodeScan> {
     } finally {
       if (mounted) setState(() => busy.remove(code));
     }
+  }
+
+  /// What to do about a scan that asked: [work] gives the line that takes its place.
+  Future<void> settle(ScanResult r, Future<ScanResult> Function() work) async {
+    if (busy.contains(r.code)) return;
+    setState(() => busy.add(r.code));
+    await attempt(context, () async {
+      final now = await work();
+      final at = results.indexOf(r);
+      if (mounted && at >= 0) setState(() => results[at] = now);
+    });
+    if (mounted) setState(() => busy.remove(r.code));
+  }
+
+  Future<void> match(ScanResult r) async {
+    final app = AppScope.of(context);
+    final mine = await showDialog<Item>(context: context, builder: (_) => _FindMine(app));
+    if (mine != null && mounted) await settle(r, () => app.link(r.code, mine.id));
   }
 
   @override
@@ -217,7 +235,15 @@ class _BarcodeScanState extends State<BarcodeScan> {
               : ListView.builder(
                   padding: const EdgeInsets.only(bottom: 34),
                   itemCount: results.length,
-                  itemBuilder: (_, i) => _ResultRow(results[i]),
+                  itemBuilder: (context, i) {
+                    final r = results[i], app = AppScope.of(context);
+                    return _ResultRow(
+                      r,
+                      same: () => settle(r, () => app.link(r.code, r.item!.id)),
+                      add: add || r.result == 'check' ? () => settle(r, () => app.scan(r.code, library: widget.library, on: on, ask: false)) : null,
+                      match: () => match(r),
+                    );
+                  },
                 ),
         ),
       ],
@@ -283,8 +309,10 @@ class _BarcodeScanState extends State<BarcodeScan> {
 }
 
 class _ResultRow extends StatelessWidget {
-  const _ResultRow(this.r);
+  const _ResultRow(this.r, {required this.same, required this.add, required this.match});
   final ScanResult r;
+  final VoidCallback same, match;
+  final VoidCallback? add;
   @override
   Widget build(BuildContext context) {
     final app = AppScope.of(context);
@@ -295,11 +323,20 @@ class _ResultRow extends StatelessWidget {
       'owned' => (Icons.error, 'Already own this', warn),
       'review' => (Icons.help, 'Saved. Needs a title', warn),
       'found' => (Icons.radio_button_unchecked, 'You don’t own this', look.accent),
+      'twin' => (Icons.help, 'You own “${r.similar}” with another barcode. Is this it?', warn),
+      'check' => (Icons.help, r.note.isNotEmpty ? 'Not sure. ${r.note}' : '${_edition(r.edition)}. Add it?', warn),
+      'linked' => (Icons.check_circle, 'Matched. Barcode saved', look.dark ? const Color(0xFF6FCF97) : const Color(0xFF1E7F45)),
       'queued' => (Icons.schedule, 'Saved. Will add when online', look.dim),
       'not_found' => (Icons.help, 'You don’t own this. No match found', look.dim),
       _ => (Icons.block, 'Not a product barcode', look.dim),
     };
     final item = r.item;
+    Widget button(String label, VoidCallback onTap) => TextButton(
+      onPressed: onTap,
+      child: Text(label, style: TextStyle(color: look.accent, fontSize: 15)),
+    );
+    final code = AppState.ean(r.code);
+    final notBook = !code.startsWith('978') && !code.startsWith('979');
     return InkWell(
       onTap: item == null
           ? null
@@ -330,7 +367,7 @@ class _ResultRow extends StatelessWidget {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Text(
-                    item?.heading ?? (r.title.isEmpty ? 'Barcode ${r.code}' : r.title),
+                    (r.result == 'twin' && r.title.isNotEmpty ? null : item?.heading) ?? (r.title.isEmpty ? 'Barcode ${r.code}' : r.title),
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
@@ -342,14 +379,19 @@ class _ResultRow extends StatelessWidget {
                       Flexible(
                         child: Text(
                           text,
-                          maxLines: 2,
+                          maxLines: 3,
                           overflow: TextOverflow.ellipsis,
                           style: TextStyle(fontSize: 14, color: color),
                         ),
                       ),
                     ],
                   ),
-                  if (r.similar.isNotEmpty) Text('Check first: you own “${r.similar}”', style: TextStyle(fontSize: 14, color: warn)),
+                  if (r.similar.isNotEmpty && r.result != 'twin')
+                    Text('Check first: you own “${r.similar}”', style: TextStyle(fontSize: 14, color: warn)),
+                  if (r.result == 'found' && r.edition.isNotEmpty) Text(_edition(r.edition), style: TextStyle(fontSize: 14, color: warn)),
+                  if (notBook && (r.result == 'review' || r.result == 'not_found'))
+                    Text('If this is a book, scan the barcode that starts with 978', style: TextStyle(fontSize: 14, color: look.dim)),
+                  if (r.result == 'twin') Wrap(children: [button('Same one', same), if (add != null) button('Add as new', add!)]),
                 ],
               ),
             ),
@@ -358,11 +400,67 @@ class _ResultRow extends StatelessWidget {
                 onPressed: () => addAnother(context, app, item),
                 child: Text('Add copy', style: TextStyle(color: look.accent, fontSize: 15)),
               )
-            else if (item != null)
+            else if (r.result == 'check' && add != null)
+              button('Add', add!)
+            else if (r.result == 'review' || r.result == 'not_found')
+              button('Match', match)
+            else if (item != null && r.result != 'twin')
               Icon(Icons.chevron_right, color: look.dim),
           ],
         ),
       ),
+    );
+  }
+}
+
+String _edition(String e) => e == 'foreign' ? 'Edition from abroad' : '$e edition';
+
+/// For a barcode nobody knows: which of my things is it on?
+class _FindMine extends StatefulWidget {
+  const _FindMine(this.app);
+  final AppState app;
+  @override
+  State<_FindMine> createState() => _FindMineState();
+}
+
+class _FindMineState extends State<_FindMine> {
+  String query = '';
+  @override
+  Widget build(BuildContext context) {
+    final words = query.toLowerCase().split(' ').where((w) => w.isNotEmpty);
+    final app = widget.app;
+    final hits = query.trim().length < 2
+        ? <Item>[]
+        : app.items.where((i) => !i.needsReview && !app.libraryOf(i).isCard && words.every(i.searchText.contains)).take(40).toList();
+    return AlertDialog(
+      title: const Text('Which one is it?', style: TextStyle(fontSize: 18)),
+      content: SizedBox(
+        width: 420,
+        height: 320,
+        child: Column(
+          children: [
+            TextField(
+              autofocus: true,
+              decoration: const InputDecoration(hintText: 'Title, series or author'),
+              onChanged: (v) => setState(() => query = v),
+            ),
+            Expanded(
+              child: ListView(
+                children: [
+                  for (final i in hits)
+                    ListTile(
+                      contentPadding: EdgeInsets.zero,
+                      leading: Cover(i, width: 30),
+                      title: Text(i.heading, maxLines: 2, overflow: TextOverflow.ellipsis),
+                      onTap: () => Navigator.pop(context, i),
+                    ),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
+      actions: [TextButton(onPressed: () => Navigator.pop(context), child: const Text('Cancel'))],
     );
   }
 }
