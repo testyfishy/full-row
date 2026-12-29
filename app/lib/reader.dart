@@ -306,8 +306,9 @@ class CardReader {
           if (m[3]!.isNotEmpty) lettered.add('$n${m[3]}');
           token |= m[1] == 'T';
         }
-        if (_alone.firstMatch(t) case final m?)
+        if (_alone.firstMatch(t) case final m?) {
           (m[1]!.length > 2 && l.top > .85 && (m[1]![0] == '0' || l.height < tallest * .45) ? numbers : loose).add(int.parse(m[1]!));
+        }
         for (final m in _copyright.allMatches(t)) {
           if (t.contains(RegExp('©|Wizards|Nintendo|WOTC|Coast', caseSensitive: false))) _vote(_years, int.parse(m[0]!));
         }
