@@ -104,7 +104,7 @@ docker compose run --rm library python -m app.backup restore library-2026-12-28_
 docker compose start
 ```
 
-The catalog you had before is kept beside it in the data folder. Sign-ins and API keys are never in a backup, so on a new machine you create them again.
+The catalog you had before is kept beside it in the data folder. Sign-ins and API keys are not in these backups, so on a new machine you create them again.
 
 To make one right away: `docker compose exec library python -m app.backup now`
 
