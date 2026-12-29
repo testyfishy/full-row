@@ -26,7 +26,7 @@ workflows:
           BUILD=$(($(app-store-connect get-latest-testflight-build-number "$APP_STORE_APPLE_ID" || echo 0) + 1))
           flutter build ipa --release --build-number=$BUILD --export-options-plist=/Users/builder/export_options.plist
     artifacts:
-      - app/build/ios/ipa/*.ipa
+      - build/ios/ipa/*.ipa                 # relative to working_directory
       - /tmp/xcodebuild_logs/*.log
     publishing:
       app_store_connect:
