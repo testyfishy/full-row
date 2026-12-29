@@ -49,16 +49,16 @@ class _CardScanState extends State<CardScan> {
     try {
       final index = await app.cardIndex(game);
       if (mounted) setState(() => reader = CardReader(index)..only = _only[game]?.id ?? '');
-    } on ApiError catch (e) {
-      if (mounted) setState(() => problem = e.message);
+    } catch (e) {
+      if (mounted) setState(() => problem = e is ApiError ? e.message : 'The list of cards could not be read.');
     }
   }
 
-  void _put(Print p, {String finish = '', List<Print> choices = const []}) {
-    app.toTray(TrayCard(p, finish: finish, condition: _condition, choices: choices));
+  void _put(Print p, {String finish = '', bool sure = true, List<Print> choices = const []}) {
+    app.toTray(TrayCard(p, finish: finish, condition: _condition, unsure: !sure, choices: choices));
     _quiet?.cancel();
     _quiet = Timer(const Duration(seconds: 2), () => mounted ? setState(() => said = null) : null);
-    setState(() => said = choices.length > 1 ? ('${p.name}: pick the printing below', false) : ('${p.name}, ${p.label}', true));
+    setState(() => said = !sure ? ('${p.name}: pick the printing below', false) : ('${p.name}, ${p.label}', true));
   }
 
   void _saw(List<Line> lines) {
@@ -70,7 +70,7 @@ class _CardScanState extends State<CardScan> {
       return;
     }
     read.sure ? HapticFeedback.mediumImpact() : HapticFeedback.heavyImpact();
-    _put(read.card, finish: read.finish, choices: read.sure ? const [] : read.options);
+    _put(read.card, finish: read.finish, sure: read.sure, choices: read.sure ? const [] : read.options);
   }
 
   bool _typed(String set, String number, String finish) {
@@ -129,11 +129,10 @@ class _CardScanState extends State<CardScan> {
   }
 
   Future<void> _addAll() async {
-    final n = app.tray.where((t) => !t.unsure).fold(0, (n, t) => n + t.count);
     final messenger = ScaffoldMessenger.of(context);
     await attempt(context, () async {
-      final sent = await app.addTray(widget.library.id, on);
-      messenger.showSnackBar(SnackBar(content: Text(sent ? 'Added ${plural(n, 'card')}' : 'Saved. ${plural(n, 'card')} will be added when online')));
+      final result = await app.addTray(widget.library.id, on);
+      if (app.trayNote.isEmpty) messenger.showSnackBar(SnackBar(content: Text(result)));
     });
   }
 
@@ -237,6 +236,19 @@ class _CardScanState extends State<CardScan> {
             ],
           ),
         ),
+        if (app.trayNote.isNotEmpty)
+          Container(
+            color: look.row,
+            padding: const EdgeInsets.fromLTRB(12, 4, 4, 4),
+            child: Row(
+              children: [
+                Expanded(
+                  child: Text(app.trayNote, style: TextStyle(fontSize: 14, color: look.warn)),
+                ),
+                IconButton(onPressed: () => app.go(() => app.trayNote = ''), icon: const Icon(Icons.close, size: 20), tooltip: 'Dismiss'),
+              ],
+            ),
+          ),
         Expanded(
           child: tray.isEmpty
               ? Center(
@@ -306,6 +318,7 @@ class _CardScanState extends State<CardScan> {
                   final sure = await pick(context, 'Clear ${plural(tray.length, 'line')} without adding?', const {true: 'Clear the list'}, null);
                   if (sure == true) {
                     tray.clear();
+                    app.trayNote = '';
                     app.trayChanged();
                   }
                 }),
@@ -354,12 +367,16 @@ class _CardCameraState extends State<CardCamera> {
   static const _darwin = DarwinOptions(recognitionLevel: RecognitionLevel.accurate, usesLanguageCorrection: false);
   Size view = Size.zero;
   Rect shown = const Rect.fromLTWH(0, 0, 1, 1);
-  bool denied = false;
+  bool denied = false, resting = false;
+  DateTime _busy = DateTime.now();
+  Timer? _idle;
 
   @override
   void initState() {
     super.initState();
-    if (camera != null) unawaited(_start());
+    if (camera == null) return;
+    unawaited(_start());
+    _idle = Timer.periodic(const Duration(seconds: 5), (_) => DateTime.now().difference(_busy).inSeconds > 45 ? _rest(true) : null);
   }
 
   Future<void> _start() async {
@@ -378,11 +395,22 @@ class _CardCameraState extends State<CardCamera> {
 
   @override
   void dispose() {
+    _idle?.cancel();
     camera?.dispose();
     super.dispose();
   }
 
+  /// Reading constantly warms the phone, so stop when nothing has been in view for a while.
+  void _rest(bool on) {
+    if (on == resting || !mounted) return;
+    setState(() => resting = on);
+    _busy = DateTime.now();
+    unawaited((on ? camera!.pauseRecognition() : camera!.start()).catchError((_) {}));
+    if (on && camera!.isTorchEnabled) unawaited(camera!.updateTorchEnabled(enabled: false).catchError((_) {}));
+  }
+
   void _see(TextSightCapture c) {
+    if (c.lines.length > 2) _busy = DateTime.now();
     // Read only the part of the picture on screen. A smaller part is read at full detail.
     final scale = [view.width / c.imageSize.width, view.height / c.imageSize.height].reduce((a, b) => a > b ? a : b);
     if (scale.isFinite && scale > 0) {
@@ -403,84 +431,87 @@ class _CardCameraState extends State<CardCamera> {
     builder: (context, box) {
       view = box.biggest;
       final tall = box.maxHeight * .94 < box.maxWidth * .94 * 88 / 63 ? box.maxHeight * .94 : box.maxWidth * .94 * 88 / 63;
-      return Stack(
-        fit: StackFit.expand,
-        children: [
-          const ColoredBox(color: Colors.black),
-          if (denied)
-            const Center(
-              child: Padding(
-                padding: EdgeInsets.all(24),
-                child: Text(
-                  'Turn on camera access in your phone’s Settings.',
-                  textAlign: TextAlign.center,
-                  style: TextStyle(color: Colors.white, fontSize: 16),
+      return GestureDetector(
+        onTap: () => _rest(false),
+        child: Stack(
+          fit: StackFit.expand,
+          children: [
+            const ColoredBox(color: Colors.black),
+            if (denied)
+              const Center(
+                child: Padding(
+                  padding: EdgeInsets.all(24),
+                  child: Text(
+                    'Turn on camera access in your phone’s Settings.',
+                    textAlign: TextAlign.center,
+                    style: TextStyle(color: Colors.white, fontSize: 16),
+                  ),
                 ),
-              ),
-            )
-          else if (camera case final camera?)
-            ClipRect(
-              child: TextSightView(controller: camera, onResult: _see, fit: BoxFit.cover),
-            )
-          else
-            const ColoredBox(color: Color(0xFF3A3D40)),
-          Center(
-            child: Container(
-              width: tall * 63 / 88,
-              height: tall,
-              decoration: BoxDecoration(
-                border: Border.all(
-                  color: switch (widget.good) {
-                    true => const Color(0xFF6FCF97),
-                    false => const Color(0xFFFFB454),
-                    null => Colors.white70,
-                  },
-                  width: widget.good == null ? 2 : 4,
+              )
+            else if (camera case final camera?)
+              ClipRect(
+                child: TextSightView(controller: camera, onResult: _see, fit: BoxFit.cover),
+              )
+            else
+              const ColoredBox(color: Color(0xFF3A3D40)),
+            Center(
+              child: Container(
+                width: tall * 63 / 88,
+                height: tall,
+                decoration: BoxDecoration(
+                  border: Border.all(
+                    color: switch (widget.good) {
+                      true => const Color(0xFF6FCF97),
+                      false => const Color(0xFFFFB454),
+                      null => Colors.white70,
+                    },
+                    width: widget.good == null ? 2 : 4,
+                  ),
+                  borderRadius: BorderRadius.circular(tall * .04),
                 ),
-                borderRadius: BorderRadius.circular(tall * .04),
               ),
             ),
-          ),
-          Positioned(
-            left: 8,
-            right: 8,
-            bottom: 8,
-            child: Center(
-              child: Semantics(
-                liveRegion: true,
-                child: Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-                  decoration: BoxDecoration(color: Colors.black.withValues(alpha: .72), borderRadius: BorderRadius.circular(8)),
-                  child: Text(
-                    widget.message,
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
-                    textAlign: TextAlign.center,
-                    style: const TextStyle(color: Colors.white, fontSize: 15, fontWeight: FontWeight.w600),
+            Positioned(
+              left: 8,
+              right: 8,
+              bottom: 8,
+              child: Center(
+                child: Semantics(
+                  liveRegion: true,
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                    decoration: BoxDecoration(color: Colors.black.withValues(alpha: .72), borderRadius: BorderRadius.circular(8)),
+                    child: Text(
+                      resting ? 'Resting. Tap to scan again' : widget.message,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      textAlign: TextAlign.center,
+                      style: const TextStyle(color: Colors.white, fontSize: 15, fontWeight: FontWeight.w600),
+                    ),
                   ),
                 ),
               ),
             ),
-          ),
-          Positioned(
-            right: 0,
-            top: 0,
-            child: Column(
-              children: [
-                IconButton(
-                  tooltip: 'Light',
-                  onPressed: () => camera?.updateTorchEnabled(enabled: !camera!.isTorchEnabled).catchError((_) {}),
-                  icon: const Icon(Icons.flashlight_on, color: Colors.white),
-                ),
-                IconButton(
-                  tooltip: 'Type card numbers',
-                  onPressed: widget.onType,
-                  icon: const Icon(Icons.keyboard, color: Colors.white),
-                ),
-              ],
+            Positioned(
+              right: 0,
+              top: 0,
+              child: Column(
+                children: [
+                  IconButton(
+                    tooltip: 'Light',
+                    onPressed: () => camera?.updateTorchEnabled(enabled: !camera!.isTorchEnabled).catchError((_) {}),
+                    icon: const Icon(Icons.flashlight_on, color: Colors.white),
+                  ),
+                  IconButton(
+                    tooltip: 'Type card numbers',
+                    onPressed: widget.onType,
+                    icon: const Icon(Icons.keyboard, color: Colors.white),
+                  ),
+                ],
+              ),
             ),
-          ),
-        ],
+          ],
+        ),
       );
     },
   );
@@ -636,10 +667,13 @@ class _EditCardState extends State<_EditCard> {
   Widget build(BuildContext context) {
     final app = AppScope.of(context), look = Look.of(context), card = widget.card;
     final index = app.cards[card.game];
+    // "EX", "V" and the like are drawn as logos, so for Pokémon offer every card with this name in it.
+    final key = nameKey(card.name.split(' // ').first);
     final names = [
-      for (final p in index?.byName[nameKey(card.name.split(' // ').first)] ?? const <Print>[])
-        if (p.name == card.name) p,
-    ];
+      for (final e in index?.byName.entries ?? const <MapEntry<String, List<Print>>>[])
+        if (e.key == key || card.game == 'pkm' && key.length > 3 && e.key.contains(key))
+          ...e.value.where((p) => card.game == 'pkm' || p.name == card.name),
+    ]..sort((a, b) => a.name.length.compareTo(b.name.length));
     final all = card.unsure ? {for (final c in card.choices) ?index?.byCode[c], ...names}.toList() : names; // likeliest first, then the rest
     void change(void Function() f) {
       setState(f);
@@ -692,6 +726,7 @@ class _EditCardState extends State<_EditCard> {
                           change(() {
                             card
                               ..use(p)
+                              ..unsure = false
                               ..choices = [];
                             if (p.usual.isNotEmpty) card.finish = p.usual;
                           });

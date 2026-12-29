@@ -77,7 +77,9 @@ Lists can be pasted in the app, or chosen as a file on the web page. Files with 
 
 ## Backups
 
-Each backup is checked after it is made. Daily backups are kept for two weeks, weekly ones for eight more, then monthly ones for a year. The backup folder is on the same machine, so copy it somewhere else as well.
+Each backup is checked after it is made. Daily backups are kept for two weeks, weekly ones for eight more, then monthly ones for a year. The backup folder is on the same machine, so copy it somewhere else as well. Copy the whole folder: covers are kept beside the zip files, in `covers`, so they aren't stored again every day.
+
+The app and the web page warn you if the last backup failed or is more than two days old.
 
 To restore one:
 
@@ -102,6 +104,23 @@ git pull && docker compose up -d --build
 - Lending: who has what, and since when
 
 Ideas and fixes are welcome. Start with [CONTRIBUTING.md](CONTRIBUTING.md).
+
+## Thanks
+
+Personal Library is its own code, but it learned from people who built similar things. No code was copied from these projects. If one of them fits you better, use it.
+
+**Open source projects**
+
+- [MangaCollector](https://github.com/Dim145/MangaCollector): keeping the whole catalog on the phone, and queuing changes made offline
+- [Shelf](https://github.com/dgahagan/shelf): one small container for many kinds of things, and how it lays out its guides and security notes
+- [The Tin](https://github.com/the-tin-app/the_tin): resting the camera when no card is in view, and testing a card reader on real photos
+- [Zukan](https://github.com/FoxOps/zukan), [mybibli](https://github.com/guycorbaz/mybibli), [DVinyl](https://github.com/Kyonew/DVinyl), [Koillection](https://github.com/benjaminjonard/koillection), [VGC Shelf](https://github.com/mstrlargo/vgc-shelf), [Vaultisse](https://github.com/AlbertAmat/vaultisse), [Tankobon](https://github.com/alessandrojean/tankobon) and [MTGScan](https://github.com/fortierq/mtgscan): worth a look for cards, books, music and games
+
+**Apps whose way of working shaped this one:** Libib, GAMEYE, Cascade and Dex.
+
+**Writing:** [How I built an on-device trading card scanner with Apple Vision](https://hackernoon.com/how-i-built-an-on-device-trading-card-scanner-with-apple-vision), for the rule to ask when unsure instead of guessing.
+
+**Built with** [Flutter](https://flutter.dev), [mobile_scanner](https://pub.dev/packages/mobile_scanner), [text_sight](https://pub.dev/packages/text_sight), [FastAPI](https://fastapi.tiangolo.com), [Pillow](https://python-pillow.github.io) and [SQLite](https://sqlite.org). The licenses of everything inside the phone app are in its Settings, under Licenses.
 
 ## License
 

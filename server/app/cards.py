@@ -9,6 +9,7 @@ import re
 import sqlite3
 import threading
 import time
+from functools import cache
 
 import httpx
 
@@ -161,8 +162,8 @@ COLUMNS = {"name": ("card name", "name", "card", "product name", "title"),
            "count": ("quantity", "count", "qty", "amount", "owned"),
            "finish": ("foil", "finish", "printing", "variant", "foil/etched"),
            "condition": ("condition", "card condition")}
-CONDITIONS = (("damaged", r"damag|poor|\bdmg?\b|\bpo\b"), ("heavy", r"heav|\bhp\b|\bpl(ayed)?$"), ("moderate", r"moderate|\bmp\b|^good|\bgd\b"),
-              ("light", r"light|slight|\blp\b|\bsp\b|excellent|\bex\b"), ("near_mint", r"near|\bnm\b"), ("graded", r"graded|\bpsa\b|\bbgs\b"), ("mint", r"mint|\bm\b"))
+CONDITIONS = (("damaged", r"damag|poor|\bdmg?\b|\bpo\b"), ("moderate", r"moderate|\bmp\b|^good|\bgd\b"),
+              ("light", r"light|slight|\blp\b|\bsp\b|excellent|\bex\b"), ("heavy", r"heav|\bhp\b|\bpl(ayed)?$"), ("near_mint", r"near|\bnm\b"), ("graded", r"graded|\bpsa\b|\bbgs\b"), ("mint", r"mint|\bm\b"))
 LINE = re.compile(r"(?:(\d+)\s*x?\s+)?(.+?)(?:\s+[(\[]([\w.-]+)[)\]](?:\s+#?([^\s*]+))?)?(?:\s+\*?([FE])\*)?$", re.I)
 
 
@@ -200,38 +201,55 @@ def _rows(text: str) -> list[dict]:
 
 
 def read_list(text: str, game: str) -> dict:
-    """Match a pasted or exported list to real cards. Anything unclear comes back with its choices or as missed."""
+    """Match a pasted or exported list to real cards. A line whose printing is unclear names its choices, which are
+    listed once for all lines alike. Lines that match nothing come back as missed."""
     con = open_db()
     con.create_function("plain", 1, db.plain, deterministic=True)
     con.execute("CREATE TEMP TABLE named AS SELECT plain(name) AS k, code FROM cards WHERE game=? UNION ALL "
-                "SELECT plain(substr(name,1,instr(name,' // ')-1)), code FROM cards WHERE game=? AND instr(name,' // ')", (game, game))
+                "SELECT plain(substr(name,1,instr(name,' // ')-1)), code FROM cards WHERE game=? AND instr(name,' // ') UNION ALL "
+                "SELECT plain(alias), code FROM cards WHERE game=? AND alias<>''", (game, game, game))
     con.execute("CREATE INDEX temp.ix_named ON named(k)")
-    sets = {}
+    sets: dict[str, list] = {}  # a code such as G1 can mean more than one set
     for s in con.execute("SELECT * FROM sets WHERE game=? ORDER BY year DESC", (game,)):
-        for k in (s["id"].lower(), db.plain(s["name"]), s["printed"].lower()):
-            if k:
-                sets.setdefault(k, s["id"])
-    rows, missed = [], []
+        for k in {s["id"].lower(), db.plain(s["name"]), s["printed"].lower()} - {""}:
+            sets.setdefault(k, []).append(s["id"])
+
+    def is_named(code: str, name: str) -> bool:
+        k = db.plain(name)
+        return not k or any(k in n[0] or n[0] in k for n in con.execute("SELECT k FROM named WHERE code=?", (code,)))
+
+    def choice(code: str, finish: str) -> dict:
+        made = con.execute("SELECT finishes FROM cards WHERE code=?", (code,)).fetchone()[0]
+        use = finish or {"f": "foil", "e": "etched"}.get(made[:1], "")  # some are only made in foil
+        full = f"{code}:{use}" if use else code
+        return {"code": full, **{k: v for k, v in find(con, full).items() if k in ("title", "series", "number", "finish")}}
+
+    @cache  # basic lands come up on hundreds of lines
+    def by_name(name: str, places: tuple) -> list[str]:
+        hits = [h[0] for h in con.execute("SELECT DISTINCT n.code FROM named n JOIN cards c ON c.code=n.code JOIN sets s ON s.game=c.game AND s.id=c.set_id "
+                                          "WHERE k=? ORDER BY s.year DESC", (name,))]
+        return ([h for h in hits if h.split(":")[1] in places] if places else hits)[:60]
+
+    rows, missed, choices = [], [], {}
     for r in _rows(text):
-        count = int(m[0]) if (m := re.match(r"\d+", r["count"] or "1")) else 1
+        count = int(m[0]) if (m := re.match(r"\d{1,4}", r["count"] or "1")) else 1
         if not count:
             continue
-        set_id = sets.get(r["set"].lower()) or sets.get(db.plain(r["set_name"])) or sets.get(db.plain(r["set"])) or ""
+        places = sets.get(r["set"].lower()) or sets.get(db.plain(r["set_name"])) or sets.get(db.plain(r["set"])) or []
         finish = _finish(r["finish"], game)
-        code = codes.normalize(f"{game}:{set_id}:{r['number'].split('/')[0]}") if set_id and r["number"] else ""
-        hits = [code] if code and con.execute("SELECT 1 FROM cards WHERE code=?", (code,)).fetchone() else []
+        hits = [c for p in places if r["number"] and (c := codes.normalize(f"{game}:{p}:{r['number'].split('/')[0]}"))
+                and con.execute("SELECT 1 FROM cards WHERE code=?", (c,)).fetchone() and is_named(c, r["name"])][:1]
+        if not hits:  # no number, or it belongs to another card, so go by the name
+            hits = by_name(db.plain(r["name"]), tuple(places))
         if not hits:
-            hits = [h[0] for h in con.execute("SELECT DISTINCT n.code FROM named n JOIN cards c ON c.code=n.code JOIN sets s ON s.game=c.game AND s.id=c.set_id "
-                                              "WHERE k=? AND (?='' OR c.set_id=?) ORDER BY s.year DESC LIMIT 80", (db.plain(r["name"]), set_id, set_id))]
-        if not hits:
-            missed.append(r["line"])
+            missed.append(r["line"][:300])
             continue
-        choices = []
-        for h in hits:
-            made = con.execute("SELECT finishes FROM cards WHERE code=?", (h,)).fetchone()[0]
-            use = finish or ("foil" if made[:1] == "f" else "etched" if made[:1] == "e" else "")  # some are only made in foil
-            choices.append({"code": f"{h}:{use}" if use else h, **{k: v for k, v in find(con, f"{h}:{use}" if use else h).items() if k in ("title", "series", "number", "finish")}})
         condition = next((c for c, p in CONDITIONS if re.search(p, r["condition"], re.I)), "") if r["condition"] else ""
-        rows.append({**choices[0], "count": min(count, 500), "condition": condition, "choices": choices if len(choices) > 1 else []})
+        row = {**choice(hits[0], finish), "count": min(count, 500), "condition": condition, "pick": ""}
+        if len(hits) > 1:
+            row["pick"] = f"{db.plain(r['name'])}|{','.join(places)}|{finish}"
+            if row["pick"] not in choices:
+                choices[row["pick"]] = [choice(h, finish) for h in hits]
+        rows.append(row)
     con.close()
-    return {"rows": rows, "missed": missed}
+    return {"rows": rows, "missed": missed, "choices": choices}

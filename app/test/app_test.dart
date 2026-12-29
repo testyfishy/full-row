@@ -135,7 +135,7 @@ void main() {
     'ordinary iPhone': Size(393, 852),
   };
   for (final MapEntry(key: name, value: size) in screens.entries) {
-    for (final scale in [1.0, 1.4]) {
+    for (final scale in [1.0, 1.4, 2.0]) {
       testWidgets('fits $name at text size $scale', (tester) async {
         tester.view.devicePixelRatio = 1;
         tester.view.physicalSize = size;
@@ -245,7 +245,7 @@ void main() {
     }
     expect(find.text('No card 999 in this set'), findsOneWidget);
     expect(app.tray.single.count, 2); // the same card twice is one line
-    app.toTray(TrayCard(app.cards['mtg']!.byName['opt']!.first, choices: app.cards['mtg']!.byName['opt']!));
+    app.toTray(TrayCard(app.cards['mtg']!.byName['opt']!.first, unsure: true, choices: app.cards['mtg']!.byName['opt']!));
     await tester.pumpAndSettle();
     expect(find.text('1 card left to pick'), findsOneWidget);
     await tester.tap(find.byTooltip('One more').last);

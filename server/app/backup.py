@@ -1,5 +1,6 @@
 """Nightly backups to a folder the cloud backup picks up: a small verified zip of the catalog, plus each cover once."""
 import json
+import logging
 import os
 import shutil
 import sqlite3
@@ -8,13 +9,14 @@ import tempfile
 import threading
 import time
 import zipfile
-from datetime import datetime, timedelta
+from datetime import datetime
 from pathlib import Path
 
 from . import db
 
 DEST = Path(os.environ.get("BACKUP_DIR", "/backups"))
-HOUR = int(os.environ.get("BACKUP_HOUR", "3"))
+HOUR = min(max(int(os.environ.get("BACKUP_HOUR") or 3), 0), 23)
+log = logging.getLogger("uvicorn.error")
 STATE = db.DATA / "backup_state.json"
 _lock = threading.Lock()
 
@@ -42,6 +44,8 @@ def _count(path: Path) -> int:
 
 def run() -> dict:
     with _lock:
+        for left in DEST.glob(".library-*.partial"):  # from a run that was cut short
+            left.unlink(missing_ok=True)
         try:
             if not DEST.is_dir():
                 raise RuntimeError(f"backup folder {DEST} is not mounted")
@@ -65,13 +69,20 @@ def run() -> dict:
                 part.replace(out)
             covers = DEST / "covers"
             covers.mkdir(exist_ok=True)
-            for c in {p.name for p in db.COVERS.iterdir()} - {p.name for p in covers.iterdir()}:
-                shutil.copyfile(db.COVERS / c, covers / c)
+            kept = {p.name: p.stat().st_size for p in covers.iterdir()}
+            for c in db.COVERS.glob("*.webp"):
+                if kept.get(c.name) != c.stat().st_size:  # missing, or cut short last time
+                    shutil.copyfile(c, covers / f".{c.name}.partial")
+                    (covers / f".{c.name}.partial").replace(covers / c.name)
             prune()
             result = dict(ok=True, at=db.now(), file=out.name, bytes=out.stat().st_size, items=items)
         except Exception as e:  # recorded and shown in the app instead of failing silently
             result = dict(state(), ok=False, failed_at=db.now(), error=str(e))
-        STATE.write_text(json.dumps(result))
+            log.error("backup failed: %s", e)
+        try:
+            STATE.write_text(json.dumps(result))
+        except OSError as e:
+            log.error("could not note the backup result: %s", e)
         return result
 
 
@@ -105,6 +116,7 @@ def restore(zip_path: Path) -> int:
             if (db.DATA / name).exists():
                 (db.DATA / name).replace(old / name)
         (Path(tmp) / "library.db").replace(db.DB)
+    db.init()  # brings a backup from an older version up to date
     con = db.connect()
     con.execute("UPDATE meta SET value=? WHERE key='epoch'", (db.new_id(),))  # phones reload everything
     con.commit()
@@ -116,19 +128,19 @@ def restore(zip_path: Path) -> int:
 
 
 def _loop() -> None:
+    tried = 0.0  # a failing backup is tried again after six hours, not over and over
     while True:
-        now = datetime.now()
-        last = state().get("at", "")
-        overdue = not last or datetime.fromisoformat(last).timestamp() < time.time() - 26 * 3600
-        if overdue and DEST.is_dir():
-            run()  # catches up after the computer was off overnight
+        try:
             now = datetime.now()
-        nxt = now.replace(hour=HOUR, minute=0, second=0, microsecond=0)
-        if nxt <= now:
-            nxt += timedelta(days=1)
-        time.sleep(min((nxt - now).total_seconds(), 3600))
-        if datetime.now() >= nxt:
-            run()
+            last = state().get("at", "")
+            age = time.time() - datetime.fromisoformat(last).timestamp() if last else float("inf")
+            due = now.hour == HOUR and age > 3 * 3600 or age > 26 * 3600  # or the computer was off overnight
+            if due and time.time() - tried > 6 * 3600 and DEST.is_dir():
+                tried = time.time()
+                run()
+        except Exception:
+            log.exception("backup check failed, will try again")
+        time.sleep(600)
 
 
 def start() -> None:

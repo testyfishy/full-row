@@ -1,5 +1,19 @@
 # Changelog
 
+## 1.2.0
+
+A separate review looked for ways to break or lose things. What it found is fixed.
+
+- Adding a stack can no longer double it or lose it, whether you tap twice, lose the connection or close the app
+- Cards the server can't take come back to the list with the reason
+- A stopped server behind a proxy counts as offline, and one failing change no longer holds up the rest
+- An older offline change never overwrites a newer one, and automatic lookups never overwrite what you typed
+- Imports check that the name matches the set and number, and read "Lightly Played" correctly
+- The card reader asks more often instead of guessing, and reads upside-down cards
+- The server checks the access key before reading a request, limits its size, and fetches pictures only from public addresses
+- The access key is no longer part of picture addresses on the web page. The app refuses plain http outside your own network
+- Failed or old backups are shown, and unfinished files are cleaned up
+
 ## 1.1.0
 
 - Scan Magic and Pokémon cards with the camera, read on the phone

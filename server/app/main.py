@@ -1,8 +1,12 @@
+import csv
 import hashlib
-import hmac
+import base64
+import json
 import logging
+import ipaddress
 import os
 import re
+import socket
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -12,13 +16,15 @@ from io import BytesIO
 from pathlib import Path
 
 import httpx
-from fastapi import BackgroundTasks, Depends, FastAPI, HTTPException, Request, Response
+from fastapi import BackgroundTasks, FastAPI, HTTPException, Response
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.gzip import GZipMiddleware
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from PIL import Image
 from pydantic import BaseModel, Field
 
 from . import backup, cards, codes, db, keys, lookup
+from .gate import Gate
 
 TOKEN = os.environ.get("API_TOKEN", "")
 log = logging.getLogger("uvicorn.error")
@@ -37,15 +43,14 @@ async def lifespan(_: FastAPI):
 
 app = FastAPI(title="Personal Library", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
 app.add_middleware(GZipMiddleware, minimum_size=1000)
+app.add_middleware(Gate, token=TOKEN)  # nothing under /api answers without the key, health aside
 
 
-def auth(request: Request):
-    given = request.headers.get("authorization", "").removeprefix("Bearer ") or request.query_params.get("t", "")
-    if not hmac.compare_digest(given.encode(), TOKEN.encode()):
-        raise HTTPException(401, "Wrong or missing access key")
-
-
-Auth = Depends(auth)
+@app.exception_handler(RequestValidationError)
+async def explain(_, error: RequestValidationError):
+    """One readable sentence, which the app and the web page can show as it is."""
+    first = error.errors()[0]
+    return JSONResponse({"detail": f"{'.'.join(str(p) for p in first['loc'][1:]) or 'request'}: {first['msg']}"}, 422)
 
 
 class ItemIn(BaseModel):
@@ -53,7 +58,7 @@ class ItemIn(BaseModel):
     title: str | None = Field(None, min_length=1)
     subtitle: str | None = None
     series: str | None = None
-    volume: float | None = None
+    volume: float | None = Field(None, allow_inf_nan=False)
     creators: str | None = None
     publisher: str | None = None
     platform: str | None = None
@@ -123,6 +128,7 @@ class MoveIn(BaseModel):
 
 
 ITEM_FIELDS = set(ItemIn.model_fields) - {"code", "acquired_on"}
+TEXTS = {k for k, f in ItemIn.model_fields.items() if f.annotation == str | None} - {"code"}
 TRUSTED = "UPCitemdb"  # shop pictures come from many hosts, so accept any from this source
 
 
@@ -134,6 +140,8 @@ def check(body) -> dict:
     for key in ("library_id", "title", "status", "name", "format", "view"):
         if key in data and data[key] is None:
             raise HTTPException(422, f"{key} cannot be empty")
+    for key in TEXTS & data.keys():
+        data[key] = data[key] or ""  # an empty text is stored as one, so searches still see the item
     return data
 
 
@@ -226,27 +234,58 @@ def fill_blanks(con, item_id: str, details: dict) -> None:
 COVER_HOSTS = re.compile(r"(^|\.)(google\.com|googleusercontent\.com|openlibrary\.org|archive\.org|igdb\.com|scryfall\.io|tcgdex\.net|openbd\.jp|hanmoto\.com)$")
 
 
-def fetch_cover(url: str, trusted=False) -> str:
-    """Save a cover locally so the library keeps working if the source disappears."""
-    if not url.startswith("https://") or not (trusted or COVER_HOSTS.search(httpx.URL(url).host)):
-        return ""
+MOST_BYTES, MOST_PIXELS = 8_000_000, 16_000_000  # a picture is unpacked in memory, and the container has 256 MB
+
+
+class NoPicture(Exception):
+    """This address will never give a usable picture."""
+
+
+def public(host: str) -> bool:
+    """Shop pictures can come from anywhere, so make sure "anywhere" isn't a machine on the home network."""
     try:
-        r = httpx.get(url, timeout=12, headers=lookup.UA, follow_redirects=True)
-    except httpx.HTTPError:
-        return ""
-    if r.status_code != 200 or not 1000 < len(r.content) < 12_000_000:
-        return ""
+        return all(ipaddress.ip_address(a[4][0].split("%")[0]).is_global for a in socket.getaddrinfo(host, 443))
+    except OSError:
+        return False
+
+
+def download(url: str, trusted: bool) -> bytes:
+    for _ in range(4):
+        at = httpx.URL(url)
+        if at.scheme != "https" or not (COVER_HOSTS.search(at.host) or trusted and public(at.host)):
+            raise NoPicture
+        with httpx.stream("GET", url, timeout=12, headers=lookup.UA) as r:
+            if r.has_redirect_location:
+                url = str(at.join(r.headers["location"]))  # the next address is checked like the first
+                continue
+            if r.status_code in (403, 429) or r.status_code >= 500:
+                raise httpx.HTTPError(f"{r.status_code}")
+            if r.status_code != 200:
+                raise NoPicture
+            data = b""
+            for chunk in r.iter_bytes(1 << 16):
+                data += chunk
+                if len(data) > MOST_BYTES:
+                    raise NoPicture
+            return data
+    raise NoPicture
+
+
+def shrink(data: bytes) -> bytes:
     try:
-        img = Image.open(BytesIO(r.content)).convert("RGB")
-    except (OSError, ValueError, Image.DecompressionBombError):
-        return ""
-    img.thumbnail((480, 720))  # enough for the largest size the app draws
-    out = BytesIO()
-    img.save(out, "WEBP", quality=80)
-    # Named by content, so a cover never changes and phones and backups keep it forever.
-    name = hashlib.sha256(out.getvalue()).hexdigest()[:20] + ".webp"
-    (db.COVERS / name).write_bytes(out.getvalue())
-    return name
+        img = Image.open(BytesIO(data), formats=("JPEG", "PNG", "WEBP", "GIF"))
+        img.draft("RGB", (960, 1440))  # lets a large JPEG be read at a smaller size
+        if len(data) < 1000 or img.width * img.height > MOST_PIXELS:
+            raise NoPicture
+        img = img.convert("RGB")
+        img.thumbnail((480, 720))  # enough for the largest size the app draws
+        out = BytesIO()
+        img.save(out, "WEBP", quality=80)
+        return out.getvalue()
+    except NoPicture:
+        raise
+    except Exception as e:  # damaged files fail in many different ways
+        raise NoPicture from e
 
 
 def duplicates(con) -> list[str]:
@@ -266,7 +305,7 @@ def health():
     return {"ok": True, "app": "library"}
 
 
-@app.get("/api/summary", dependencies=[Auth])
+@app.get("/api/summary")
 def summary():
     with db.session() as con:
         counts = {r[0]: r[1] for r in con.execute("SELECT library_id,count(*) FROM items GROUP BY library_id")}
@@ -289,7 +328,7 @@ SORTS = {"title": "CASE WHEN series='' OR number<>'' THEN title ELSE series END 
          "finished": "finished_on DESC"}
 
 
-@app.get("/api/items", dependencies=[Auth])
+@app.get("/api/items")
 def items(library="", q="", sort="title", review: bool = False, duplicate: bool = False, limit: int = 200, offset: int = 0):
     where, args = ["1=1"], []
     if library:
@@ -314,7 +353,7 @@ def items(library="", q="", sort="title", review: bool = False, duplicate: bool 
     return {"total": total, "items": [dict(r) for r in rows]}
 
 
-@app.get("/api/sync", dependencies=[Auth])
+@app.get("/api/sync")
 def sync(epoch="", since: int = 0):
     """Only what changed since the phone last asked. A restored backup has a new epoch and starts over."""
     with db.session() as con:
@@ -328,13 +367,13 @@ def sync(epoch="", since: int = 0):
     return {"libraries": libs, "epoch": here, "rev": rev, "full": since == 0, "items": [dict(r) for r in rows], "deleted": [r[0] for r in gone]}
 
 
-@app.get("/api/items/{item_id}", dependencies=[Auth])
+@app.get("/api/items/{item_id}")
 def item(item_id: str):
     with db.session() as con:
         return full(con, item_id)
 
 
-@app.post("/api/items", dependencies=[Auth], status_code=201)
+@app.post("/api/items", status_code=201)
 def create(body: ItemIn):
     data = check(body)
     if not data.get("title") or not data.get("library_id"):
@@ -351,14 +390,26 @@ def create(body: ItemIn):
 
 
 def save_cover(item_id: str) -> None:
+    """Save a cover here so the library keeps working if the source disappears. Tried again later if the source is down."""
     with db.session() as con:
         row = con.execute("SELECT cover_url, source FROM items WHERE id=?", (item_id,)).fetchone()
-    if row["cover_url"] and (name := fetch_cover(row["cover_url"], row["source"] == TRUSTED)):
-        with db.session() as con:
-            con.execute("UPDATE items SET cover=?, cover_url='' WHERE id=?", (name, item_id))
+    if not row or not row["cover_url"]:
+        return
+    name = ""
+    try:
+        picture = shrink(download(row["cover_url"], row["source"] == TRUSTED))
+        # Named by content, so a cover never changes and phones and backups keep it forever.
+        name = hashlib.sha256(picture).hexdigest()[:20] + ".webp"
+        (db.COVERS / name).write_bytes(picture)
+    except httpx.HTTPError:
+        return
+    except (NoPicture, httpx.InvalidURL):
+        pass  # forget the address, or it would be tried forever
+    with db.session() as con:
+        con.execute("UPDATE items SET cover=?, cover_url='' WHERE id=? AND cover_url=?", (name, item_id, row["cover_url"]))
 
 
-@app.patch("/api/items/{item_id}", dependencies=[Auth])
+@app.patch("/api/items/{item_id}")
 def update(item_id: str, body: ItemIn):
     data = check(body)
     code = data.pop("code", None)
@@ -382,7 +433,7 @@ def update(item_id: str, body: ItemIn):
     return item(item_id)
 
 
-@app.delete("/api/items/{item_id}", dependencies=[Auth], status_code=204)
+@app.delete("/api/items/{item_id}", status_code=204)
 def delete(item_id: str):
     with db.session() as con:
         cover = full(con, item_id)["cover"]
@@ -392,7 +443,7 @@ def delete(item_id: str):
         (db.COVERS / cover).unlink(missing_ok=True)
 
 
-@app.post("/api/items/{item_id}/copies", dependencies=[Auth], status_code=201)
+@app.post("/api/items/{item_id}/copies", status_code=201)
 def copy_add(item_id: str, body: CopyIn):
     data = check(body)
     with db.session() as con:
@@ -401,7 +452,7 @@ def copy_add(item_id: str, body: CopyIn):
         return full(con, item_id)
 
 
-@app.patch("/api/copies/{copy_id}", dependencies=[Auth])
+@app.patch("/api/copies/{copy_id}")
 def copy_update(copy_id: str, body: CopyIn):
     data = check(body)
     with db.session() as con:
@@ -413,7 +464,7 @@ def copy_update(copy_id: str, body: CopyIn):
         return full(con, row["item_id"])
 
 
-@app.delete("/api/copies/{copy_id}", dependencies=[Auth])
+@app.delete("/api/copies/{copy_id}")
 def copy_delete(copy_id: str):
     with db.session() as con:
         row = con.execute("SELECT item_id FROM copies WHERE id=?", (copy_id,)).fetchone()
@@ -425,7 +476,7 @@ def copy_delete(copy_id: str):
         return full(con, row["item_id"])
 
 
-@app.post("/api/scan", dependencies=[Auth])
+@app.post("/api/scan")
 def scan(body: ScanIn):
     """result: added | owned | review (saved, needs a title) | found | not_found | not_a_product.
     Scanning the same thing twice never adds it twice, so the phone can safely resend."""
@@ -478,9 +529,9 @@ def guess(code: str) -> str:
 
 
 def fill(item_id: str) -> tuple[bool, bool]:
-    """Look an unknown item up again. Returns (found, was_busy)."""
+    """Look an unknown item up again. Returns (found, was_busy). Never touches one the person has filled in."""
     with db.session() as con:
-        code = con.execute("SELECT code FROM barcodes WHERE item_id=?", (item_id,)).fetchone()
+        code = con.execute("SELECT code FROM barcodes b JOIN items i ON i.id=b.item_id WHERE item_id=? AND needs_review=1", (item_id,)).fetchone()
         details, busy = lookup.by_code(con, code["code"]) if code else (None, False)
         if details:
             cols = {k: v for k, v in details.items() if k in ITEM_FIELDS | {"source"} and v is not None}
@@ -488,13 +539,13 @@ def fill(item_id: str) -> tuple[bool, bool]:
             # It may have been put in a library by guesswork. If so, now it can go to the right one.
             if full(con, item_id)["library_id"] == route(con, guess(code["code"]))["id"]:
                 cols["library_id"] = route(con, details["kind"])["id"]
-            con.execute(f"UPDATE items SET {','.join(f'{k}=?' for k in cols)} WHERE id=?", [*cols.values(), item_id])
+            con.execute(f"UPDATE items SET {','.join(f'{k}=?' for k in cols)} WHERE id=? AND needs_review=1", [*cols.values(), item_id])
     if details:
         save_cover(item_id)
     return bool(details), busy
 
 
-@app.post("/api/items/{item_id}/retry", dependencies=[Auth])
+@app.post("/api/items/{item_id}/retry")
 def retry(item_id: str):
     found, busy = fill(item_id)
     if not found:
@@ -551,8 +602,11 @@ def catch_up(pause=12.0) -> None:
     for item_id in bare:
         save_cover(item_id)
     for item_id in unknown:
-        if fill(item_id)[1]:
-            break
+        try:
+            if fill(item_id)[1]:
+                break
+        except Exception:
+            log.exception("could not look up %s", item_id)
         time.sleep(pause)
 
 
@@ -578,7 +632,10 @@ def refresh_cards() -> None:
         kinds = {k for lib in libraries(con) for k in lib["sorts"]}
     for game, kind in cards.GAMES.items():
         if kind in kinds:
-            cards.refresh(game)
+            try:
+                cards.refresh(game)
+            except Exception:
+                log.exception("could not refresh the %s card list", game)
 
 
 def catch_up_loop() -> None:
@@ -586,15 +643,14 @@ def catch_up_loop() -> None:
     while True:
         time.sleep(60 if first else 900)
         first = False
-        try:
-            refresh_cards()
-            catch_up()
-            enrich()
-        except Exception:
-            log.exception("catch-up failed, will try again")
+        for job in (catch_up, enrich, refresh_cards):
+            try:
+                job()
+            except Exception:  # one failing source must not stop the others
+                log.exception("%s failed, will try again", job.__name__)
 
 
-@app.get("/api/search", dependencies=[Auth])
+@app.get("/api/search")
 def search(q: str, library_id: str):
     with db.session() as con:
         try:
@@ -609,7 +665,7 @@ def game_of(game: str) -> str:
     return game
 
 
-@app.get("/api/cards/index", dependencies=[Auth])
+@app.get("/api/cards/index")
 def card_index(game: str, later: BackgroundTasks, have=""):
     """Every card, for the phone to keep. Empty when the phone already has this version."""
     if not (v := cards.version(game_of(game))):
@@ -620,66 +676,77 @@ def card_index(game: str, later: BackgroundTasks, have=""):
     return FileResponse(cards.index_file(game), media_type="text/plain; charset=utf-8", headers={"Content-Encoding": "gzip", "X-Version": v})
 
 
-@app.get("/api/cards/picture", dependencies=[Auth])
+@app.get("/api/cards/picture")
 def card_picture(code: str):
     code = codes.normalize(code)
     url = cards.picture(code) if codes.is_card(code) else ""
-    if not url or not COVER_HOSTS.search(httpx.URL(url).host):
+    if not url:
         raise HTTPException(404)
     try:
-        r = httpx.get(url, timeout=12, headers=lookup.UA, follow_redirects=True)
+        data = download(url, False)
+    except NoPicture as e:
+        raise HTTPException(404) from e
     except httpx.HTTPError as e:
-        raise HTTPException(503) from e
-    if r.status_code != 200:
-        raise HTTPException(404)
-    return Response(r.content, media_type=r.headers.get("content-type", "image/jpeg"), headers={"Cache-Control": "private, max-age=2592000"})
+        raise HTTPException(503, "The picture source is busy") from e
+    return Response(data, media_type="image/webp" if url.endswith(".webp") else "image/jpeg", headers={"Cache-Control": "private, max-age=2592000"})
 
 
-@app.post("/api/cards/read", dependencies=[Auth])
+@app.post("/api/cards/read")
 def cards_read(body: ListIn):
     if not cards.version(game_of(body.game)):
         raise HTTPException(503, "Your server is still getting the list of cards. Try again in a few minutes.")
-    return cards.read_list(body.text, body.game)
+    try:
+        return cards.read_list(body.text, body.game)
+    except csv.Error as e:
+        raise HTTPException(422, "That file could not be read as a list of cards") from e
 
 
-@app.post("/api/cards/add", dependencies=[Auth])
+@app.post("/api/cards/add")
 def cards_add(body: CardsIn, later: BackgroundTasks):
     """Add a stack in one go. A card already owned gets more copies."""
     if bad := {c.condition for c in body.cards} - set(db.COMPLETENESS):
         raise HTTPException(422, f"unknown condition: {bad.pop()}")
+    if waiting := [g for g in {c.code[:3] for c in body.cards} & cards.GAMES.keys() if not cards.version(g)]:
+        later.add_task(cards.refresh, waiting[0])
+        return JSONResponse({"detail": "Your server is getting the list of cards. They will be added in a few minutes."}, 503, background=later)
     on = body.on.isoformat() if body.on else date.today().isoformat()
     added, new, unknown = 0, [], []
-    list_ = cards.open_db()
-    with db.session() as con:
-        con.execute("BEGIN IMMEDIATE")
-        if done := con.execute("SELECT value FROM meta WHERE key=?", (f"batch:{body.id}",)).fetchone():
-            return {"added": int(done[0]), "unknown": []}
-        chosen = next((x for x in libraries(con) if x["id"] == body.library), None)
-        for c in body.cards:
-            code = codes.normalize(c.code)
-            hit = con.execute("SELECT item_id FROM barcodes WHERE code=?", (code,)).fetchone() if code else None
-            details = None if hit or not codes.is_card(code) else cards.find(list_, code)
-            if not hit and not details:
-                unknown.append(c.code)
-                continue
-            left = c.count
-            if hit:
-                item_id = hit["item_id"]
-            else:
-                item_id = insert(con, details, (chosen or route(con, details["kind"]))["id"], code, on, completeness=c.condition)
-                new.append(code)
-                left -= 1
-            for _ in range(left):
-                add_copy(con, item_id, on, completeness=c.condition)
-            added += c.count
-        con.execute("INSERT INTO meta VALUES(?,?)", (f"batch:{body.id}", str(added)))
-    list_.close()
+    known = cards.open_db()
+    try:
+        with db.session() as con:
+            con.execute("BEGIN IMMEDIATE")
+            if done := con.execute("SELECT value FROM meta WHERE key=?", (f"batch:{body.id}",)).fetchone():
+                return {k: v for k, v in json.loads(done[0]).items() if k != "at"}
+            chosen = next((x for x in libraries(con) if x["id"] == body.library), None)
+            for c in body.cards:
+                code = codes.normalize(c.code)
+                hit = con.execute("SELECT item_id FROM barcodes WHERE code=?", (code,)).fetchone() if code else None
+                details = None if hit or not codes.is_card(code) else cards.find(known, code)
+                if not hit and not details:
+                    unknown.append(c.code)
+                    continue
+                left = c.count
+                if hit:
+                    item_id = hit["item_id"]
+                else:
+                    item_id = insert(con, details, (chosen or route(con, details["kind"]))["id"], code, on, completeness=c.condition)
+                    new.append(code)
+                    left -= 1
+                for _ in range(left):
+                    add_copy(con, item_id, on, completeness=c.condition)
+                added += c.count
+            answer = {"added": added, "unknown": unknown}
+            # Remembered long enough for any phone to come back online and ask again.
+            con.execute("DELETE FROM meta WHERE key LIKE 'batch:%' AND json_extract(value,'$.at') < date('now','-180 days')")
+            con.execute("INSERT INTO meta VALUES(?,?)", (f"batch:{body.id}", json.dumps(answer | {"at": date.today().isoformat()})))
+    finally:
+        known.close()
     if new:
         later.add_task(finish_cards, new)
-    return {"added": added, "unknown": unknown}
+    return answer
 
 
-@app.get("/api/cardsets", dependencies=[Auth])
+@app.get("/api/cardsets")
 def cardsets(game: str):
     game_of(game)
     with db.session() as con:
@@ -689,7 +756,7 @@ def cardsets(game: str):
             raise HTTPException(503, str(e)) from e
 
 
-@app.post("/api/items/move", dependencies=[Auth])
+@app.post("/api/items/move")
 def move(body: MoveIn):
     with db.session() as con:
         library(con, body.library_id)
@@ -710,7 +777,7 @@ def store_library(con, library_id: str, data: dict) -> None:
     con.execute(f"UPDATE libraries SET {','.join(f'{k}=?' for k in data)} WHERE id=?", [*data.values(), library_id])
 
 
-@app.post("/api/libraries", dependencies=[Auth], status_code=201)
+@app.post("/api/libraries", status_code=201)
 def library_add(body: LibraryIn):
     data = {k: v for k, v in check(body).items() if v is not None}
     if not data.get("name") or not data.get("format"):
@@ -723,14 +790,14 @@ def library_add(body: LibraryIn):
         return library(con, library_id)
 
 
-@app.put("/api/libraries/order", dependencies=[Auth])
+@app.put("/api/libraries/order")
 def library_order(ids: list[str]):
     with db.session() as con:
         con.executemany("UPDATE libraries SET position=? WHERE id=?", [(n, i) for n, i in enumerate(ids)])
         return {"libraries": libraries(con)}
 
 
-@app.patch("/api/libraries/{library_id}", dependencies=[Auth])
+@app.patch("/api/libraries/{library_id}")
 def library_update(library_id: str, body: LibraryIn):
     data = {k: v for k, v in check(body).items() if v is not None}
     with db.session() as con:
@@ -740,7 +807,7 @@ def library_update(library_id: str, body: LibraryIn):
         return library(con, library_id)
 
 
-@app.delete("/api/libraries/{library_id}", dependencies=[Auth])
+@app.delete("/api/libraries/{library_id}")
 def library_delete(library_id: str, move_to=""):
     """Removing a library never deletes what is in it."""
     with db.session() as con:
@@ -756,7 +823,7 @@ def library_delete(library_id: str, move_to=""):
         return {"libraries": libraries(con)}
 
 
-@app.put("/api/keys/{service}", dependencies=[Auth])
+@app.put("/api/keys/{service}")
 def key_save(service: str, values: dict[str, str]):
     """Check a key with its service, then save it. Empty values remove it."""
     names = keys.SERVICES.get(service)
@@ -778,7 +845,7 @@ def key_save(service: str, values: dict[str, str]):
     return {"checked": checked, "keys": keys.status()}
 
 
-@app.get("/api/covers/{name}", dependencies=[Auth])
+@app.get("/api/covers/{name}")
 def cover(name: str):
     path = db.COVERS / Path(name).name
     if not path.is_file():
@@ -786,12 +853,22 @@ def cover(name: str):
     return FileResponse(path, headers={"Cache-Control": "private, max-age=31536000, immutable"})
 
 
-@app.post("/api/backup", dependencies=[Auth])
+@app.post("/api/backup")
 def backup_now():
     r = backup.run()
     return JSONResponse(r, 200 if r["ok"] else 500)
 
 
+def page() -> tuple[str, str]:
+    """The web page, and a policy that lets only its own script run."""
+    text = (WEB / "index.html").read_text(encoding="utf-8")
+    script = re.search(r"<script>(.*?)</script>", text, re.S)[1]
+    allowed = base64.b64encode(hashlib.sha256(script.encode()).digest()).decode()
+    return text, (f"default-src 'none'; script-src 'sha256-{allowed}'; style-src 'unsafe-inline'; img-src 'self'; connect-src 'self'; "
+                  "form-action 'self'; base-uri 'none'; frame-ancestors 'none'")
+
+
 @app.get("/")
 def home():
-    return FileResponse(WEB / "index.html")
+    text, policy = page()
+    return HTMLResponse(text, headers={"Content-Security-Policy": policy, "Cache-Control": "no-cache"})

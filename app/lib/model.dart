@@ -81,7 +81,7 @@ const finishNames = {
 
 /// A card read, found or pasted, waiting in the scan list. It is saved on the phone until it is added.
 class TrayCard {
-  TrayCard(Print p, {this.finish = '', this.count = 1, this.condition = '', List<Print> choices = const []})
+  TrayCard(Print p, {this.finish = '', this.count = 1, this.condition = '', this.unsure = false, List<Print> choices = const []})
     : choices = [for (final c in choices) c.code] {
     use(p);
     if (finish.isEmpty) finish = p.usual;
@@ -94,14 +94,15 @@ class TrayCard {
       finish = j['finish'],
       condition = j['condition'],
       count = j['count'],
+      unsure = j['unsure'] ?? false,
       choices = List<String>.from(j['choices']);
 
   late String code, name, label, set;
   String finish, condition;
   int count;
-  List<String> choices; // every printing it could be, until one is picked
+  bool unsure; // still needs a look: it is not added until its printing is picked
+  List<String> choices; // what it could be, likeliest first
 
-  bool get unsure => choices.length > 1;
   String get game => code.substring(0, 3);
   String get full => finish.isEmpty ? code : '$code:$finish';
   void use(Print p) {
@@ -112,7 +113,15 @@ class TrayCard {
   }
 
   Map<String, dynamic> toJson() => {
-    'code': code, 'name': name, 'label': label, 'set': set, 'finish': finish, 'condition': condition, 'count': count, 'choices': choices, //
+    'code': code,
+    'name': name,
+    'label': label,
+    'set': set,
+    'finish': finish,
+    'condition': condition,
+    'count': count,
+    'unsure': unsure,
+    'choices': choices, //
   };
 }
 

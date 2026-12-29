@@ -73,13 +73,37 @@ void main() {
   });
 
   test('a name in another language, or drawn as a logo, is settled by the numbers', () {
-    expect(show(CardReader(mtg), card('オプト', ['060/269 C', 'DOM • JP']), frames: 4).single.card.code, 'mtg:dom:60');
-    expect(show(CardReader(pkm), card('ENERGY', ['4/102']), frames: 4).single.card.code, 'pkm:base1:4');
+    expect(show(CardReader(mtg), card('オプト', ['060/269 C', 'DOM • JP']), frames: 14).single.card.code, 'mtg:dom:60');
+    // With only a number there is nothing to check it against, so it asks.
+    final energy = show(CardReader(pkm), card('ENERGY', ['4/102']), frames: 20).single;
+    expect((energy.card.code, energy.sure), ('pkm:base1:4', false));
     expect(show(CardReader(pkm), card('Charizard', ['199/165'])).single.card.name, 'Charizard ex');
   });
 
   test('a name on two lines is read whole', () {
     final frame = [line('AERITH', .05, .05), line('GAINSBOROUGH', .1, .05), line('U 0012', .9, .015), line('FIN • EN AN ARTIST', .93, .015)];
     expect(show(CardReader(mtg), frame).single.card.code, 'mtg:fin:12');
+  });
+
+  test('an upside-down card reads the same, and attack damage is not its number', () {
+    final upright = [
+      ...card('Pikachu', ['Illus. Someone', 'weakness ×2', '©2023 Pokémon']),
+      line('25', .7),
+    ];
+    final turned = [for (final l in upright) (text: l.text, top: 1 - l.top, height: l.height)];
+    final many = CardIndex('pkm', '$pokemon=sv08\tSurging Sparks\tSSP\t2024\t191\n057\tPikachu ex\n238\tPikachu\n');
+    expect(show(CardReader(many), upright, frames: 20).single.sure, false);
+    expect(show(CardReader(many), turned, frames: 20).single.sure, false);
+    expect(show(CardReader(many), [...turned, line('MEW EN 025/165', .02, .015)]).single.card.code, 'pkm:sv03.5:25');
+  });
+
+  test('a picked set never overrules what the card itself says', () {
+    final r = CardReader(mtg)..only = 'dom';
+    expect(show(r, card('Opt', ['™ & © 1993–2000 Wizards of the Coast 64/350']), frames: 5).single.card.code, 'mtg:inv:64');
+  });
+
+  test('a lone number near the bottom is not taken for a collector number', () {
+    final read = show(CardReader(pkm), [...card('Charizard ex', []), line('199', .93, .03)], frames: 20).single;
+    expect(read.sure, isFalse);
   });
 }

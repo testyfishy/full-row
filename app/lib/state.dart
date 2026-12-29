@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
@@ -38,7 +39,13 @@ class ScanResult {
 /// "do I own this?" check work with no signal. The server stays the master copy.
 class AppState extends ChangeNotifier {
   String server = '', token = '';
-  List<Item> items = [];
+  List<Item> _items = [];
+  List<Item> get items => _items;
+  set items(List<Item> all) {
+    _items = all;
+    _owned = null;
+  }
+
   List<Library> libraries = [];
   Map<String, dynamic> summary = {};
 
@@ -47,6 +54,7 @@ class AppState extends ChangeNotifier {
 
   /// Cards scanned or pasted but not added yet. Kept on the phone, so closing the app loses none.
   List<TrayCard> tray = [];
+  String trayNote = ''; // why cards came back to the list
   String _epoch = '';
   int _rev = 0;
   bool ready = false, online = true, syncing = false;
@@ -98,8 +106,12 @@ class AppState extends ChangeNotifier {
       server = _prefs.getString('server') ?? '';
       token = await _key.read(key: 'token') ?? '';
       look = _prefs.getString('look') ?? 'auto';
-      queue = List<Map<String, dynamic>>.from(jsonDecode(_prefs.getString('queue') ?? '[]'));
-      tray = [for (final j in jsonDecode(_prefs.getString('tray') ?? '[]')) TrayCard.from(j)];
+      final work = _prefs.getString('work'); // before 1.2 the two were kept apart
+      final kept = work == null
+          ? {'queue': jsonDecode(_prefs.getString('queue') ?? '[]'), 'tray': jsonDecode(_prefs.getString('tray') ?? '[]')}
+          : jsonDecode(work) as Map<String, dynamic>;
+      queue = List<Map<String, dynamic>>.from(kept['queue']);
+      tray = [for (final j in kept['tray']) TrayCard.from(j)];
       try {
         final f = await _cacheFile();
         if (await f.exists()) {
@@ -162,6 +174,11 @@ class AppState extends ChangeNotifier {
   Future<void> connect(String url, String accessKey) async {
     var u = url.trim().replaceAll(RegExp(r'/+$'), '');
     if (!u.startsWith('http')) u = 'https://$u';
+    final host = Uri.tryParse(u)?.host ?? '';
+    if (host.isEmpty) throw ApiError('That address doesn’t look right.');
+    if (u.startsWith('http://') && !atHome(host)) {
+      throw ApiError('Use an address that starts with https://. Over http, anyone on the way could read your access key.');
+    }
     final oldServer = server, oldToken = token;
     server = u;
     token = accessKey.trim();
@@ -176,6 +193,12 @@ class AppState extends ChangeNotifier {
     await _key.write(key: 'token', value: token);
     await sync();
   }
+
+  /// On the home network or the tailnet, where plain http stays among your own machines.
+  static bool atHome(String host) =>
+      !host.contains('.') && !host.contains(':') ||
+      RegExp(r'\.(local|lan|internal|home\.arpa|ts\.net)$').hasMatch(host) ||
+      RegExp(r'^(10|127|192\.168|172\.(1[6-9]|2\d|3[01])|100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7]))(\.\d{1,3}){1,3}$').hasMatch(host);
 
   final _covers = <String, Future<Uint8List>>{};
 
@@ -210,13 +233,21 @@ class AppState extends ChangeNotifier {
     }
     final http.Response r;
     try {
-      r = await http.Response.fromStream(await _http.send(req).timeout(Duration(seconds: seconds)));
+      r = await _http.send(req).then(http.Response.fromStream).timeout(Duration(seconds: seconds));
     } on Exception {
       online = false;
       throw ApiError('Can’t reach your server. Check that Tailscale is on.', offline: true);
     }
-    online = true;
-    final data = r.bodyBytes.isEmpty ? null : jsonDecode(utf8.decode(r.bodyBytes));
+    dynamic data;
+    var readable = r.statusCode < 502 || r.statusCode > 504; // what a proxy says while the server is stopped
+    try {
+      data = r.bodyBytes.isEmpty ? null : jsonDecode(utf8.decode(r.bodyBytes));
+      readable |= data is Map && data['detail'] is String; // the server itself, asking to wait
+    } on FormatException {
+      readable = r.statusCode == 500; // anything else without data is a sign-in page or a proxy, not the library
+    }
+    online = readable;
+    if (!readable) throw ApiError('Your library isn’t answering at this address right now.', offline: true, status: r.statusCode);
     if (r.statusCode >= 400) {
       final d = data is Map ? (data['detail'] ?? data['error']) : null;
       throw ApiError(d is String ? d : 'The server could not do that (${r.statusCode}).', status: r.statusCode);
@@ -239,12 +270,15 @@ class AppState extends ChangeNotifier {
         byId[i.id] = i;
       }
       (r['deleted'] as List).forEach(byId.remove);
+      for (final q in queue.where((q) => q['method'] == 'PATCH')) {
+        byId[(q['path'] as String).split('/').last]?.json.addAll(Map<String, dynamic>.from(q['body'])); // still on its way there
+      }
       items = byId.values.toList();
       libraries = _parseLibraries(r['libraries']);
       _epoch = r['epoch'];
       _rev = r['rev'];
       summary = await call('GET', '/api/summary');
-      error = '';
+      error = queue.isEmpty ? '' : 'Your server had a problem with ${queue.length == 1 ? 'a change' : '${queue.length} changes'}. Trying again soon.';
       await _saveCatalog();
     } on ApiError catch (e) {
       error = e.message;
@@ -361,28 +395,34 @@ class AppState extends ChangeNotifier {
     });
     final at = items.indexWhere((i) => i.id == full.id);
     at < 0 ? items.add(row) : items[at] = row;
+    _owned = null;
     notifyListeners();
   }
 
   Future<void> edit(String id, Map<String, dynamic> change) async {
     final path = '/api/items/$id';
-    try {
-      _take(await call('PATCH', path, body: change, seconds: 8));
-    } on ApiError catch (e) {
-      if (!e.offline) rethrow;
-      // Fill in dates here too, so the day is when it happened and not when it was sent.
-      final today = isoDate(DateTime.now());
-      final now = items.firstWhere((i) => i.id == id).json;
-      final full = {
-        if (change['status'] == 'in_progress' && now['started_on'] == null) 'started_on': today,
-        if (change['status'] == 'done' && now['status'] != 'done') 'finished_on': today,
-        ...change,
-      };
-      now.addAll(full);
-      if (selectedId == id) detail?.json.addAll(full);
-      await _enqueue('PATCH', path, full);
-      await _saveCatalog();
+    // An older change to the same item may still be waiting. Going around it would let the old one win.
+    final behind = queue.any((q) => q['path'] == path);
+    if (!behind) {
+      try {
+        return _take(await call('PATCH', path, body: change, seconds: 8));
+      } on ApiError catch (e) {
+        if (!e.offline) rethrow;
+      }
     }
+    // Fill in dates here too, so the day is when it happened and not when it was sent.
+    final today = isoDate(DateTime.now());
+    final now = items.firstWhere((i) => i.id == id).json;
+    final full = {
+      if (change['status'] == 'in_progress' && now['started_on'] == null) 'started_on': today,
+      if (change['status'] == 'done' && now['status'] != 'done') 'finished_on': today,
+      ...change,
+    };
+    now.addAll(full);
+    if (selectedId == id) detail?.json.addAll(full);
+    await _enqueue('PATCH', path, full);
+    await _saveCatalog();
+    if (behind) unawaited(_sendQueue().catchError((_) {}));
   }
 
   Future<void> editCopy(String copyId, Map<String, dynamic> change) async => _take(await call('PATCH', '/api/copies/$copyId', body: change));
@@ -409,6 +449,10 @@ class AppState extends ChangeNotifier {
     final file = File('$folder/cards-$game.txt');
     if (folder != null && await file.exists()) {
       final kept = await file.readAsString();
+      if (!kept.contains('\n=')) {
+        await file.delete(); // damaged, so get it again
+        return _loadCards(game);
+      }
       unawaited(_fetchCards(game, file, kept.split('\n').first).then((t) async => t == null ? null : _useCards(game, t)).catchError((_) => null));
       return _useCards(game, kept);
     }
@@ -432,8 +476,10 @@ class AppState extends ChangeNotifier {
       throw ApiError('Connect to your server once to get the list of cards.', offline: true);
     }
     if (r.statusCode == 204) return null;
-    if (r.statusCode != 200) {
-      throw ApiError(r.statusCode == 503 ? jsonDecode(r.body)['detail'] : 'Your server needs an update to read cards.', status: r.statusCode);
+    if (r.statusCode == 503) throw ApiError('Your server is getting the list of cards. Try again in a few minutes.', status: 503);
+    if (r.statusCode == 404) throw ApiError('Your server needs an update to read cards.', status: 404);
+    if (r.statusCode != 200 || r.headers['x-version'] == null) {
+      throw ApiError('Your library isn’t answering at this address right now.', offline: true);
     }
     final text = '${r.headers['x-version']}\n${utf8.decode(r.bodyBytes)}';
     if (file != null) {
@@ -444,9 +490,20 @@ class AppState extends ChangeNotifier {
     return text;
   }
 
+  Map<String, int>? _owned; // copies of each printing, and of each finish of it; worked out again when the catalog changes
+
   /// How many of a printing are in the library, in any finish or just one.
-  int have(String printing, [String? finish]) =>
-      items.where((i) => i.isCard && i.printing == printing && (finish == null || i.finish == finish)).fold(0, (n, i) => n + i.copyCount);
+  int have(String printing, [String? finish]) {
+    if (_owned == null) {
+      _owned = {};
+      for (final i in items.where((i) => i.isCard)) {
+        for (final k in [i.printing, '${i.printing}|${i.finish}']) {
+          _owned![k] = (_owned![k] ?? 0) + i.copyCount;
+        }
+      }
+    }
+    return _owned![finish == null ? printing : '$printing|$finish'] ?? 0;
+  }
 
   /// How much of a set is here: cards owned, cards in it, and the ones still missing. Null until the card list is loaded.
   /// Pokémon counts the numbered set, so secret rares are extras and not gaps.
@@ -496,50 +553,80 @@ class AppState extends ChangeNotifier {
   }
 
   void trayChanged() {
-    if (!preview) unawaited(SharedPreferences.getInstance().then((p) => p.setString('tray', jsonEncode(tray))));
+    unawaited(_saveWork());
     notifyListeners();
   }
 
-  /// Add everything in the scan list whose printing is known. True if the server has it already, false if it waits for a signal.
-  Future<bool> addTray(String library, DateTime on) async {
-    final ready = tray.where((t) => !t.unsure).toList();
-    final batch = {
-      'id': '${DateTime.now().microsecondsSinceEpoch}-${ready.length}-${ready.first.code}'.replaceAll(':', '-'),
-      'library': library,
-      'on': isoDate(on),
-      'cards': [
-        for (final t in ready) {'code': t.full, 'count': t.count, 'condition': t.condition},
-      ],
-    };
-    var sent = true;
-    try {
-      await call('POST', '/api/cards/add', body: batch, seconds: 60);
-    } on ApiError catch (e) {
-      if (!e.offline) rethrow;
-      await _enqueue('POST', '/api/cards/add', batch);
-      sent = false;
+  /// Add everything in the scan list whose printing is known. Returns what happened, in words.
+  Future<String> addTray(String library, DateTime on) async {
+    final ready = tray.where((t) => !t.unsure && t.count > 0).toList(), n = ready.fold(0, (n, t) => n + t.count);
+    if (ready.isEmpty) return 'Nothing to add';
+    final rows = [
+      for (final t in ready)
+        for (var left = t.count; left > 0; left -= 500) t.toJson()..['count'] = min(left, 500),
+    ];
+    final stamp = '${DateTime.now().microsecondsSinceEpoch}-${Random().nextInt(1 << 32)}', mine = <Map<String, dynamic>>[];
+    for (var k = 0; k < rows.length; k += 1000) {
+      final part = rows.sublist(k, min(k + 1000, rows.length));
+      mine.add({
+        'method': 'POST',
+        'path': '/api/cards/add',
+        'body': {
+          'id': '$stamp-$k',
+          'library': library,
+          'on': isoDate(on),
+          'cards': [
+            for (final t in part.map(TrayCard.from)) {'code': t.full, 'count': t.count, 'condition': t.condition},
+          ],
+        },
+        'tray': part, // what to put back if the server can't take them
+      });
     }
+    // They leave the list and join the queue in one save, under a name the server takes only once. So a second tap,
+    // a lost answer or the app closing now can't add them twice or lose them.
     tray.removeWhere(ready.contains);
-    trayChanged();
-    if (sent) {
-      unawaited(sync());
-      Timer(const Duration(seconds: 20), sync); // the server is still fetching their pictures
+    queue.addAll(mine);
+    trayNote = '';
+    await _saveWork();
+    notifyListeners();
+    var why = 'will be added when online';
+    try {
+      await _sendQueue();
+    } on ApiError catch (e) {
+      if (!e.offline) why = 'will be added later. ${e.message}';
     }
-    return sent;
+    if (trayNote.isNotEmpty) return trayNote;
+    if (_trouble.isNotEmpty) why = 'will be added later. $_trouble';
+    if (queue.any(mine.contains)) return 'Saved. ${n == 1 ? '1 card' : '$n cards'} $why';
+    unawaited(sync());
+    Timer(const Duration(seconds: 20), sync); // the server is still fetching their pictures
+    return 'Added ${n == 1 ? '1 card' : '$n cards'}';
+  }
+
+  void _giveBack(Iterable<dynamic> cards, String why) {
+    final back = [for (final j in cards) TrayCard.from(Map<String, dynamic>.from(j))];
+    if (back.isEmpty) return;
+    tray.insertAll(0, back);
+    final n = back.fold(0, (n, t) => n + t.count);
+    trayNote = '${n == 1 ? '1 card is' : '$n cards are'} back in this list. $why';
   }
 
   /// Put a list copied from another app into the scan list. Returns the lines that matched no card.
   Future<List<String>> pasteCards(String game, String text) async {
-    final r = await call('POST', '/api/cards/read', body: {'game': game, 'text': text}, seconds: 60);
     final index = await cardIndex(game);
-    for (final j in (r['rows'] as List).reversed) {
-      Print? of(dynamic c) => index.byCode[(c['code'] as String).split(':').take(3).join(':')];
-      final p = of(j);
-      if (p == null) continue;
-      tray.insert(0, TrayCard(p, finish: j['finish'], count: j['count'], condition: j['condition'], choices: [for (final c in j['choices']) ?of(c)]));
+    final r = await call('POST', '/api/cards/read', body: {'game': game, 'text': text}, seconds: 60);
+    final found = <TrayCard>[], unknown = <String>[];
+    for (final j in r['rows'] as List) {
+      final p = index.byCode[(j['code'] as String).split(':').take(3).join(':')];
+      if (p == null) {
+        unknown.add('${j['count']} ${j['title'] ?? j['code']} ${j['number'] ?? ''} (newer than the list on this phone)');
+        continue;
+      }
+      found.add(TrayCard(p, finish: j['finish'], count: j['count'], condition: j['condition'], unsure: j['pick'] != ''));
     }
+    tray.insertAll(0, found);
     trayChanged();
-    return List<String>.from(r['missed']);
+    return [...List<String>.from(r['missed']), ...unknown];
   }
 
   Future<Item> create(Map<String, dynamic> body) async {
@@ -551,6 +638,7 @@ class AppState extends ChangeNotifier {
   Future<void> remove(String id) async {
     await call('DELETE', '/api/items/$id');
     items.removeWhere((i) => i.id == id);
+    _owned = null;
     if (selectedId == id) selectedId = detail = null;
     notifyListeners();
   }
@@ -623,31 +711,54 @@ class AppState extends ChangeNotifier {
     }
   }
 
-  Future<void> _saveQueue() async {
-    if (!preview) await _prefs.setString('queue', jsonEncode(queue));
+  /// The queue and the scan list are saved as one, so a card is always in exactly one of them.
+  Future<void> _saveWork() async {
+    if (!preview) await (await SharedPreferences.getInstance()).setString('work', jsonEncode({'queue': queue, 'tray': tray}));
   }
 
   Future<void> _enqueue(String method, String path, Map<String, dynamic> body) async {
-    Object? id(Map<String, dynamic> b) => b['id'] ?? b['code'];
-    if (!queue.any((q) => method == 'POST' && q['method'] == 'POST' && id(q['body']) == id(body))) {
+    // The same barcode scanned twice with no signal is one item, as it is with a signal.
+    if (method != 'POST' || !queue.any((q) => q['path'] == path && q['body']['code'] == body['code'])) {
       queue.add({'method': method, 'path': path, 'body': body});
     }
-    await _saveQueue();
+    await _saveWork();
     notifyListeners();
   }
 
-  Future<void> _sendQueue() async {
-    for (final q in [...queue]) {
-      try {
-        await call(q['method'], q['path'], body: Map<String, dynamic>.from(q['body']));
-        queue.remove(q);
-        await _saveQueue();
-      } on ApiError catch (e) {
-        if (e.offline) rethrow;
-        // The item was deleted elsewhere, so there is nothing left to change. Other errors stay queued.
-        if (e.status == 404 || e.status == 422) queue.remove(q);
-        await _saveQueue();
+  Future<void>? _sending;
+  String _trouble = ''; // what the server said about the last thing it could not do yet
+  Future<void> _sendQueue() => _sending ??= _drain().whenComplete(() => _sending = null);
+
+  /// Changes to one item go in the order they were made. One the server has trouble with waits, and lets the others pass.
+  Future<void> _drain() async {
+    final held = <String>{};
+    _trouble = '';
+    for (var i = 0; i < queue.length;) {
+      final q = queue[i], isEdit = q['method'] == 'PATCH';
+      if (isEdit && held.contains(q['path'])) {
+        i++;
+        continue;
       }
+      try {
+        final r = await call(q['method'], q['path'], body: Map<String, dynamic>.from(q['body']), seconds: q['tray'] == null ? 25 : 60);
+        final unknown = r is Map ? r['unknown'] ?? const [] : const [];
+        if (q['tray'] case final List cards) {
+          _giveBack(cards.where((c) => unknown.contains(TrayCard.from(c).full)), 'Your server doesn’t have them in its card list yet.');
+        }
+      } on ApiError catch (e) {
+        if (e.offline || e.status == 401) rethrow;
+        if (e.status >= 500) {
+          _trouble = e.message;
+          if (isEdit) held.add(q['path']);
+          i++;
+          continue;
+        }
+        // Refused for good. An edit of something deleted elsewhere has nothing left to change, but cards must not vanish.
+        if (q['tray'] case final List cards) _giveBack(cards, e.message);
+      }
+      queue.remove(q);
+      await _saveWork();
+      notifyListeners();
     }
   }
 }

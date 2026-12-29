@@ -174,6 +174,7 @@ class CardReader {
       _sets = <String, int>{},
       _numbers = <int, int>{},
       _ofs = <(int, int), int>{},
+      _hints = <int, int>{},
       _tags = <String, int>{},
       _years = <int, int>{};
   int _frames = 0, _stars = 0, _dots = 0, _strangers = 0;
@@ -187,7 +188,7 @@ class CardReader {
   bool stuck(DateTime now) => _done == null && _names.isEmpty && _frames > 5 && now.difference(_since).inSeconds >= 4;
 
   void reset() {
-    for (final m in [_names, _pairs, _sets, _numbers, _ofs, _tags, _years]) {
+    for (final m in [_names, _hints, _pairs, _sets, _numbers, _ofs, _tags, _years]) {
       m.clear();
     }
     _frames = _stars = _dots = _strangers = 0;
@@ -206,7 +207,11 @@ class CardReader {
     // Measure from the first line of text to the last, so it doesn't matter how much of the view the card fills.
     final first = seen.fold(1.0, (t, l) => min(t, l.top)), last = seen.fold(0.0, (t, l) => max(t, l.top));
     final span = max(last - first, .01);
-    final lines = [for (final l in seen) (text: l.text, top: (l.top - first) / span, height: l.height)]..sort((a, b) => a.top.compareTo(b.top));
+    double at(Line l) => (l.top - first) / span;
+    // One card in a pile is often upside down. The artist and copyright lines give it away.
+    final foot = seen.where((l) => l.text.contains(_footer)).toList();
+    final flipped = foot.length > 1 && foot.fold(0.0, (t, l) => t + at(l)) / foot.length < .4;
+    final lines = [for (final l in seen) (text: l.text, top: flipped ? 1 - at(l) : at(l), height: l.height)]..sort((a, b) => a.top.compareTo(b.top));
     final name = _name(lines);
     if (_done case final done?) {
       // Wait until this card is gone before reading another, so holding still never adds it twice.
@@ -262,6 +267,7 @@ class CardReader {
     return best;
   }
 
+  static final _footer = RegExp('illus|©|weakness|resistance|retreat|wizards|coast|nintendo', caseSensitive: false);
   static final _of = RegExp(r'(?<![\d/])(\d{1,3})[a-z]?\s*/\s*(\d{2,3})(?!\d)');
   static final _tag = RegExp(r'(?<![A-Z0-9])([A-Z]{2,4} ?\d{1,3})(?!\d)(?=\s|/|$)'); // TG01/TG30, SWSH123
   static final _afterMaker = RegExp(r'(?:Coast|LLC|Inc\.?|reserved\.?)[\s,.*]+(\d{1,3})$', caseSensitive: false);
@@ -278,6 +284,7 @@ class CardReader {
     final sets = <CardSet>{}, numbers = <int>{};
     final loose = <int>{}; // a number alone could also be strength or loyalty
     final lettered = <String>{}; // 551b, one of several alike
+    final tallest = lines.fold(0.0, (h, l) => max(h, l.height));
     var token = false;
     for (final l in lines) {
       final t = l.text.trim();
@@ -285,7 +292,7 @@ class CardReader {
       for (final m in _tag.allMatches(t)) {
         _vote(_tags, m[1]!.replaceAll(' ', ''));
       }
-      if (_afterMaker.firstMatch(t) case final m?) loose.add(int.parse(m[1]!));
+      if (_afterMaker.firstMatch(t) case final m?) numbers.add(int.parse(m[1]!));
       for (final m in _of.allMatches(t)) {
         final n = int.parse(m[1]!), of = int.parse(m[2]!);
         numbers.add(n);
@@ -299,7 +306,8 @@ class CardReader {
           if (m[3]!.isNotEmpty) lettered.add('$n${m[3]}');
           token |= m[1] == 'T';
         }
-        if (_alone.firstMatch(t) case final m?) (m[1]!.length > 2 && l.top > .85 ? numbers : loose).add(int.parse(m[1]!));
+        if (_alone.firstMatch(t) case final m?)
+          (m[1]!.length > 2 && l.top > .85 && (m[1]![0] == '0' || l.height < tallest * .45) ? numbers : loose).add(int.parse(m[1]!));
         for (final m in _copyright.allMatches(t)) {
           if (t.contains(RegExp('©|Wizards|Nintendo|WOTC|Coast', caseSensitive: false))) _vote(_years, int.parse(m[0]!));
         }
@@ -326,21 +334,29 @@ class CardReader {
         if (index.byCode['${index.game}:${s.id}:$n'] case final p?) _vote(_pairs, p.code);
       }
     }
-    for (final n in {...numbers, ...loose}) {
+    for (final n in numbers) {
       _vote(_numbers, n);
+    }
+    for (final n in {...numbers, ...loose}) {
+      _vote(_hints, n);
     }
   }
 
   CardRead? _decide(DateTime now) {
     CardRead sure(Print p) => CardRead([p], sure: true, finish: _finish(p));
     if (_names.isEmpty) {
-      // The name is in another language, or only a picture, as on basic Energy. The numbers are enough if they hold steady.
-      if (_pairs.isNotEmpty && _pairs[_top(_pairs)]! >= 3) return sure(index.byCode[_top(_pairs)]!);
-      if (_ofs.isEmpty || _ofs[_top(_ofs)]! < 3) return null;
-      final printed = _top(_ofs);
-      final found = index.numbered(printed.$1, printed.$2);
-      if (found.length == 1) return sure(found.single);
-      return found.isEmpty || now.difference(_since) < patience ? null : CardRead(found, sure: false);
+      // The name is in another language, blurred, or only a picture, as on basic Energy. One misread digit is a
+      // different card, so go by the numbers alone only when set code, number and set size all agree. Otherwise ask.
+      final likely = [
+        for (final e in _pairs.entries)
+          if (e.value >= 3) index.byCode[e.key]!,
+      ];
+      final agreed = likely.where((p) => (_ofs[(p.digits, p.set.size)] ?? 0) >= 3).firstOrNull;
+      if (agreed != null) return sure(agreed);
+      if (now.difference(_since) < patience) return null;
+      final printed = _ofs.isEmpty ? null : _top(_ofs);
+      final found = {...likely, if (printed != null && _ofs[printed]! >= 3) ...index.numbered(printed.$1, printed.$2)};
+      return found.isEmpty ? null : CardRead(found.toList(), sure: false);
     }
     final key = _top(_names), seen = _names[key]!;
     var all = index.byName[key]!;
@@ -348,7 +364,9 @@ class CardReader {
       for (final p in all)
         if (p.set.id == only) p,
     ];
-    if (locked.isNotEmpty) all = locked;
+    // Choosing a set settles what can't be read. It never overrules a card that plainly says it is from another one.
+    bool says(Print p) => _pairs.containsKey(p.code) || _ofs.keys.any((o) => o.$1 == p.digits && o.$2 == p.set.size);
+    if (locked.isNotEmpty && (locked.any(says) || !all.any(says))) all = locked;
 
     final exact = [
       for (final p in all)
@@ -383,18 +401,15 @@ class CardReader {
       for (final p in all)
         if (_sets.containsKey(p.set.id)) p,
     ];
-    final fits = _numbers.isEmpty || _numbers.containsKey(inSet.firstOrNull?.digits); // a promo can share the set code but not the number
+    final fits = _hints.isEmpty || _hints.containsKey(inSet.firstOrNull?.digits); // a promo can share the set code but not the number
     if (inSet.length == 1 && fits && seen >= 2) return sure(inSet.first);
+    // Without the set, only a number printed the way collector numbers are will do. "50" could be an attack.
+    final from = ofs.isNotEmpty ? ofs : inSet;
     final numbered = [
-      for (final p
-          in ofs.isNotEmpty
-              ? ofs
-              : inSet.isNotEmpty
-              ? inSet
-              : all)
-        if (_numbers.containsKey(p.digits)) p,
+      for (final p in from.isEmpty ? all : from)
+        if ((from.isEmpty ? _numbers : _hints).containsKey(p.digits)) p,
     ];
-    if (numbered.length == 1 && _numbers[numbered.first.digits]! >= 2) return sure(numbered.first);
+    if (numbered.length == 1 && _hints[numbered.first.digits]! >= 2) return sure(numbered.first);
     if (all.length == 1 && seen >= 2) return sure(all.first);
 
     if (seen < 3 || now.difference(_since) < patience) return null;

@@ -84,7 +84,7 @@ def book_kind(title: str, cats: str = "", publisher: str = "", hint: str = "") -
 
 
 def _clean(s) -> str:
-    return re.sub(r"\s+", " ", html.unescape(re.sub(r"<[^>]+>", " ", str(s or "")))).strip()
+    return re.sub(r"\s+", " ", html.unescape(re.sub(r"<[^<>]{0,500}>", " ", str(s or "")[:6000]))).strip()
 
 
 def _get(client: httpx.Client, url: str, **kw):
@@ -107,7 +107,7 @@ def _get(client: httpx.Client, url: str, **kw):
 
 def _book(title, subtitle="", creators="", publisher="", released="", pages=None, description="",
           cover_url="", language="", cats="", source="", hint=""):
-    title, subtitle = _clean(title), _clean(subtitle)
+    title, subtitle = _clean(title)[:300], _clean(subtitle)[:300]
     series, vol = split_volume(title, subtitle)
     kind = book_kind(f"{title} {subtitle}", cats, publisher, hint)
     return dict(kind=kind, title=title, subtitle=subtitle, series=series if vol is not None else "",
@@ -165,7 +165,7 @@ RETAIL_NOISE = re.compile(
 
 
 def tidy_retail_title(title: str, platform: str) -> str:
-    t = _clean(title)
+    t = _clean(title)[:300]
     for name, pattern in PLATFORMS:
         if name == platform:
             maker = r"(?:for |on )?(?:sony |microsoft |nintendo )?"
@@ -182,6 +182,8 @@ def upcitemdb(client, code: str, hint="") -> dict | None:
     if not data.get("items"):
         return None
     v = data["items"][0]
+    if not v.get("title"):
+        return None
     text = f"{v.get('title', '')} {v.get('category', '')}"
     platform = guess_platform(v.get("title", ""))
     # Shops file games under 'Video Game Consoles', so only words in the title mark hardware.
@@ -196,7 +198,7 @@ def upcitemdb(client, code: str, hint="") -> dict | None:
         kind = "game"
     else:
         kind = "book" if "book" in text.lower() else "accessory"
-    title = tidy_retail_title(v["title"], platform) if kind == "game" else _clean(v["title"])
+    title = tidy_retail_title(v["title"], platform) if kind == "game" else _clean(v["title"])[:300]
     return dict(kind=kind, title=title, subtitle="", series="", volume=None, creators="",
                 publisher=v.get("brand") or v.get("publisher") or "", released="", pages=None,
                 description=_clean(v.get("description")), cover_url=(v.get("images") or [""])[0], language="",

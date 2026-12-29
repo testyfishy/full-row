@@ -1,17 +1,23 @@
 """Run with: pytest. No network is used; lookups are replaced with fixed answers."""
+import base64
+import hashlib
 import os
 import tempfile
+from contextlib import contextmanager
 from datetime import datetime, timedelta
+from io import BytesIO
 from pathlib import Path
 
 TMP = Path(tempfile.mkdtemp())
 os.environ.update(DATA_DIR=str(TMP / "data"), BACKUP_DIR=str(TMP / "backups"), API_TOKEN="test-token-0123456789")
 (TMP / "backups").mkdir()
 
+import httpx
 import pytest
 from fastapi.testclient import TestClient
+from PIL import Image
 
-from app import backup, codes, db, keys, lookup, main
+from app import backup, codes, db, gate, keys, lookup, main
 
 H = {"Authorization": "Bearer test-token-0123456789"}
 MANGA = "9781974700523"
@@ -303,12 +309,143 @@ def test_the_phone_gets_the_card_list_only_when_it_changed(api, few_cards):
     "Deck\n2 Cloud, Midgar Mercenary (FIN) 100 *F*\n1x Opt [DOM]\n1 No Such Card"])
 def test_lists_from_other_apps(api, few_cards, text):
     r = api.post("/api/cards/read", json={"game": "mtg", "text": text}).json()
-    assert [(x["code"], x["count"], x["choices"]) for x in r["rows"]] == [("mtg:fin:100:foil", 2, []), ("mtg:dom:60", 1, [])]
+    assert [(x["code"], x["count"], x["pick"]) for x in r["rows"]] == [("mtg:fin:100:foil", 2, ""), ("mtg:dom:60", 1, "")]
     assert len(r["missed"]) == 1 and "No Such Card" in r["missed"][0]
 
 
 def test_an_unclear_line_comes_back_with_its_choices(api, few_cards):
-    rows = api.post("/api/cards/read", json={"game": "mtg", "text": "4 Opt\n1 Traveling Chocobo"}).json()["rows"]
-    assert [c["code"] for c in rows[0]["choices"]] == ["mtg:dom:60", "mtg:inv:64"] and rows[0]["count"] == 4
+    r = api.post("/api/cards/read", json={"game": "mtg", "text": "4 Opt\n1 Traveling Chocobo\n2 Opt"}).json()
+    rows = r["rows"]
+    assert [c["code"] for c in r["choices"][rows[0]["pick"]]] == ["mtg:dom:60", "mtg:inv:64"] and rows[0]["count"] == 4
+    assert rows[2]["pick"] == rows[0]["pick"] and len(r["choices"]) == 1  # listed once, however many lines need it
     assert rows[1]["code"] == "mtg:fin:551:foil"  # only made in foil
     assert api.post("/api/cards/read", json={"game": "pkm", "text": "Name,Set,Number,Variant\nCharizard ex,151,006/165,Reverse Holofoil"}).json()["rows"][0]["code"] == "pkm:sv03.5:6:reverse"
+
+
+def test_a_list_never_adds_a_card_with_another_name(api, few_cards):
+    read = lambda text, game="mtg": api.post("/api/cards/read", json={"game": game, "text": text}).json()
+    assert read("1 Opt (FIN) 100")["missed"] == ["1 Opt (FIN) 100"]  # FIN 100 is Cloud, and FIN has no Opt
+    assert read("1 Opt (DOM) 999")["rows"][0]["code"] == "mtg:dom:60"  # a wrong number, but only one Opt in the set
+
+
+@pytest.mark.parametrize("words,kept", [("Lightly Played", "light"), ("Moderately Played", "moderate"), ("Slightly Played", "light"), ("Heavily Played", "heavy"),
+                                        ("Played", "heavy"), ("LP", "light"), ("MP", "moderate"), ("Near Mint", "near_mint"), ("Mint", "mint"), ("Damaged", "damaged")])
+def test_conditions_from_other_apps(api, few_cards, words, kept):
+    r = api.post("/api/cards/read", json={"game": "mtg", "text": f"Name,Set,Number,Condition\nOpt,DOM,60,{words}"}).json()
+    assert r["rows"][0]["condition"] == kept
+
+
+def test_a_stack_waits_while_the_server_has_no_card_list(api, few_cards, monkeypatch):
+    monkeypatch.setattr(few_cards, "refresh", lambda game: None)
+    batch = {"id": "before-the-list", "cards": [{"code": "mtg:fin:100"}]}
+    monkeypatch.setattr(few_cards, "version", lambda game: "")
+    assert api.post("/api/cards/add", json=batch).status_code == 503
+    monkeypatch.setattr(few_cards, "version", lambda game: "1")
+    assert api.post("/api/cards/add", json=batch).json() == {"added": 1, "unknown": []}  # the refusal was not remembered
+
+
+def test_the_key_is_checked_before_anything_is_read(api):
+    no = {"Authorization": "Bearer no"}
+    assert api.post("/api/scan", content=b"{broken", headers=no).status_code == 401
+    for route in main.app.routes:
+        if getattr(route, "path", "").startswith("/api/") and route.path != "/api/health":
+            for method in route.methods - {"HEAD"}:
+                assert api.request(method, route.path, headers=no).status_code == 401, (method, route.path)
+    assert api.get("/api/items?t=test-token-0123456789", headers=no).status_code == 401  # never in an address, where logs keep it
+
+
+def test_the_cover_cookie_opens_only_covers(api):
+    (db.COVERS / "a.webp").write_bytes(b"x")
+    cookie = {"Authorization": "", "Cookie": "key=test-token-0123456789"}
+    assert api.get("/api/covers/a.webp", headers=cookie).status_code == 200
+    assert api.get("/api/items", headers=cookie).status_code == 401
+    assert api.get("/api/covers/a.webp", headers={"Authorization": "", "Cookie": "key=no"}).status_code == 401
+
+
+def test_huge_requests_are_refused(api):
+    big = b"x" * (gate.LIMIT + 1)
+    assert api.post("/api/scan", content=big).status_code == 413
+    assert api.post("/api/scan", content=(big[n:n + 100_000] for n in range(0, len(big), 100_000))).status_code in (400, 413)
+
+
+def test_the_web_page_runs_only_its_own_script(api):
+    r = api.get("/")
+    script = r.text.split("<script>")[1].split("</script>")[0]
+    assert base64.b64encode(hashlib.sha256(script.encode()).digest()).decode() in r.headers["content-security-policy"]
+    assert r.headers["x-frame-options"] == "DENY" and "'unsafe-inline'" not in r.headers["content-security-policy"].split("style-src")[0]
+
+
+def picture(width, height, kind="PNG"):
+    out = BytesIO()
+    Image.new("RGB", (width, height), "red").save(out, kind)
+    return out.getvalue().ljust(1200, b"\0")
+
+
+def test_pictures_that_could_fill_the_memory_are_refused():
+    assert Image.open(BytesIO(main.shrink(picture(1000, 1500)))).size == (480, 720)
+    assert main.shrink(picture(6000, 9000, "JPEG"))  # a large photo is read at a smaller size
+    for bad in (picture(6000, 6000), b"\x89PNG\r\n\x1a\n" + b"\0" * 2000, b"<html>" * 300, b""):
+        with pytest.raises(main.NoPicture):
+            main.shrink(bad)
+
+
+def test_pictures_never_come_from_the_home_network(monkeypatch):
+    asked = []
+
+    @contextmanager
+    def stream(method, url, **kw):
+        asked.append(url)
+        yield httpx.Response(302, headers={"location": "http://192.168.1.1/admin?reboot=1"})
+    monkeypatch.setattr(httpx, "stream", stream)
+    monkeypatch.setattr(main.socket, "getaddrinfo", lambda host, port: [(0, 0, 0, "", ("192.168.1.9" if "nas" in host else "8.8.8.8", port))])
+    for url, trusted in (("https://books.google.com/x", False), ("https://nas.example.com/x", True), ("https://evil.example.com/x", False), ("http://covers.openlibrary.org/x", True)):
+        with pytest.raises(main.NoPicture):
+            main.download(url, trusted)
+    assert asked == ["https://books.google.com/x"]
+
+
+def test_catching_up_leaves_what_the_person_typed(api, monkeypatch):
+    item = api.post("/api/scan", json={"code": "0045496590420"}).json()["item"]
+    assert item["needs_review"] == 1
+    shop = dict(kind="game", title="Shop Listing LOT", series="", volume=None, platform="", cover_url="", source="UPCitemdb")
+
+    def slow(con, code, hint=""):
+        api.patch(f"/api/items/{item['id']}", json={"title": "My title", "needs_review": False})  # typed while the lookup runs
+        return dict(shop), False
+    monkeypatch.setattr(lookup, "by_code", slow)
+    main.fill(item["id"])
+    assert api.get(f"/api/items/{item['id']}").json()["title"] == "My title"
+
+
+def test_one_failing_lookup_does_not_stop_the_rest(api, monkeypatch):
+    ids = [api.post("/api/scan", json={"code": c}).json()["item"]["id"] for c in ("0045496590420", "0045496882563")]
+    tried = []
+
+    def fill(item_id):
+        tried.append(item_id)
+        raise RuntimeError("odd answer")
+    monkeypatch.setattr(main, "fill", fill)
+    main.catch_up(pause=0)
+    assert sorted(tried) == sorted(ids)
+
+
+def test_odd_values_cannot_hide_or_break_items(api):
+    assert api.post("/api/items", content='{"title":"X","volume":Infinity}', headers={"Content-Type": "application/json"}).status_code == 422
+    item = api.post("/api/items", json={"title": "Findable", "library_id": lib(api, "Books")}).json()
+    api.patch(f"/api/items/{item['id']}", json={"creators": None})
+    assert api.get("/api/items?q=findable").json()["total"] == 1
+
+
+def test_a_failed_backup_cleans_up_and_says_so(api, monkeypatch):
+    for f in backup.files():
+        f.unlink()
+    (backup.DEST / ".library-old.partial").write_bytes(b"half")
+    monkeypatch.setattr(backup.zipfile.ZipFile, "testzip", lambda self: "library.db")
+    r = backup.run()
+    assert not r["ok"] and "damaged" in r["error"] and not backup.files()
+    monkeypatch.undo()
+    (db.COVERS / "b.webp").write_bytes(b"whole picture")
+    (backup.DEST / "covers").mkdir(exist_ok=True)
+    (backup.DEST / "covers" / "b.webp").write_bytes(b"wh")
+    assert backup.run()["ok"] and (backup.DEST / "covers" / "b.webp").read_bytes() == b"whole picture"
+    assert not list(backup.DEST.rglob("*.partial"))

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -6,12 +7,18 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
+import 'package:personal_library/model.dart';
+import 'package:personal_library/reader.dart';
 import 'package:personal_library/state.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 /// A stand-in server that can be unplugged.
 class Server {
   bool up = true;
+  Future<http.Response?> Function(http.Request r)? hook; // answers in place of the usual reply
+  final batches = <String, List>{}; // like the real one, each stack is taken once
+  void store(http.Request r) => batches.putIfAbsent(jsonDecode(r.body)['id'], () => jsonDecode(r.body)['cards']);
+  int get cards => batches.values.expand((b) => b).fold(0, (n, c) => n + (c['count'] as int));
   final sent = <String>[];
   final book = <String, dynamic>{
     'id': 'a',
@@ -26,6 +33,11 @@ class Server {
 
   late final client = MockClient((r) async {
     if (!up) throw const SocketException('no route');
+    if (await hook?.call(r) case final other?) return other;
+    if (r.url.path == '/api/cards/add') {
+      store(r);
+      return http.Response('{"added":1,"unknown":[]}', 200);
+    }
     if (r.method != 'GET') sent.add('${r.method} ${r.url.path} ${r.body}');
     if (r.method == 'PATCH' && r.url.path.endsWith('gone')) return http.Response('{"detail":"No such item"}', 404);
     if (r.method == 'PATCH') book.addAll(jsonDecode(r.body));
@@ -118,5 +130,172 @@ void main() {
     await app.sync();
     expect(app.queue, isEmpty);
     expect(app.items.single.rating, 4);
+  });
+
+  final index = CardIndex('mtg', '=fic\tFinal Fantasy Commander\tFIC\t2025\t100\n358\tSol Ring\t\tnf\n');
+  final sol = index.byCode['mtg:fic:358']!;
+  int waiting() => app.tray.fold(0, (n, t) => n + t.count);
+  http.Response? cards(http.Request r, http.Response Function() answer) => r.url.path == '/api/cards/add' ? answer() : null;
+  Future<void> moment() => Future<void>.delayed(const Duration(milliseconds: 30));
+
+  test('a stack is never doubled or lost, whatever happens while it is being added', () async {
+    final gate = Completer<void>();
+    server.hook = (r) async {
+      if (r.url.path == '/api/cards/add') await gate.future;
+      return null;
+    };
+    app.toTray(TrayCard(sol));
+    final first = app.addTray('m', DateTime.now()), second = app.addTray('m', DateTime.now()); // tapped twice
+    await moment();
+    app.toTray(TrayCard(sol)); // and the next card scanned meanwhile
+    gate.complete();
+    expect(await first, 'Added 1 card');
+    expect(await second, 'Nothing to add');
+    expect((server.cards, waiting()), (1, 1));
+  });
+
+  test('an answer that never arrives does not add the stack twice', () async {
+    for (final lost in ['closed', 'proxy']) {
+      server.batches.clear();
+      app.toTray(TrayCard(sol, count: 4));
+      server.hook = (r) async {
+        if (r.url.path != '/api/cards/add') return null;
+        server.store(r); // it did arrive
+        return lost == 'proxy' ? http.Response('<html>502</html>', 502) : Completer<http.Response>().future;
+      };
+      final adding = app.addTray('m', DateTime.now());
+      if (lost == 'proxy') {
+        expect(await adding, 'Saved. 4 cards will be added when online');
+      } else {
+        await moment();
+      }
+      server.hook = null;
+      app = await launch(); // closed and opened again
+      await app.sync();
+      expect((server.cards, waiting(), app.queue.length), (4, 0, 0));
+    }
+  });
+
+  test('cards the server does not have, or refuses, come back to the list', () async {
+    app.toTray(TrayCard(sol, count: 4));
+    server.hook = (r) async => cards(r, () => http.Response('{"added":0,"unknown":["mtg:fic:358"]}', 200));
+    expect(await app.addTray('m', DateTime.now()), startsWith('4 cards are back'));
+    expect(waiting(), 4);
+    server.up = false;
+    await app.addTray('m', DateTime.now());
+    expect((waiting(), app.queue.length), (0, 1));
+    server.up = true;
+    server.hook = (r) async => cards(r, () => http.Response('{"detail":"That library is gone"}', 422));
+    await app.sync();
+    expect((waiting(), app.queue.length), (4, 0));
+    expect(app.trayNote, contains('That library is gone'));
+  });
+
+  test('a stack waits while the server is still getting its card list', () async {
+    app.toTray(TrayCard(sol));
+    server.hook = (r) async => cards(r, () => http.Response('{"detail":"Getting the list."}', 503));
+    expect(await app.addTray('m', DateTime.now()), contains('Getting the list.'));
+    server.hook = null;
+    await app.sync();
+    expect((server.cards, app.queue.length), (1, 0));
+  });
+
+  test('very large stacks go in parts the server accepts', () async {
+    for (var i = 0; i < 1500; i++) {
+      app.tray.add(TrayCard(sol, count: i == 0 ? 1200 : 1));
+    }
+    await app.addTray('m', DateTime.now());
+    expect(server.cards, 1200 + 1499);
+    expect(server.batches.values.every((b) => b.length <= 1000 && b.every((c) => c['count'] <= 500)), isTrue);
+  });
+
+  test('a stopped server behind a proxy counts as offline', () async {
+    for (final page in ['', '<html>Bad gateway</html>']) {
+      app.queue.clear();
+      server.hook = (r) async => http.Response(page, 502);
+      expect((await app.scan('9780316399159', on: DateTime(2026))).result, 'queued');
+      await app.edit('a', {'rating': 3});
+      await app.sync();
+      expect((app.queue.length, app.online), (2, false));
+    }
+    server.hook = (r) async => http.Response('<html>Sign in to the hotel network</html>', 200);
+    await app.sync();
+    expect((app.queue.length, app.online), (2, false));
+  });
+
+  test('an older change never overwrites a newer one', () async {
+    server.up = false;
+    await app.edit('a', {'notes': 'old'});
+    server.up = true;
+    await app.edit('a', {'notes': 'new'});
+    await app.sync();
+    while (app.syncing || app.queue.isNotEmpty) {
+      await moment();
+    }
+    expect(server.book['notes'], 'new');
+    expect(app.items.single.notes, 'new');
+  });
+
+  test('one change the server chokes on does not hold up the others, and keeps its place', () async {
+    server.up = false;
+    await app.scan('9780316399159', on: DateTime(2026));
+    await app.edit('a', {'notes': 'first'});
+    await app.edit('a', {'notes': 'second'});
+    await moment();
+    server.up = true;
+    var fail = true;
+    server.hook = (r) async => r.url.path == '/api/scan' || fail && r.method == 'PATCH' ? http.Response('Internal Server Error', 500) : null;
+    await app.sync();
+    expect(app.queue.length, 3);
+    expect(app.items.single.notes, 'second'); // still shown, though the server doesn't have it yet
+    expect(app.error, contains('3 changes'));
+    fail = false;
+    await app.sync();
+    expect((app.queue.length, server.book['notes']), (1, 'second'));
+  });
+
+  test('a damaged card list is never kept, and says what is wrong', () async {
+    server.hook = (r) async => r.url.path == '/api/cards/index' ? http.Response('<html>login</html>', 200) : null;
+    await expectLater(app.cardIndex('mtg'), throwsA(isA<ApiError>()));
+    server.hook = (r) async => r.url.path == '/api/cards/index' ? http.Response('<html>', 503) : null;
+    await expectLater(app.cardIndex('mtg'), throwsA(isA<ApiError>()));
+  });
+
+  test('a pasted card this phone has never heard of is reported', () async {
+    server.hook = (r) async => switch (r.url.path) {
+      '/api/cards/read' => http.Response(
+        '{"rows":[{"code":"mtg:new:1","title":"New Card","number":"NEW 1","count":3,"condition":"","finish":"","pick":""},'
+        '{"code":"mtg:fic:358","count":2,"condition":"light","finish":"foil","pick":"solring||foil"}],"missed":[]}',
+        200,
+      ),
+      '/api/cards/index' => http.Response('=fic\tX\tFIC\t2025\t1\n358\tSol Ring\t\tnf\n', 200, headers: {'x-version': '1'}),
+      _ => null,
+    };
+    expect((await app.pasteCards('mtg', 'list')).single, contains('3 New Card NEW 1'));
+    expect((app.tray.single.unsure, app.tray.single.finish, app.tray.single.condition), (true, 'foil', 'light'));
+  });
+
+  test('the access key never goes over plain http, except at home', () async {
+    await expectLater(app.connect('http://nas.example.com:8080', 'SECRET'), throwsA(isA<ApiError>()));
+    await expectLater(app.connect('http://8.8.8.8', 'SECRET'), throwsA(isA<ApiError>()));
+    for (final host in ['192.168.1.5', '10.0.0.2', '100.101.7.9', '172.20.1.1', 'pc.example.ts.net', 'nas.local', 'server']) {
+      expect(AppState.atHome(host), isTrue, reason: host);
+    }
+    for (final host in ['100.128.0.1', '172.32.0.1', '11.0.0.1', '10.0.0.1.evil.com', 'ts.net.evil.com', 'example.com']) {
+      expect(AppState.atHome(host), isFalse, reason: host);
+    }
+  });
+
+  test('counting what you own stays quick in a large collection', () {
+    app.items = [
+      for (var i = 0; i < 20000; i++)
+        Item({'id': '$i', 'title': 'Card', 'number': 'FIC $i', 'barcodes': 'mtg:fic:${i ~/ 2}', 'finish': i.isEven ? '' : 'foil', 'copies': 2}),
+    ];
+    expect((app.have('mtg:fic:7'), app.have('mtg:fic:7', 'foil'), app.have('mtg:no:1')), (4, 2, 0));
+    final w = Stopwatch()..start();
+    for (var i = 0; i < 10000; i++) {
+      app.have('mtg:fic:$i');
+    }
+    expect(w.elapsedMilliseconds, lessThan(500));
   });
 }

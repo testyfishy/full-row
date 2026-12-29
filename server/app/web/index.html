@@ -63,7 +63,7 @@ const mb=n=>n>1e6?(n/1e6).toFixed(1)+' MB':Math.ceil(n/1e3)+' KB';
 const name=i=>i.series&&i.volume!=null?`${i.series}, Vol. ${i.volume}`:i.title;
 function login(msg=''){$('#app').innerHTML=`<form id="login"><h1>Personal Library</h1><p>${esc(msg)||'Enter the access key from your .env file.'}</p><input type="password" aria-label="Access key" autofocus><button class="btn">Open</button></form>`;
   $('#login').onsubmit=e=>{e.preventDefault();key=$('#login input').value.trim();try{localStorage.key_=key}catch{}boot()}}
-async function boot(){if(!key)return login();S=await api('GET','/api/summary');
+async function boot(){if(!key)return login();document.cookie=`key=${encodeURIComponent(key)};path=/api/covers;SameSite=Strict${location.protocol==='https:'?';Secure':''}`;S=await api('GET','/api/summary');
   $('#app').innerHTML=`<header><b>Personal Library</b><input type="search" placeholder="Search everything" aria-label="Search"></header><main><nav></nav><section></section></main><dialog></dialog>`;
   let t;$('header input').oninput=e=>{clearTimeout(t);t=setTimeout(()=>{q=e.target.value;q?load():show(view)},200)};const at=location.hash.slice(1);show(['review','duplicates','server'].includes(at)||S.libraries.some(l=>l.id===at)?at:S.libraries[0].id)}
 function nav(){$('nav').innerHTML=S.libraries.map(l=>`<button data-v="${l.id}" aria-current="${view===l.id&&!q}">${esc(l.name)}<span>${l.count}</span></button>`).join('')+
@@ -74,7 +74,7 @@ async function load(more){const p=new URLSearchParams({sort,limit:100,offset:mor
   if(q)p.set('q',q);else if(view==='review')p.set('review','true');else if(view==='duplicates')p.set('duplicate','true');else p.set('library',view);
   const r=await api('GET','/api/items?'+p);rows=more?rows.concat(r.items):r.items;total=r.total;picked.clear();nav();table()}
 const COL=['#8a3b32','#2f5673','#4b6043','#6b4a6e','#8c6a2f','#3e4a59','#7a4b2e','#2f6b66'];
-const cov=i=>i.cover?`<img class="cov" loading="lazy" alt="" src="/api/covers/${esc(i.cover)}?t=${encodeURIComponent(key)}">`:`<span class="cov" style="background:${COL[[...(i.series||i.title)].reduce((a,c)=>(a*31+c.charCodeAt(0))%9973,0)%8]}">${i.volume??''}</span>`;
+const cov=i=>i.cover?`<img class="cov" loading="lazy" alt="" src="/api/covers/${esc(i.cover)}">`:`<span class="cov" style="background:${COL[[...(i.series||i.title)].reduce((a,c)=>(a*31+c.charCodeAt(0))%9973,0)%8]}">${i.volume??''}</span>`;
 function table(){const cards=!q&&lib(view).format==='card',twin=view==='duplicates'&&!q,g=q||twin||view==='review'||lib(view).format!=='print';
   $('section').innerHTML=`<div class="top"><h1>${q?'Search results':view==='review'?'Needs details':twin?'Duplicates':esc(lib(view).name)}</h1><span class="d">${total}</span>
   ${cards?'<button class="btn plain" id="imp">Import cards</button>':''}<span id="mv" hidden><b></b> <select aria-label="Move selected to"><option value="">Move to</option>${libOptions()}</select></span><select id="sort" aria-label="Sort">${options({title:'Title',added:'Newest first',creator:'Author or developer'},sort)}</select></div>
@@ -96,12 +96,13 @@ function importCards(l){const d=$('dialog'),game=l.sorts.includes('pokemon')&&!l
   d.querySelector('[type=file]').onchange=async e=>{if(e.target.files[0])d.querySelector('textarea').value=await e.target.files[0].text()};
   d.querySelector('form').onsubmit=async e=>{e.preventDefault();say('');let r;try{r=await api('POST','/api/cards/read',{game,text:d.querySelector('textarea').value})}catch(x){return say(x.message)}
     if(!r.rows.length)return say('No cards were found in that list.');
-    const n=r.rows.reduce((a,c)=>a+c.count,0),show=c=>`${c.number}, ${c.series}${c.finish?', '+c.finish:''}`,id=`web-${Date.now()}-${Math.random()}`,due=r.rows.filter(c=>c.choices.length);
+    const n=r.rows.reduce((a,c)=>a+c.count,0),show=c=>`${c.number}, ${c.series}${c.finish?', '+c.finish:''}`,id=`web-${Date.now()}-${Math.random()}`,due=r.rows.filter(c=>c.pick);
     d.innerHTML=`<form><h1>${n} card${n===1?'':'s'} found</h1>${r.missed.length?`<details open><summary class="w">${r.missed.length} line${r.missed.length===1?'':'s'} matched no card and will be left out</summary><pre class="d" style="white-space:pre-wrap;font-size:13px">${esc(r.missed.join('\n'))}</pre></details>`:''}
-    ${due.length?`<p>Pick the printing of ${due.length===1?'this one':'these '+due.length}. The newest is picked for now.</p>`+r.rows.map((c,i)=>c.choices.length?`<label>${esc(c.count+' '+c.title)}<select data-i="${i}">${c.choices.map(o=>`<option value="${esc(o.code)}">${esc(show(o))}</option>`).join('')}</select></label>`:'').join(''):''}
+    ${due.length?`<p>Pick the printing of ${due.length===1?'this one':'these '+due.length}. The newest is picked for now.</p>`+r.rows.map((c,i)=>c.pick?`<label>${esc(c.count+' '+c.title)}<select data-i="${i}">${r.choices[c.pick].map(o=>`<option value="${esc(o.code)}">${esc(show(o))}</option>`).join('')}</select></label>`:'').join(''):''}
     <label>Date added<input type="date"></label><p class="w" role="alert"></p><div class="acts"><button type="button" class="btn plain" id="no">Cancel</button><button class="btn">Add ${n} card${n===1?'':'s'}</button></div></form>`;
     $('#no').onclick=()=>d.close();d.querySelector('form').onsubmit=async e=>{e.preventDefault();const b=e.submitter;b.disabled=true;d.querySelectorAll('select[data-i]').forEach(x=>r.rows[x.dataset.i].code=x.value);
-      try{await api('POST','/api/cards/add',{id,library:l.id,on:d.querySelector('[type=date]').value||null,cards:r.rows.map(c=>({code:c.code,count:c.count,condition:c.condition}))});d.close();S=await api('GET','/api/summary');load()}catch(x){b.disabled=false;say(x.message)}}}}
+      try{const all=r.rows.map(c=>({code:c.code,count:c.count,condition:c.condition})),on=d.querySelector('[type=date]').value||null;
+        for(let k=0;k<all.length;k+=1000){b.textContent=`Adding ${Math.min(k+1000,all.length)} of ${all.length}`;await api('POST','/api/cards/add',{id:id+'-'+k,library:l.id,on,cards:all.slice(k,k+1000)})}d.close();S=await api('GET','/api/summary');load()}catch(x){b.disabled=false;say(x.message)}}}}
 async function edit(id){const i=await api('GET','/api/items/'+id),d=$('dialog');const f=(n,l,t='text')=>`<label>${l}<input name="${n}" type="${t}" value="${esc(i[n])}" ${n==='title'?'required':''} ${n==='volume'?'step="any"':''}></label>`;
   d.innerHTML=`<form><h1>${esc(name(i))}</h1><p class="d">${i.barcodes.map(esc).join(', ')}</p>
   <div class="two"><label>Library<select name="library_id">${libOptions(i.library_id)}</select></label>
@@ -116,7 +117,7 @@ async function edit(id){const i=await api('GET','/api/items/'+id),d=$('dialog');
 const KEYS={google_books:['Google Books','Better matches for books and manga',{GOOGLE_BOOKS_KEY:'API key'}],igdb:['IGDB','Game covers, details and title search',{IGDB_CLIENT_ID:'Client ID',IGDB_CLIENT_SECRET:'Client secret'}]};
 function server(){const b=S.backup||{};
   $('section').innerHTML=`<h1>Server and backups</h1><h2>Backups</h2>
-  <table><tbody><tr><td>Last backup</td><td>${b.at?new Date(b.at).toLocaleString('en-US',{dateStyle:'medium',timeStyle:'short'})+`, ${b.items} items`:'None yet'}</td></tr>${b.ok===false?`<tr><td>Problem</td><td class="w">${esc(b.error)}</td></tr>`:''}<tr><td>Kept</td><td>Every day for 2 weeks, then weekly, then monthly for a year</td></tr></tbody></table>
+  <table><tbody><tr><td>Last backup</td><td>${b.at?new Date(b.at).toLocaleString('en-US',{dateStyle:'medium',timeStyle:'short'})+`, ${b.items} items`:'None yet'}</td></tr>${b.ok===false?`<tr><td>Problem</td><td class="w">${esc(b.error)}</td></tr>`:''}${b.at&&Date.now()-new Date(b.at)>2*864e5?'<tr><td>Warning</td><td class="w">The last backup is more than two days old</td></tr>':''}<tr><td>Kept</td><td>Every day for 2 weeks, then weekly, then monthly for a year</td></tr></tbody></table>
   <p><button class="btn" id="bk">Back up now</button> <span class="w" id="bm" role="status"></span></p>
   ${S.backups.length?`<table><thead><tr><th>File</th><th class="num">Size</th></tr></thead><tbody>${S.backups.map(f=>`<tr><td>${esc(f.name)}</td><td class="num">${mb(f.bytes)}</td></tr>`).join('')}</tbody></table>`:''}
   <h2>API keys</h2>${Object.entries(KEYS).map(([id,[n,use,f]])=>`<form class="key" data-id="${id}"><b>${n}</b><span class="d">${use}. ${S.keys[id].on?'On, ends in '+esc(S.keys[id].hint):'Not set'}</span>${Object.entries(f).map(([k,l])=>`<input name="${k}" placeholder="${l}" aria-label="${n} ${l}" autocomplete="off" ${k.endsWith('SECRET')?'type="password"':''}>`).join('')}<button class="btn">Check and save</button><span role="status" class="w"></span></form>`).join('')}

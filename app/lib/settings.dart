@@ -94,9 +94,13 @@ class SettingsScreen extends StatelessWidget {
         ),
         child: Row(
           children: [
-            Text(l, style: TextStyle(fontSize: 16, color: onTap != null && v.isEmpty ? look.accent : look.text)),
-            const SizedBox(width: 16),
             Expanded(
+              flex: 2,
+              child: Text(l, style: TextStyle(fontSize: 16, color: onTap != null && v.isEmpty ? look.accent : look.text)),
+            ),
+            const SizedBox(width: 12),
+            Expanded(
+              flex: 3,
               child: Text(
                 v,
                 textAlign: TextAlign.right,
@@ -149,6 +153,8 @@ class SettingsScreen extends StatelessWidget {
               if (app.queue.isNotEmpty) row('Waiting to send', '${app.queue.length}', onTap: app.sync),
               head('Backups'),
               row('Last backup', when(b['at'])),
+              if (!failed && DateTime.now().difference(DateTime.tryParse(b['at'] ?? '') ?? DateTime.now()).inHours > 48)
+                row('Problem', 'The last backup is more than two days old', color: const Color(0xFFD23B2F)),
               if (failed) row('Problem', '${b['error']}', color: const Color(0xFFD23B2F)),
               row(
                 'Back up now',
