@@ -648,3 +648,49 @@ def test_nothing_secret_is_kept_readable(api, journal):
 def test_strangers_have_little_room(api):
     assert api.post("/api/signin", headers=OUT, content=b"x" * (gate.SMALL + 1)).status_code == 413
     assert api.get("/api/signin", headers=OUT).json() == {"ready": True, "key": True}
+
+
+# The app's tests hold the same pairs, since both sides have to agree.
+@pytest.mark.parametrize("a,b", [
+    (".hack// Legend of the Twilight", ".hack//Legend of the Twilight"), ("Seven Deadly Sins, The", "The Seven Deadly Sins"),
+    ("Dan Da Dan", "Dandadan"), ("ダンダダン [Dan Da Dan]", "Dandadan"), ("乙嫁語り / A Bride's Story", "A Bride’s Story"),
+    ("SPY×FAMILY", "Spy x Family"), ("Overgeared (manhwa)", "Overgeared"), ("86--EIGHTY-SIX Manga", "86--EIGHTY-SIX"),
+    ("The Saga of Tanya the Evil Light Novel", "The Saga of Tanya the Evil (Light Novel)"), ("One Piece. Omnibus", "One Piece: Omnibus")])
+def test_spelling_does_not_split_a_series(a, b):
+    assert db.family(a) == db.family(b)
+
+
+@pytest.mark.parametrize("a,b", [("Love Hina", "Love Hina Omnibus"), ("Cells at Work!", "Cells at Work! Code Black"), ("Kaiju No. 8", "Kaiju No. 8: Relax"),
+                                 ("Rosario+Vampire", "Rosario+Vampire: Season II"), ("進撃の巨人", "鋼の錬金術師")])
+def test_different_series_stay_apart(a, b):
+    assert db.family(a) != db.family(b)
+
+
+def test_a_new_volume_takes_the_spelling_already_here(api):
+    manga = lib(api, "Manga")
+    for n in (1, 2):
+        api.post("/api/items", json={"title": f"Dandadan {n}", "series": "Dandadan", "volume": n, "library_id": manga})
+    new = api.post("/api/items", json={"title": "Dan Da Dan 3", "series": "ダンダダン [Dan Da Dan]", "volume": 3, "library_id": manga}).json()
+    assert new["series"] == "Dandadan"
+
+
+def test_covers_come_from_sources_that_need_no_key():
+    def art(shade, size=(200, 300)):
+        out = BytesIO()
+        Image.effect_noise(size, shade).convert("RGB").save(out, "JPEG", quality=95)
+        return out.getvalue()
+    out = BytesIO()
+    Image.new("RGB", (900, 1300), "white").save(out, "JPEG", quality=100)
+    blank, cover, page = art(50), art(90), out.getvalue() + b"\0" * 2000
+    held = {"9780000000001": (cover, page), "9780000000002": (blank, cover), "9780000000003": (blank, page), "9789999999991": (blank, page)}
+
+    def answer(r):
+        isbn = next(i for i in held if i in str(r.url))
+        return httpx.Response(200, content=held[isbn]["google" in r.url.host])
+    lookup._no_cover.clear()
+    client = httpx.Client(transport=httpx.MockTransport(answer))
+    assert "penguinrandomhouse" in lookup.isbn_cover(client, "9780000000001")
+    assert "google" in lookup.isbn_cover(client, "9780000000002")  # a stand-in is not a cover
+    assert lookup.isbn_cover(client, "9780000000003") == ""  # and neither is a page of text
+    lookup._no_cover.clear()
+

@@ -227,6 +227,10 @@ def add_copy(con, item_id: str, on=None, **kw) -> None:
 def insert(con, details: dict, library_id: str, code="", on=None, **copy) -> str:
     item_id, t = db.new_id(), db.now()
     cols = {k: v for k, v in details.items() if k in ITEM_FIELDS | {"source"} and v is not None}
+    if cols.get("series"):  # sources spell a series differently, so use the spelling already here
+        same = con.execute("SELECT series FROM items WHERE library_id=? AND series<>'' AND family(series)=? GROUP BY series ORDER BY count(*) DESC LIMIT 1",
+                           (library_id, db.family(cols["series"]))).fetchone()
+        cols["series"] = same["series"] if same else cols["series"]
     cols |= {"id": item_id, "library_id": library_id, "created_at": t, "updated_at": t}
     con.execute(f"INSERT INTO items({','.join(cols)}) VALUES({','.join('?' * len(cols))})", list(cols.values()))
     if code:
@@ -238,7 +242,7 @@ def insert(con, details: dict, library_id: str, code="", on=None, **copy) -> str
 def same_without_barcode(con, d: dict, library_id: str) -> str | None:
     """An item typed in or imported has no barcode yet. Recognise it by name instead of adding a double."""
     row = con.execute(
-        """SELECT id FROM items WHERE library_id=? AND plain(coalesce(nullif(series,''),title))=plain(?) AND volume IS ?
+        """SELECT id FROM items WHERE library_id=? AND family(coalesce(nullif(series,''),title))=family(?) AND volume IS ?
            AND platform=? AND NOT EXISTS(SELECT 1 FROM barcodes b WHERE b.item_id=items.id)""",
         (library_id, d["series"] or d["title"], d["volume"], d["platform"])).fetchone()
     return row["id"] if row else None
@@ -246,6 +250,10 @@ def same_without_barcode(con, d: dict, library_id: str) -> str | None:
 
 def similar(con, d: dict, library_id: str) -> str:
     """A title close enough that it may be the same thing under another name, for the person to judge."""
+    if d.get("volume") is not None:  # the same volume under another barcode: a reprint, another edition, or a wrong number
+        row = con.execute("SELECT title FROM items WHERE library_id=? AND volume=? AND family(coalesce(nullif(series,''),title))=?",
+                          (library_id, d["volume"], db.family(d["series"] or d["title"]))).fetchone()
+        return row["title"] if row else ""
     words = lambda t: set(re.findall(r"\w+", t.casefold())) - {"the", "a", "of", "and", "edition"}
     mine = words(d["title"])
     for row in con.execute("SELECT title FROM items WHERE library_id=? AND platform=? AND platform<>''", (library_id, d["platform"])):
@@ -266,7 +274,7 @@ def fill_blanks(con, item_id: str, details: dict) -> None:
         con.execute(f"UPDATE items SET {','.join(f'{k}=?' for k in new)} WHERE id=?", [*new.values(), item_id])
 
 
-COVER_HOSTS = re.compile(r"(^|\.)(google\.com|googleusercontent\.com|openlibrary\.org|archive\.org|igdb\.com|scryfall\.io|tcgdex\.net|openbd\.jp|hanmoto\.com)$")
+COVER_HOSTS = re.compile(r"(^|\.)(google\.com|penguinrandomhouse\.com|googleusercontent\.com|openlibrary\.org|archive\.org|igdb\.com|scryfall\.io|tcgdex\.net|openbd\.jp|hanmoto\.com)$")
 
 
 MOST_BYTES, MOST_PIXELS = 8_000_000, 16_000_000  # a picture is unpacked in memory, and the container has 256 MB
@@ -331,7 +339,7 @@ def duplicates(con) -> list[str]:
                             (SELECT count(*) FROM copies c WHERE c.item_id=items.id) copies FROM items
                             WHERE library_id NOT IN (SELECT id FROM libraries WHERE format='card')"""):
         name = r["title"] if r["volume"] is None else r["series"] or r["title"]
-        groups.setdefault((r["library_id"], db.plain(name), r["volume"], r["platform"]), []).append(r)
+        groups.setdefault((r["library_id"], db.plain(name) if r["volume"] is None else db.family(name), r["volume"], r["platform"]), []).append(r)
     return [r["id"] for g in groups.values() for r in g if (len(g) > 1 or r["copies"] > 1) and r["duplicate"] != "no"]
 
 
@@ -608,6 +616,20 @@ def enrich(pause=1.5) -> None:
         if details:
             save_cover(row["id"])
         time.sleep(pause)
+    with db.session() as con:
+        bare = con.execute("""SELECT i.id, min(b.code) code FROM items i JOIN barcodes b ON b.item_id=i.id WHERE cover='' AND cover_url='' AND needs_review=0
+                              AND b.code LIKE '97%' AND NOT EXISTS(SELECT 1 FROM lookup_cache c WHERE c.code='cover:'||b.code) GROUP BY i.id LIMIT 400""").fetchall()
+    with httpx.Client(timeout=12, headers=lookup.UA, follow_redirects=True) as client:
+        for row in bare:
+            try:
+                url = lookup.isbn_cover(client, row["code"])
+            except lookup.SourceBusy:
+                break
+            with db.session() as con:
+                con.execute("UPDATE items SET cover_url=? WHERE id=? AND cover=''", (url, row["id"]))
+                con.execute("INSERT OR REPLACE INTO lookup_cache VALUES(?,?,?)", (f"cover:{row['code']}", json.dumps(url), db.now()))
+            save_cover(row["id"])
+            time.sleep(pause / 3)
     if not keys.status()["igdb"]["on"]:
         return
     for row in games:

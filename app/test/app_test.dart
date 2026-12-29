@@ -96,15 +96,15 @@ void main() {
 
   test('back closes one thing at a time', () {
     final app = state()
-      ..segment = 2
+      ..inside = true
       ..openSeries = 'Frieren'
       ..selectedId = 'Frieren1';
     app.back!();
     expect((app.selectedId, app.openSeries), (null, 'Frieren'));
     app.back!();
-    expect((app.openSeries, app.segment), (null, 2));
+    expect((app.openSeries, app.inside), (null, true));
     app.back!();
-    expect((app.segment, app.back), (0, null));
+    expect((app.inside, app.back), (false, null));
   });
 
   test('duplicates are second copies and things listed twice', () {
@@ -149,12 +149,19 @@ void main() {
         final app = state();
         await tester.pumpWidget(LibraryApp(app));
         for (final go in <void Function()>[
-          () => app.segment = 1,
-          () => app.segment = 2,
+          () => app.openLibrary(app.libraries[0]),
+          () => app.views[app.library.id] = 'series covers',
+          () => app.views[app.library.id] = 'series compact',
+          () => app.views[app.library.id] = 'compact',
+          () => app.views[app.library.id] = 'covers',
+          () => app.views.clear(),
+          () => app.statuses = {'unread', 'done'},
+          () => app.onlyGaps = true,
+          () => app.resetFilters(),
           () => app.openSeries = 'Frieren',
           () => app.openLibrary(app.libraries[1]),
           () => app.openLibrary(app.libraries[3]),
-          () => app.segment = 2,
+          () => app.views[app.library.id] = 'series',
           () => app.openSeries = 'Final Fantasy',
           () => app.tab = 3,
           () {
@@ -307,7 +314,7 @@ void main() {
     var yes = false;
     LocalAuthPlatform.instance = _FakeLock(() => yes);
     final app = state()
-      ..segment = 2
+      ..inside = true
       ..lock = true
       ..locked = true;
     await tester.pumpWidget(LibraryApp(app));
@@ -330,7 +337,76 @@ void main() {
     expect((app.locked, find.text('Unlock').evaluate().length), (false, 0));
     await tester.pumpWidget(const SizedBox());
   });
+
+  test('spelling does not split a series', () {
+    for (final (a, b) in sameSeries) {
+      expect(family(a), family(b), reason: '$a / $b');
+    }
+    for (final (a, b) in otherSeries) {
+      expect(family(a), isNot(family(b)), reason: '$a / $b');
+    }
+    final app = state()
+      ..items = [
+        for (final (n, s) in ['.hack// Legend of the Twilight', '.hack//Legend of the Twilight', '.hack//Legend of the Twilight'].indexed)
+          Item({'id': '$n', 'library_id': 'm', 'title': 't', 'series': s, 'volume': n + 1, 'creators': 'Author $n'}),
+      ];
+    final s = app.seriesOf(app.libraries.first).single;
+    expect((s.name, s.items.length), ('.hack//Legend of the Twilight', 3));
+  });
+
+  testWidgets('sorting, showing and filtering sit behind one button', (tester) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(466, 678);
+    addTearDown(tester.view.reset);
+    SharedPreferences.setMockInitialValues({});
+    final app = state();
+    app.items.first.json['status'] = 'done';
+    await tester.pumpWidget(LibraryApp(app));
+    app.openLibrary(app.libraries.first);
+    await tester.pumpAndSettle();
+    final all = app.visibleSeries.length;
+    await tester.tap(find.byTooltip('Sort and filter'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Compact'));
+    await tester.tap(find.text('Every volume'));
+    await tester.tap(find.text('Read'));
+    await tester.pumpAndSettle();
+    expect((app.shape, app.grouped, app.visible.every((i) => i.status == 'done')), ('compact', false, true));
+    await tester.tap(find.text('Done'));
+    await tester.pumpAndSettle();
+    expect(find.text('Filtered: Read'), findsOneWidget);
+    await tester.tap(find.text('Reset'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Filtered'), findsNothing);
+    app.show(grouped: true);
+    expect(app.visibleSeries.length, all);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Library').last); // the tab leads back to all libraries
+    await tester.pumpAndSettle();
+    expect(app.inside, isFalse);
+  });
 }
+
+// The server's tests hold the same pairs, since both sides have to agree.
+const sameSeries = [
+  ('.hack// Legend of the Twilight', '.hack//Legend of the Twilight'),
+  ('Seven Deadly Sins, The', 'The Seven Deadly Sins'),
+  ('Dan Da Dan', 'Dandadan'),
+  ('ダンダダン [Dan Da Dan]', 'Dandadan'),
+  ("乙嫁語り / A Bride's Story", 'A Bride’s Story'),
+  ('SPY×FAMILY', 'Spy x Family'),
+  ('Overgeared (manhwa)', 'Overgeared'),
+  ('86--EIGHTY-SIX Manga', '86--EIGHTY-SIX'),
+  ('The Saga of Tanya the Evil Light Novel', 'The Saga of Tanya the Evil (Light Novel)'),
+  ('One Piece. Omnibus', 'One Piece: Omnibus'),
+];
+const otherSeries = [
+  ('Love Hina', 'Love Hina Omnibus'),
+  ('Cells at Work!', 'Cells at Work! Code Black'),
+  ('Kaiju No. 8', 'Kaiju No. 8: Relax'),
+  ('Rosario+Vampire', 'Rosario+Vampire: Season II'),
+  ('進撃の巨人', '鋼の錬金術師'),
+];
 
 class _FakeLock extends LocalAuthPlatform {
   _FakeLock(this.yes);

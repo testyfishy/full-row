@@ -57,6 +57,7 @@ There is no public download yet. [Build it yourself](docs/building.md) for iPhon
 | [UPCitemdb](https://www.upcitemdb.com) | Game barcodes, 100 a day | None |
 | [Scryfall](https://scryfall.com) | Magic cards | None |
 | [TCGdex](https://tcgdex.dev) | Pokémon cards | None |
+| [Penguin Random House](https://www.penguinrandomhouse.com) and Google | Book covers by ISBN | None |
 | [Google Books](https://developers.google.com/books) | Better matches for books and manga | Your own, free |
 | [IGDB](https://www.igdb.com) | Game covers, details and title search | Your own, free |
 

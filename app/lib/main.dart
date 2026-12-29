@@ -177,7 +177,8 @@ class _Tab extends StatelessWidget {
         onTap: () => app.go(() {
           if (on) {
             app.selectedId = app.detail = app.openSeries = null;
-            app.showDuplicates = false;
+            app.showDuplicates = app.searching = app.inside = false;
+            app.query = '';
           }
           app.page = '';
           app.tab = index;

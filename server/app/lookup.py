@@ -1,11 +1,14 @@
 """Turn a barcode or title into catalog details, using free sources in order."""
+import hashlib
 import html
 import json
 import re
 import time
+from io import BytesIO
 from urllib.parse import quote
 
 import httpx
+from PIL import Image
 
 from . import codes, keys
 
@@ -157,6 +160,42 @@ def openbd(client, isbn: str, hint="") -> dict | None:
     cats = ("コミック" if ccode.endswith("79") else "") + " " + s.get("series", "")
     return _book(s["title"] + (f" {s['volume']}" if s.get("volume") else ""), "", s.get("author", ""),
                  s.get("publisher", ""), s.get("pubdate", ""), None, "", s.get("cover", ""), "ja", cats, "openBD", hint)
+
+
+_no_cover: dict[str, bytes] = {}
+COVERS = ("https://images.penguinrandomhouse.com/cover/{}", "https://books.google.com/books/content?vid=ISBN{}&printsec=frontcover&img=1&zoom=1")
+GOOGLE_BLANK = {"d7c21c65", "e89e0e36"}  # its two "image not available" pictures
+
+
+def _is_page(data: bytes) -> bool:
+    """Google sometimes shows a page of text for a cover. A cover is never almost all white."""
+    try:
+        dots = Image.open(BytesIO(data), formats=("JPEG", "PNG")).convert("L").resize((32, 48)).tobytes()
+    except Exception:
+        return True
+    return sum(d > 225 for d in dots) > 0.8 * len(dots)
+
+
+def isbn_cover(client, isbn: str) -> str:
+    """The address of a book's cover, from sources that need no key. Both answer with a stand-in when they have none."""
+    def get(url: str) -> bytes:
+        try:
+            r = client.get(url)
+        except httpx.HTTPError as e:
+            raise SourceBusy("no answer from a cover source") from e
+        if r.status_code in (403, 429) or r.status_code >= 500:
+            raise SourceBusy(f"{r.url.host} said {r.status_code}")
+        return r.content if r.status_code == 200 and len(r.content) < 8_000_000 else b""
+
+    publisher, google = COVERS
+    blank = _no_cover.get("publisher") or _no_cover.setdefault("publisher", get(publisher.format("9789999999991")))
+    got = get(publisher.format(isbn))
+    if len(got) > 2000 and got != blank:
+        return publisher.format(isbn)
+    got = get(google.format(isbn))
+    if len(got) > 2000 and hashlib.md5(got).hexdigest()[:8] not in GOOGLE_BLANK and not _is_page(got):
+        return google.format(isbn)
+    return ""
 
 
 RETAIL_NOISE = re.compile(
@@ -355,6 +394,11 @@ def by_code(con, code: str, hint="") -> tuple[dict | None, bool]:
                     found["kind"] = got["kind"]
             if found.get("cover_url") and found.get("description") and found["kind"] != "book":
                 break
+        if found and codes.is_isbn(code) and not found.get("cover_url"):
+            try:
+                found["cover_url"] = isbn_cover(client, code)
+            except SourceBusy:
+                pass
         if found and found["kind"] == "game":
             try:
                 match = next(iter(igdb_search(client, found["title"], found["platform"])), None)

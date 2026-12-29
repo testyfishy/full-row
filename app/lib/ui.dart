@@ -122,7 +122,9 @@ class BackTo extends StatelessWidget {
       children: [
         const Icon(Icons.arrow_back_ios_new, size: 18),
         const SizedBox(width: 4),
-        Text(label, style: const TextStyle(fontSize: 16)),
+        Flexible(
+          child: Text(label, style: const TextStyle(fontSize: 16), maxLines: 1, overflow: TextOverflow.ellipsis),
+        ),
       ],
     ),
   );

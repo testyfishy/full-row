@@ -21,35 +21,346 @@ class LibraryScreen extends StatelessWidget {
       children: [
         if (app.searching)
           const _SearchBar()
+        else if (app.inside)
+          const _LibraryBar()
         else
-          TitleBar(
-            'Library',
-            actions: [
-              if (app.syncing)
-                const Padding(
-                  padding: EdgeInsets.all(12),
-                  child: SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white)),
-                )
-              else
-                BarButton(app.online ? Icons.refresh : Icons.cloud_off, app.online ? 'Refresh' : 'Offline, tap to retry', app.sync),
-              BarButton(Icons.search, 'Search', () => app.go(() => app.searching = true)),
-            ],
-          ),
-        if (!app.searching)
-          Padding(
-            padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
-            child: Segments(['Libraries', 'Items', app.library.seriesName], app.segment, (i) => app.go(() => app.segment = i)),
-          ),
+          TitleBar('Library', actions: [const _Sync(), _search(app)]),
         Expanded(
           child: app.searching
-              ? _Results(app.query.isEmpty ? const [] : app.visible, asGrid: false)
-              : switch (app.segment) {
-                  1 => const ItemsView(),
-                  2 => const SeriesView(),
-                  _ => const LibrariesView(),
-                },
+              ? _Results(app.query.isEmpty ? const [] : app.visible)
+              : !app.inside
+              ? const LibrariesView()
+              : app.grouped
+              ? const SeriesView()
+              : _Results(app.visible, shape: app.shape),
         ),
       ],
+    );
+  }
+}
+
+Widget _search(AppState app) => BarButton(Icons.search, 'Search', () => app.go(() => app.searching = true));
+
+class _Sync extends StatelessWidget {
+  const _Sync();
+  @override
+  Widget build(BuildContext context) {
+    final app = AppScope.of(context);
+    return app.syncing
+        ? const Padding(
+            padding: EdgeInsets.all(12),
+            child: SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white)),
+          )
+        : BarButton(app.online ? Icons.refresh : Icons.cloud_off, app.online ? 'Refresh' : 'Offline, tap to retry', app.sync);
+  }
+}
+
+/// One bar does it all, so the shelf gets the height. The Library tab leads back to all libraries.
+class _LibraryBar extends StatelessWidget {
+  const _LibraryBar();
+
+  @override
+  Widget build(BuildContext context) {
+    final app = AppScope.of(context), look = Look.of(context), l = app.library, filtered = app.filtered;
+    return Container(
+      padding: EdgeInsets.only(top: MediaQuery.paddingOf(context).top),
+      decoration: BoxDecoration(
+        color: look.bar,
+        border: look.dark ? Border(bottom: BorderSide(color: look.line)) : null,
+      ),
+      child: IconTheme(
+        data: const IconThemeData(color: Colors.white, size: 24),
+        child: SizedBox(
+          height: 48,
+          child: NavigationToolbar(
+            leading: BarButton(filtered.isEmpty ? Icons.tune : Icons.filter_alt, 'Sort and filter', () => arrange(context)),
+            middleSpacing: 4,
+            middle: InkWell(
+              onTap: () async {
+                final id = await pick(context, 'Library', {for (final l in app.libraries) l.id: '${l.name}  ${app.inLibrary(l).length}'}, l.id);
+                if (id != null) app.openLibrary(app.libraries.firstWhere((l) => l.id == id));
+              },
+              child: MediaQuery.withClampedTextScaling(
+                maxScaleFactor: 1.3, // two lines have to fit the bar
+                child: Column(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Flexible(
+                          child: Text(
+                            l.name,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(color: Colors.white, fontSize: 17, height: 1.2, fontWeight: FontWeight.w600),
+                          ),
+                        ),
+                        const Icon(Icons.arrow_drop_down, size: 20, semanticLabel: 'Change library'),
+                      ],
+                    ),
+                    if (filtered.isNotEmpty)
+                      Text(
+                        'Filtered: $filtered',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(color: Colors.white, fontSize: 12, height: 1.2),
+                      ),
+                  ],
+                ),
+              ),
+            ),
+            trailing: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (filtered.isNotEmpty)
+                  TextButton(
+                    onPressed: () => app.go(app.resetFilters),
+                    child: const Text('Reset', style: TextStyle(color: Colors.white, fontSize: 16)),
+                  )
+                else
+                  const _Sync(),
+                _search(app),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Sort on top, then how things look, then filters. Every tap shows right away behind the sheet.
+Future<void> arrange(BuildContext context) => showModalBottomSheet<void>(
+  context: context,
+  isScrollControlled: true,
+  useSafeArea: true,
+  backgroundColor: Look.of(context).sheet,
+  barrierColor: Colors.black26,
+  constraints: const BoxConstraints(maxWidth: 520),
+  shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(14))),
+  builder: (_) => const _Arrange(),
+);
+
+class _Arrange extends StatelessWidget {
+  const _Arrange();
+  @override
+  Widget build(BuildContext context) {
+    final app = AppScope.of(context), look = Look.of(context), l = app.library;
+    final platforms = app.platforms(l), played = !l.isCard && !l.isHardware;
+    Widget head(String t) => Padding(
+      padding: const EdgeInsets.fromLTRB(16, 14, 16, 6),
+      child: Text(
+        t,
+        style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600, color: look.dim),
+      ),
+    );
+    Widget choices(Map<String, String> all, bool Function(String k) on, void Function(String k) tap) => Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 16),
+      child: Wrap(
+        spacing: 8,
+        runSpacing: 8,
+        children: [
+          for (final MapEntry(:key, :value) in all.entries)
+            Semantics(
+              button: true,
+              selected: on(key),
+              child: InkWell(
+                borderRadius: BorderRadius.circular(8),
+                onTap: () => tap(key),
+                child: Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 9),
+                  decoration: BoxDecoration(
+                    color: on(key) ? look.accent : look.row,
+                    border: Border.all(color: on(key) ? look.accent : look.line),
+                    borderRadius: BorderRadius.circular(8),
+                  ),
+                  child: Text(
+                    value,
+                    style: TextStyle(
+                      fontSize: 15,
+                      color: on(key) ? (look.dark ? Colors.black : Colors.white) : look.text,
+                      fontWeight: on(key) ? FontWeight.w600 : FontWeight.w400,
+                    ),
+                  ),
+                ),
+              ),
+            ),
+        ],
+      ),
+    );
+    void flip(Set<String> set, String k) => app.go(() => set.contains(k) ? set.remove(k) : set.add(k));
+    return SingleChildScrollView(
+      padding: EdgeInsets.only(bottom: 16 + MediaQuery.paddingOf(context).bottom),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          head('Sort by'),
+          choices(
+            {
+              'title': l.isPrint ? 'Series' : 'Name',
+              'creator': l.isPrint
+                  ? 'Author'
+                  : l.isCard
+                  ? 'Artist'
+                  : 'Developer',
+              if (platforms.length > 1) 'platform': 'Platform',
+              'added': 'Newest first',
+            },
+            (k) => app.sort == k,
+            (k) => app.go(() => app.sort = k),
+          ),
+          head('Show as'),
+          choices(
+            {'cards': l.isCard ? 'Details' : 'Cards', 'covers': 'Covers only', 'compact': 'Compact'},
+            (k) => app.shape == k,
+            (k) => app.show(shape: k),
+          ),
+          if (l.isPrint || l.isCard) ...[
+            const SizedBox(height: 8),
+            choices(
+              {'yes': l.isCard ? 'By set' : 'By series', 'no': l.isCard ? 'Every card' : 'Every volume'},
+              (k) => app.grouped == (k == 'yes'),
+              (k) => app.show(grouped: k == 'yes'),
+            ),
+          ],
+          if (played || platforms.length > 1) head('Filter'),
+          if (played)
+            choices(
+              {
+                for (final s in const ['unread', 'in_progress', 'done']) s: l.status(s),
+                if (l.isPrint) 'gaps': 'Missing volumes',
+              },
+              (k) => k == 'gaps' ? app.onlyGaps : app.statuses.contains(k),
+              (k) => k == 'gaps' ? app.go(() => app.onlyGaps = !app.onlyGaps) : flip(app.statuses, k),
+            ),
+          if (platforms.length > 1) ...[
+            const SizedBox(height: 8),
+            choices({for (final p in platforms) p: p}, app.onPlatforms.contains, (k) => flip(app.onPlatforms, k)),
+          ],
+          Padding(
+            padding: const EdgeInsets.fromLTRB(8, 10, 8, 0),
+            child: Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                TextButton(
+                  onPressed: app.filtered.isEmpty ? null : () => app.go(app.resetFilters),
+                  child: const Text('Reset filters', style: TextStyle(fontSize: 16)),
+                ),
+                TextButton(
+                  onPressed: () => Navigator.pop(context),
+                  child: const Text('Done', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600)),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// Covers and nothing else.
+Widget _covers(BuildContext context, int count, double ratio, Item Function(int) item, void Function(int) tap, {String Function(int)? badge}) {
+  final app = AppScope.of(context), look = Look.of(context);
+  return LayoutBuilder(
+    builder: (context, box) {
+      final n = (box.maxWidth / 112).floor().clamp(3, 9), w = (box.maxWidth - 16 - (n - 1) * 6) / n;
+      return GridView.builder(
+        padding: const EdgeInsets.fromLTRB(8, 8, 8, 34),
+        gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+          crossAxisCount: n,
+          crossAxisSpacing: 6,
+          mainAxisSpacing: 6,
+          mainAxisExtent: w * ratio,
+        ),
+        itemCount: count,
+        itemBuilder: (_, k) => Semantics(
+          button: true,
+          label: badge == null ? item(k).heading : item(k).group,
+          child: GestureDetector(
+            onTap: () => tap(k),
+            child: Stack(
+              children: [
+                Container(
+                  foregroundDecoration: badge == null && app.selectedId == item(k).id
+                      ? BoxDecoration(
+                          border: Border.all(color: look.accent, width: 3),
+                          borderRadius: BorderRadius.circular(3),
+                        )
+                      : null,
+                  child: Cover(item(k), width: w),
+                ),
+                if (badge != null)
+                  Positioned(
+                    right: 4,
+                    bottom: 4,
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                      decoration: BoxDecoration(color: Colors.black.withValues(alpha: .75), borderRadius: BorderRadius.circular(6)),
+                      child: Text(
+                        badge(k),
+                        style: const TextStyle(color: Colors.white, fontSize: 13, fontWeight: FontWeight.w600),
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        ),
+      );
+    },
+  );
+}
+
+/// One line with no picture.
+class _Line extends StatelessWidget {
+  const _Line(this.name, this.end, this.onTap, {this.on = false, this.warn = ''});
+  final String name, end, warn;
+  final bool on;
+  final VoidCallback onTap;
+  @override
+  Widget build(BuildContext context) {
+    final look = Look.of(context);
+    return InkWell(
+      onTap: onTap,
+      child: Container(
+        constraints: const BoxConstraints(minHeight: 44),
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
+        decoration: BoxDecoration(
+          color: on ? Color.alphaBlend(look.accent.withValues(alpha: .14), look.row) : look.row,
+          border: Border(bottom: BorderSide(color: look.line)),
+        ),
+        child: Row(
+          children: [
+            Expanded(
+              flex: 5,
+              child: Text(name, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 16)),
+            ),
+            const SizedBox(width: 10),
+            Flexible(
+              flex: 4,
+              child: Text.rich(
+                TextSpan(
+                  children: [
+                    if (warn.isNotEmpty)
+                      TextSpan(
+                        text: '$warn  ',
+                        style: TextStyle(color: look.warn),
+                      ),
+                    TextSpan(text: end),
+                  ],
+                ),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                textAlign: TextAlign.end,
+                style: TextStyle(fontSize: 14, color: look.dim),
+              ),
+            ),
+          ],
+        ),
+      ),
     );
   }
 }
@@ -220,182 +531,44 @@ class _Notice extends StatelessWidget {
   }
 }
 
-class _FilterBar extends StatelessWidget {
-  const _FilterBar({required this.total, this.sortable = true});
-  final int total;
-  final bool sortable;
-
-  @override
-  Widget build(BuildContext context) {
-    final app = AppScope.of(context);
-    final look = Look.of(context);
-    final plats = app.platforms(app.library);
-    final asGrid = app.asGrid;
-    Widget drop(String text, VoidCallback onTap) => Expanded(
-      child: InkWell(
-        onTap: onTap,
-        child: Container(
-          height: 40,
-          padding: const EdgeInsets.only(left: 12, right: 4),
-          decoration: BoxDecoration(
-            color: look.row,
-            border: Border.all(color: look.line),
-            borderRadius: BorderRadius.circular(8),
-          ),
-          child: Row(
-            children: [
-              Expanded(
-                child: Text(text, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 15)),
-              ),
-              Icon(Icons.arrow_drop_down, color: look.dim),
-            ],
-          ),
-        ),
-      ),
-    );
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(12, 0, 4, 8),
-      child: Row(
-        children: [
-          drop('${app.library.name}  $total', () async {
-            final id = await pick(context, 'Library', {for (final l in app.libraries) l.id: l.name}, app.library.id);
-            if (id != null) app.openLibrary(app.libraries.firstWhere((l) => l.id == id));
-          }),
-          if (sortable && plats.length > 1) ...[
-            const SizedBox(width: 8),
-            drop(app.platform.isEmpty ? 'All platforms' : app.platform, () async {
-              final p = await pick(context, 'Platform', {'': 'All platforms', for (final p in plats) p: p}, app.platform);
-              if (p != null) app.go(() => app.platform = p);
-            }),
-          ],
-          if (sortable) ...[
-            IconButton(
-              tooltip: 'Sort',
-              icon: Icon(Icons.sort, color: look.accent),
-              onPressed: () async {
-                final s = await pick(context, 'Sort by', const {
-                  'title': 'Title',
-                  'added': 'Newest first',
-                  'creator': 'Author or developer',
-                }, app.sort);
-                if (s != null) app.go(() => app.sort = s);
-              },
-            ),
-            IconButton(
-              tooltip: asGrid ? 'Show as list' : 'Show covers',
-              icon: Icon(asGrid ? Icons.view_list : Icons.grid_view, color: look.accent),
-              onPressed: () => app.go(() => app.grid[app.library.id] = !asGrid),
-            ),
-          ] else
-            const SizedBox(width: 8),
-        ],
-      ),
-    );
-  }
-}
-
-class ItemsView extends StatelessWidget {
-  const ItemsView({super.key});
-  @override
-  Widget build(BuildContext context) {
-    final app = AppScope.of(context);
-    final list = app.visible;
-    return Column(
-      children: [
-        _FilterBar(total: list.length),
-        Expanded(child: _Results(list, asGrid: app.asGrid)),
-      ],
-    );
-  }
-}
-
 class _Results extends StatelessWidget {
-  const _Results(this.list, {required this.asGrid});
+  const _Results(this.list, {this.shape = 'cards'});
   final List<Item> list;
-  final bool asGrid;
+  final String shape;
 
   @override
   Widget build(BuildContext context) {
-    final look = Look.of(context);
-    if (list.isEmpty) {
-      return Center(
-        child: Text('Nothing here yet', style: TextStyle(color: look.dim, fontSize: 16)),
-      );
-    }
-    if (!asGrid) return ListView.builder(padding: const EdgeInsets.only(bottom: 34), itemCount: list.length, itemBuilder: (_, i) => ItemRow(list[i]));
-    return LayoutBuilder(
-      builder: (context, box) {
-        final n = (box.maxWidth / 124).floor().clamp(3, 8);
-        final w = (box.maxWidth - 24 - (n - 1) * 10) / n;
-        final cover = w * AppScope.of(context).libraryOf(list.first).coverRatio;
-        return GridView.builder(
-          padding: const EdgeInsets.fromLTRB(12, 0, 12, 34),
-          gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
-            crossAxisCount: n,
-            crossAxisSpacing: 10,
-            mainAxisSpacing: 12,
-            mainAxisExtent: cover + MediaQuery.textScalerOf(context).scale(42),
-          ),
-          itemCount: list.length,
-          itemBuilder: (_, i) => _Tile(list[i], w),
-        );
+    final app = AppScope.of(context);
+    if (list.isEmpty) return const _Nothing();
+    if (shape == 'covers') return _covers(context, list.length, app.library.coverRatio, (k) => list[k], (k) => app.select(list[k].id));
+    return ListView.builder(
+      padding: const EdgeInsets.only(bottom: 34),
+      itemCount: list.length,
+      itemBuilder: (_, k) {
+        final i = list[k];
+        if (shape == 'cards') return ItemRow(i);
+        final facts = [if (i.isCard) i.number, i.platform, if (i.status != 'unread') app.library.status(i.status)];
+        return _Line(i.heading, facts.where((f) => f.isNotEmpty).join(', '), () => app.select(i.id), on: app.selectedId == i.id);
       },
     );
   }
 }
 
-class _Tile extends StatelessWidget {
-  const _Tile(this.item, this.width);
-  final Item item;
-  final double width;
+class _Nothing extends StatelessWidget {
+  const _Nothing();
   @override
   Widget build(BuildContext context) {
-    final app = AppScope.of(context);
-    final look = Look.of(context);
-    final tag = item.isCard ? (item.copyCount > 1 ? '×${item.copyCount}' : null) : completenessShort[item.completeness];
-    return GestureDetector(
-      onTap: () => app.select(item.id),
+    final app = AppScope.of(context), filtered = !app.searching && app.filtered.isNotEmpty;
+    return Center(
       child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
         children: [
-          Container(
-            foregroundDecoration: app.selectedId == item.id
-                ? BoxDecoration(
-                    border: Border.all(color: look.accent, width: 3),
-                    borderRadius: BorderRadius.circular(3),
-                  )
-                : null,
-            child: Cover(item, width: width),
-          ),
-          const SizedBox(height: 4),
-          Text(
-            item.heading,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
-          ),
-          Row(
-            children: [
-              Expanded(
-                child: Text(
-                  item.isCard
-                      ? [item.number, if (item.finish.isNotEmpty) item.finishName].join(', ')
-                      : item.platform.isEmpty
-                      ? item.creators
-                      : item.platform,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(fontSize: 12, color: look.dim),
-                ),
-              ),
-              if (item.status == 'done') Icon(Icons.check, size: 14, color: look.accent),
-              if (tag != null)
-                Text(
-                  ' $tag',
-                  style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: look.accent),
-                ),
-            ],
-          ),
+          Text(filtered ? 'Nothing matches these filters' : 'Nothing here yet', style: TextStyle(color: Look.of(context).dim, fontSize: 16)),
+          if (filtered)
+            TextButton(
+              onPressed: () => app.go(app.resetFilters),
+              child: const Text('Reset filters', style: TextStyle(fontSize: 16)),
+            ),
         ],
       ),
     );
@@ -471,10 +644,36 @@ class SeriesView extends StatelessWidget {
   Widget build(BuildContext context) {
     final app = AppScope.of(context);
     final look = Look.of(context);
-    final list = app.seriesOf(app.library);
+    final list = app.visibleSeries;
+    void open(Series s) => s.items.length == 1 && s.items.first.volume == null ? app.select(s.items.first.id) : app.go(() => app.openSeries = s.name);
+    if (list.isEmpty) return const _Nothing();
+    if (app.shape == 'covers') {
+      return _covers(
+        context,
+        list.length,
+        app.library.coverRatio,
+        (k) => list[k].items.first,
+        (k) => open(list[k]),
+        badge: (k) => '${list[k].items.length}',
+      );
+    }
+    if (app.shape == 'compact') {
+      return ListView.builder(
+        padding: const EdgeInsets.only(bottom: 34),
+        itemCount: list.length,
+        itemBuilder: (_, k) {
+          final s = list[k], set = app.library.isCard ? app.progress(s) : null;
+          return _Line(
+            s.name,
+            set == null ? plural(s.items.length, app.library.noun) : '${set.have} of ${set.of}',
+            () => open(s),
+            warn: s.missing.isEmpty ? '' : '${s.missing.length} missing',
+          );
+        },
+      );
+    }
     return Column(
       children: [
-        _FilterBar(total: list.length, sortable: false),
         Expanded(
           child: ListView.builder(
             padding: const EdgeInsets.only(bottom: 34),
@@ -484,8 +683,7 @@ class SeriesView extends StatelessWidget {
               final miss = s.missing;
               final set = app.library.isCard ? app.progress(s) : null;
               return InkWell(
-                onTap: () =>
-                    s.items.length == 1 && s.items.first.volume == null ? app.select(s.items.first.id) : app.go(() => app.openSeries = s.name),
+                onTap: () => open(s),
                 child: Container(
                   padding: const EdgeInsets.fromLTRB(12, 9, 6, 9),
                   decoration: BoxDecoration(
@@ -567,8 +765,7 @@ class SeriesScreen extends StatelessWidget {
   Widget build(BuildContext context) {
     final app = AppScope.of(context);
     final look = Look.of(context);
-    final s =
-        app.seriesOf(app.library).where((s) => s.name.toLowerCase() == app.openSeries!.toLowerCase()).firstOrNull ?? Series(app.openSeries!, []);
+    final s = app.seriesOf(app.library).where((s) => family(s.name) == family(app.openSeries!)).firstOrNull ?? Series(app.openSeries!, []);
     final miss = s.missing;
     final set = app.library.isCard && s.items.isNotEmpty ? app.progress(s) : null;
     final cells = <(num, Object?)>[
@@ -581,7 +778,7 @@ class SeriesScreen extends StatelessWidget {
       children: [
         TitleBar(
           s.name,
-          leading: BackTo(app.library.seriesName, () => app.go(() => app.openSeries = null)),
+          leading: BackTo(app.library.name, () => app.go(() => app.openSeries = null)),
           actions: [
             BarButton(Icons.drive_file_move_outline, 'Move to another library', () async {
               final to = await pick(context, 'Move to', {for (final l in app.libraries) l.id: l.name}, app.library.id);

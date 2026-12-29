@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.5.0
+
+- The library screen has one bar instead of three rows. Its title picks the library, and the Library tab leads back to all of them
+- One button sorts, switches between cards, covers only and a compact list, and filters. The bar says when a filter is on, with a reset beside it
+- Small differences in spelling no longer split a series, such as a missing space, "The" at the end, or the original title beside the English one
+- Covers for most books without an API key
+- Scanning a volume you own under another barcode says so first
+
 ## 1.4.1
 
 - With `TAILSCALE_OWNER` set, you create your sign-in from your own Tailscale devices without the recovery key

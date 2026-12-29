@@ -71,11 +71,14 @@ class AppState extends ChangeNotifier {
 
   // Where the user is. Kept here so folding or opening the phone loses nothing.
   int tab = 0; // 0 library, 1 reading, 2 settings, 3 scan
-  int segment = 0; // 0 collections, 1 items, 2 series
-  String libraryId = '', page = '', platform = '', query = '', sort = 'title', look = 'auto';
+  bool inside = false; // in one library, or looking at all of them
+  String libraryId = '', page = '', query = '', sort = 'title', look = 'auto';
   bool searching = false, showDuplicates = false, showGaps = false;
   int why = 0; // which duplicates: all, not decided, on purpose, by accident
-  final Map<String, bool> grid = {}; // where the person switched away from the library's own view
+  /// How each library is shown, where the person changed it: grouped into series or not, then cards, covers or compact.
+  final Map<String, String> views = {};
+  Set<String> statuses = {}, onPlatforms = {}; // filters, for the open library only
+  bool onlyGaps = false;
   String? selectedId, openSeries;
   Item? detail;
 
@@ -83,7 +86,32 @@ class AppState extends ChangeNotifier {
   Library libraryOf(Item i) => _find(i.libraryId) ?? _none;
   Library get library => _find(libraryId) ?? libraries.firstOrNull ?? _none;
   Library? _find(String id) => libraries.where((l) => l.id == id).firstOrNull;
-  bool get asGrid => grid[library.id] ?? library.view == 'covers';
+
+  bool get grouped => (views[library.id] ?? library.view).startsWith('series');
+  String get shape => switch (views[library.id] ?? library.view) {
+    'covers' || 'series covers' => 'covers',
+    'compact' || 'series compact' => 'compact',
+    _ => 'cards',
+  };
+  Future<void> show({bool? grouped, String? shape}) async {
+    final g = grouped ?? this.grouped, s = shape ?? this.shape;
+    go(() => views[library.id] = g ? 'series $s' : s);
+    if (!preview) await (await SharedPreferences.getInstance()).setString('views', jsonEncode(views));
+  }
+
+  /// What the filters let through, in words. Empty when nothing is filtered.
+  String get filtered => [
+    for (final s in const ['unread', 'in_progress', 'done', 'paused', 'dropped'])
+      if (statuses.contains(s)) library.status(s),
+    ...onPlatforms,
+    if (onlyGaps) 'Missing volumes',
+  ].join(', ');
+
+  void resetFilters() {
+    statuses = {};
+    onPlatforms = {};
+    onlyGaps = false;
+  }
 
   /// Kept only when the server is set to keep a problem log.
   late final journal = Journal(
@@ -108,12 +136,13 @@ class AppState extends ChangeNotifier {
       token = const String.fromEnvironment('TOKEN');
       look = p['look'] ?? 'light';
       tab = int.parse(p['tab'] ?? '0');
-      segment = int.parse(p['segment'] ?? '0');
+      inside = p['inside'] == '1';
       page = p['page'] ?? '';
       openSeries = p['series'];
       showDuplicates = p['duplicates'] == '1';
       await sync();
       libraryId = libraries.where((l) => l.name == p['library']).firstOrNull?.id ?? library.id;
+      if (p['view'] != null) views[libraryId] = p['view']!;
       if (p['item'] != null) {
         await select(items.firstWhere((i) => i.heading.startsWith(p['item']!) || i.title.startsWith(p['item']!)).id);
       }
@@ -122,6 +151,7 @@ class AppState extends ChangeNotifier {
       token = await _key.read(key: 'token') ?? '';
       lock = locked = _prefs.getBool('lock') ?? false;
       look = _prefs.getString('look') ?? 'auto';
+      views.addAll(Map<String, String>.from(jsonDecode(_prefs.getString('views') ?? '{}')));
       final work = _prefs.getString('work'); // before 1.2 the two were kept apart
       final kept = work == null
           ? {'queue': jsonDecode(_prefs.getString('queue') ?? '[]'), 'tray': jsonDecode(_prefs.getString('tray') ?? '[]')}
@@ -173,14 +203,15 @@ class AppState extends ChangeNotifier {
     }
     if (page.isNotEmpty) return () => go(() => page = '');
     if (tab != 0) return () => go(() => tab = 0);
-    if (segment != 0) return () => go(() => segment = 0);
+    if (inside) return () => go(() => inside = false);
     return null;
   }
 
   void openLibrary(Library l) => go(() {
     libraryId = l.id;
-    platform = '';
-    segment = l.view == 'series' ? 2 : 1;
+    resetFilters();
+    openSeries = null;
+    inside = true;
   });
 
   void setLook(String v) {
@@ -269,8 +300,10 @@ class AppState extends ChangeNotifier {
     summary = {'log': summary['log']};
     _epoch = '';
     _rev = 0;
-    tab = segment = 0;
-    libraryId = page = platform = query = '';
+    tab = 0;
+    inside = false;
+    libraryId = page = query = '';
+    resetFilters();
     selectedId = openSeries = null;
     detail = null;
     notifyListeners();
@@ -475,7 +508,7 @@ class AppState extends ChangeNotifier {
   // Lists -------------------------------------------------------------------
 
   Iterable<Item> inLibrary(Library l) => items.where((i) => i.libraryId == l.id);
-  int seriesCount(Library l) => {for (final i in inLibrary(l)) i.group.toLowerCase()}.length;
+  int seriesCount(Library l) => {for (final i in inLibrary(l)) family(i.group)}.length;
   List<String> platforms(Library l) => ({
     for (final i in inLibrary(l))
       if (i.platform.isNotEmpty) i.platform,
@@ -483,16 +516,33 @@ class AppState extends ChangeNotifier {
 
   String _sortName(Item i) => (i.isCard ? i.title : i.group).toLowerCase();
 
-  List<Item> get visible {
-    final words = query.toLowerCase().split(' ').where((w) => w.isNotEmpty).toList();
-    final out = items
+  /// The open library after its filters.
+  List<Item> get _through {
+    final gaps = {
+      if (onlyGaps)
+        for (final s in seriesOf(library))
+          if (s.missing.isNotEmpty) family(s.name),
+    };
+    return inLibrary(library)
         .where(
           (i) =>
-              (searching && words.isNotEmpty || i.libraryId == library.id) &&
-              (platform.isEmpty || searching && words.isNotEmpty || i.platform == platform) &&
-              words.every(i.searchText.contains),
+              (statuses.isEmpty || statuses.contains(i.status)) &&
+              (onPlatforms.isEmpty || onPlatforms.contains(i.platform)) &&
+              (!onlyGaps || gaps.contains(family(i.group))),
         )
         .toList();
+  }
+
+  /// Series with anything the filters let through, each shown whole so its numbers stay true.
+  List<Series> get visibleSeries {
+    if (filtered.isEmpty) return seriesOf(library);
+    final through = {for (final i in _through) family(i.group)};
+    return seriesOf(library).where((s) => through.contains(family(s.name))).toList();
+  }
+
+  List<Item> get visible {
+    final words = query.toLowerCase().split(' ').where((w) => w.isNotEmpty).toList();
+    final out = searching && words.isNotEmpty ? items.where((i) => words.every(i.searchText.contains)).toList() : _through;
     int byTitle(Item a, Item b) {
       final c = _sortName(a).compareTo(_sortName(b));
       return c != 0 ? c : a.place.compareTo(b.place);
@@ -502,6 +552,10 @@ class AppState extends ChangeNotifier {
       'added' => (a, b) {
         final c = b.acquiredOn.compareTo(a.acquiredOn);
         return c != 0 ? c : b.createdAt.compareTo(a.createdAt);
+      },
+      'platform' => (a, b) {
+        final c = a.platform.compareTo(b.platform);
+        return c != 0 ? c : byTitle(a, b);
       },
       'creator' => (a, b) {
         final c = a.creators.toLowerCase().compareTo(b.creators.toLowerCase());
@@ -523,12 +577,33 @@ class AppState extends ChangeNotifier {
     return items.where((i) => (i.copyCount > 1 || seen[i.sameAs]! > 1) && i.duplicate != 'no').toList()..sort((a, b) => a.sameAs.compareTo(b.sameAs));
   }
 
-  List<Series> seriesOf(Library l) {
-    final map = <String, Series>{};
-    for (final i in inLibrary(l)) {
-      map.putIfAbsent(i.group.toLowerCase(), () => Series(i.group, [])).items.add(i);
+  /// The spelling most of them use.
+  static String _usual(List<String> names) {
+    final n = <String, int>{};
+    for (final s in names) {
+      n[s] = (n[s] ?? 0) + 1;
     }
-    final out = map.values.toList()..sort((a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()));
+    return n.entries.reduce((a, b) => b.value > a.value ? b : a).key;
+  }
+
+  List<Series> seriesOf(Library l) {
+    final map = <String, List<Item>>{};
+    for (final i in inLibrary(l)) {
+      map.putIfAbsent(family(i.group), () => []).add(i);
+    }
+    final out = [
+      for (final items in map.values) Series(_usual([for (final i in items) i.group]), items),
+    ];
+    String latest(Series s) => s.items.map((i) => '${i.acquiredOn} ${i.createdAt}').reduce((a, b) => a.compareTo(b) > 0 ? a : b);
+    int byName(Series a, Series b) => a.name.toLowerCase().compareTo(b.name.toLowerCase());
+    out.sort(switch (sort) {
+      'added' => (a, b) => latest(b).compareTo(latest(a)),
+      'creator' => (a, b) {
+        final c = a.items.first.creators.toLowerCase().compareTo(b.items.first.creators.toLowerCase());
+        return c != 0 ? c : byName(a, b);
+      },
+      _ => byName,
+    });
     for (final s in out) {
       s.items.sort((a, b) => a.place.compareTo(b.place));
     }

@@ -137,6 +137,19 @@ const duplicateNames = {'': 'Not decided', 'wanted': 'On purpose', 'accident': '
 final _marks = RegExp(r'[^\p{L}\p{N}]+', unicode: true);
 String plain(String s) => s.toLowerCase().replaceAll('&', 'and').replaceAll(_marks, '');
 
+/// What a series is called once the differences between sources are set aside: punctuation, "The", a format such
+/// as (Manga), and the original title written beside the English one. The server has the same rule in db.py.
+String family(String series) {
+  var s = series.toLowerCase().replaceAll('×', ' x ').trim();
+  final both = RegExp(r'^(.+?)(?: / |\s*\[)(.+?)\]?$').firstMatch(s);
+  if (both != null && RegExp(r'[\u3040-\u9fff\uac00-\ud7af]').hasMatch(both[1]!) && RegExp('[a-z]').hasMatch(both[2]!)) s = both[2]!;
+  s = s
+      .replaceAll(RegExp(r'^the\s+|,\s*the$'), '')
+      .replaceFirst(RegExp(r'\s*\((?:the )?(?:manga|manhwa|manhua|comics?|novels?|light novels?)\)$|[\s:]+(?:manga|light novels?)$'), '');
+  final p = plain(s);
+  return p.isEmpty ? plain(series) : p;
+}
+
 String volumeText(double v) => v == v.roundToDouble() ? '${v.toInt()}' : '$v';
 
 const _months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
@@ -194,7 +207,7 @@ class Item {
   String get duplicate => _s('duplicate');
 
   /// The same for two entries that amount to the same thing, whatever the punctuation.
-  String get sameAs => '$libraryId|${plain(volume == null ? title : group)}|$volume|$platform';
+  String get sameAs => '$libraryId|${volume == null ? plain(title) : family(group)}|$volume|$platform';
   String get group => series.isEmpty ? title : series;
   String get heading => volume != null && series.isNotEmpty ? '$series, Vol. ${volumeText(volume!)}' : title;
   String get searchText => '$title $subtitle $series $creators $platform $number $finish $publisher ${_s('tags')} ${_s('barcodes')}'.toLowerCase();

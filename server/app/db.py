@@ -78,11 +78,23 @@ def plain(title: str | None) -> str:
     return re.sub(r"[\W_]+", "", (title or "").casefold().replace("&", "and"))
 
 
+def family(series: str | None) -> str:
+    """What a series is called once the differences between sources are set aside: punctuation, "The", a format such
+    as (Manga), and the original title written beside the English one. The app has the same rule in model.dart."""
+    s = (series or "").casefold().replace("×", " x ").strip()
+    if (m := re.match(r"(.+?)(?: / |\s*\[)(.+?)\]?$", s)) and re.search(r"[\u3040-\u9fff\uac00-\ud7af]", m[1]) and re.search("[a-z]", m[2]):
+        s = m[2]
+    s = re.sub(r"^the\s+|,\s*the$", "", s)
+    s = re.sub(r"\s*\((?:the )?(?:manga|manhwa|manhua|comics?|novels?|light novels?)\)$|[\s:]+(?:manga|light novels?)$", "", s)
+    return plain(s) or plain(series)
+
+
 def connect(path: Path | None = None) -> sqlite3.Connection:
     con = sqlite3.connect(path or DB, timeout=15, check_same_thread=False)
     con.row_factory = sqlite3.Row
     con.execute("PRAGMA foreign_keys=ON")
     con.create_function("plain", 1, plain, deterministic=True)
+    con.create_function("family", 1, family, deterministic=True)
     return con
 
 
