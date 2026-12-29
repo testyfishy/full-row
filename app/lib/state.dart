@@ -197,6 +197,8 @@ class AppState extends ChangeNotifier {
       ? 'iPhone'
       : 'Android phone';
 
+  bool needsKey = true; // no need on the owner's own Tailscale account, the first time
+
   /// Find the library at an address. True if it already has a sign-in, false if one is still to be made.
   Future<bool> findServer(String url) async {
     var u = url.trim().replaceAll(RegExp(r'/+$'), '');
@@ -212,6 +214,7 @@ class AppState extends ChangeNotifier {
       final r = await call('GET', '/api/signin');
       if (r is! Map || r['ready'] is! bool) throw ApiError('There is no library at that address.');
       await _prefs.setString('server', server);
+      needsKey = r['key'] ?? true;
       return r['ready'];
     } on ApiError catch (e) {
       server = before;

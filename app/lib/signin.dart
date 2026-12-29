@@ -148,6 +148,7 @@ class _SignInScreenState extends State<SignInScreen> {
                   text(switch (ready) {
                     null => 'Enter the address you open your library with in a browser. If you use Tailscale, it needs to be on.',
                     _ when over => 'The recovery key is API_TOKEN in the .env file on your server. Every other device will be signed out.',
+                    false when !app.needsKey => 'Choose a username and password for your library.',
                     false => 'The recovery key is API_TOKEN in the .env file on your server. You only need it this once.',
                     true => app.server,
                   }),
@@ -157,7 +158,7 @@ class _SignInScreenState extends State<SignInScreen> {
                     AutofillGroup(
                       child: Column(
                         children: [
-                          if (make) field(key_, 'Recovery key', secret: true),
+                          if (over || make && app.needsKey) field(key_, 'Recovery key', secret: true),
                           field(name, 'Username', fill: AutofillHints.username),
                           field(
                             password,

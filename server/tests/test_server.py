@@ -592,6 +592,24 @@ def test_the_recovery_key_starts_over(api):
         assert api.post("/api/setup", headers=OUT, json=again | {"key": KEY, "password": weak}).status_code == 422
 
 
+def test_the_owner_creates_the_first_sign_in_without_a_key(api, monkeypatch):
+    monkeypatch.setenv("TAILSCALE_OWNER", "aki@example.com")
+    owner, other = OUT | {"Tailscale-User-Login": "Aki@example.com"}, OUT | {"Tailscale-User-Login": "eve@example.com"}
+    assert api.post("/api/setup", headers=owner, json=ME).status_code == 403  # not once there is a sign-in
+    assert api.get("/api/signin", headers=owner).json() == {"ready": True, "key": True}
+    with signin.session() as con:
+        con.execute("DELETE FROM account")
+    for stranger in (other, OUT, OUT | {"Tailscale-User-Login": ""}):
+        assert api.get("/api/signin", headers=stranger).json() == {"ready": False, "key": True}
+        assert api.post("/api/setup", headers=stranger, json=ME).status_code == 403
+    monkeypatch.setenv("TAILSCALE_OWNER", "")
+    assert api.post("/api/setup", headers=OUT | {"Tailscale-User-Login": ""}, json=ME).status_code == 403  # nobody set is not everybody
+    monkeypatch.setenv("TAILSCALE_OWNER", "aki@example.com")
+    assert api.get("/api/signin", headers=owner).json() == {"ready": False, "key": False}
+    assert "token" in api.post("/api/setup", headers=owner, json=ME).json()
+    assert api.post("/api/setup", headers=owner, json=ME).status_code == 403
+
+
 def test_devices_can_be_signed_out_one_by_one(api):
     with signin.session() as con:
         lost, web = signin._open(con, "Lost phone")["token"], signin._open(con, "Chrome on Windows")["token"]
@@ -629,4 +647,4 @@ def test_nothing_secret_is_kept_readable(api, journal):
 
 def test_strangers_have_little_room(api):
     assert api.post("/api/signin", headers=OUT, content=b"x" * (gate.SMALL + 1)).status_code == 413
-    assert api.get("/api/signin", headers=OUT).json() == {"ready": True}
+    assert api.get("/api/signin", headers=OUT).json() == {"ready": True, "key": True}

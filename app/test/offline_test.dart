@@ -398,4 +398,13 @@ void main() {
     expect(await app.checkAnswer('s'), isTrue);
     expect(app.token, 't2');
   });
+
+  test('the first sign-in asks for the recovery key only when the server wants it', () async {
+    app.token = '';
+    for (final need in [true, false]) {
+      server.hook = (r) async => r.url.path == '/api/signin' ? http.Response('{"ready":false,"key":$need}', 200) : null;
+      expect(await app.findServer(app.server), isFalse);
+      expect(app.needsKey, need);
+    }
+  });
 }

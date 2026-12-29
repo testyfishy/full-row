@@ -32,7 +32,7 @@ mkdir -p data backups && sudo chown -R 1000:1000 data backups
 docker compose up -d --build
 ```
 
-Open `http://127.0.0.1:8080` on that machine and create your sign-in. It asks for `API_TOKEN` once, to prove the server is yours. Keep that value: it is the recovery key if you forget your password.
+Open `http://127.0.0.1:8080` on that machine and create your sign-in. It asks for `API_TOKEN` once, to prove the server is yours. If you use Tailscale and put your login in `TAILSCALE_OWNER`, your own devices skip that. Keep that value: it is the recovery key if you forget your password.
 
 ## Reach it from your phone
 
@@ -89,6 +89,8 @@ To sign every device out from the server itself:
 ```sh
 docker compose exec library python -m app.signin sign-out-all
 ```
+
+To forget the password and create a new sign-in, without touching the catalog: `docker compose exec library python -m app.signin start-over`
 
 ## Backups
 

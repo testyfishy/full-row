@@ -67,7 +67,7 @@ class SignIn(BaseModel):
 
 
 class SetUp(SignIn):
-    key: str = Field(max_length=200)
+    key: str = Field("", max_length=200)
 
 
 class NewPassword(BaseModel):
@@ -686,13 +686,15 @@ def catch_up_loop() -> None:
 
 
 @app.get("/api/signin")
-def signin_state():
-    return {"ready": signin.ready()}
+def signin_state(request: Request):
+    """Whether there is a sign-in yet, and whether making one takes the recovery key."""
+    ready = signin.ready()
+    return {"ready": ready, "key": ready or not signin.is_owner(request.headers.get("tailscale-user-login", ""))}
 
 
 @app.post("/api/setup")
-def set_up(body: SetUp):
-    return signin.set_up(body.key, body.username, body.password, body.device)
+def set_up(body: SetUp, request: Request):
+    return signin.set_up(body.key, body.username, body.password, body.device, signin.is_owner(request.headers.get("tailscale-user-login", "")))
 
 
 @app.post("/api/signin")

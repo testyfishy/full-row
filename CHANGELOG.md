@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.4.1
+
+- With `TAILSCALE_OWNER` set, you create your sign-in from your own Tailscale devices without the recovery key
+
 ## 1.4.0
 
 - A real sign-in: a username and password, with each device signed in on its own

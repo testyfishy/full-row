@@ -101,17 +101,26 @@ def _set(con: sqlite3.Connection, username: str, password: str) -> None:
     con.execute("INSERT OR REPLACE INTO account(one,username,password) VALUES(1,?,?)", (username, f"{salt}:{_hash(password, salt)}"))
 
 
-def set_up(key: str, username: str, password: str, device: str) -> dict:
-    """First use, or starting over with the key from .env. Every other device is signed out."""
+def is_owner(login: str) -> bool:
+    """Whether Tailscale says this is the owner's own account. Tailscale Serve removes any copy of the header that a
+    visitor adds, and the port is only open to this machine, so the name can be trusted."""
+    owner = os.environ.get("TAILSCALE_OWNER", "").strip().casefold()
+    return bool(owner) and hmac.compare_digest(login.strip().casefold().encode(), owner.encode())
+
+
+def set_up(key: str, username: str, password: str, device: str, owner: bool = False) -> dict:
+    """First use, or starting over with the key from .env. Every other device is signed out.
+    The owner's own Tailscale account needs no key, but only while there is no sign-in yet."""
     real = os.environ.get("API_TOKEN", "")
-    if not real or not hmac.compare_digest(key.strip().encode(), real.encode()):
-        _note("Wrong recovery key", device)
-        raise No("That recovery key is not right.")
     with _one, session() as con:
+        by_key = bool(real) and hmac.compare_digest(key.strip().encode(), real.encode())
+        if not by_key and not (owner and not con.execute("SELECT 1 FROM account").fetchone()):
+            _note("Wrong recovery key", device)
+            raise No("That recovery key is not right.")
         _set(con, username, password)
         con.execute("DELETE FROM sessions")
         _asking.clear()
-        _note("Sign-in created with the recovery key", device)
+        _note(f"Sign-in created {'with the recovery key' if by_key else 'by the owner'}", device)
         return _open(con, device)
 
 
@@ -208,5 +217,10 @@ if __name__ == "__main__":
     if sys.argv[1:] == ["sign-out-all"]:
         with session() as c:
             print(f"Signed out {c.execute('DELETE FROM sessions').rowcount} devices.")
+    elif sys.argv[1:] == ["start-over"]:
+        with session() as c:
+            c.execute("DELETE FROM sessions")
+            c.execute("DELETE FROM account")
+        print("The sign-in is gone. Open the library to create a new one. The catalog is untouched.")
     else:
         print(json.dumps({"set up": ready(), "devices": devices("")["devices"]}, indent=1))

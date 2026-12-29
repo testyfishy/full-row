@@ -66,10 +66,10 @@ const me=()=>{const a=navigator.userAgent,on=a.match(/Windows|Macintosh|iPhone|i
 const cookie=(v,age)=>{document.cookie=`covers=${encodeURIComponent(v)};path=/api/covers;max-age=${age};SameSite=Strict${location.protocol==='https:'?';Secure':''}`};
 function keep(r){key=r.token;try{localStorage.key_=key}catch{}cookie(r.covers,15552000);boot()}
 function forget(){key='';clearInterval(ears);try{localStorage.removeItem('key_')}catch{}cookie('',0)}
-async function login(msg='',over=false){let ready=true;try{ready=(await api('GET','/api/signin')).ready}catch(x){msg=msg||x.message}
+async function login(msg='',over=false){let ready=true,need=true;try{const x=await api('GET','/api/signin');ready=x.ready;need=x.key}catch(x){msg=msg||x.message}
   const make=!ready||over;clearInterval(ears);document.querySelector('dialog')?.close();
-  $('#app').innerHTML=`<form id="login"><h1>Personal Library</h1><p>${make?(over?'Use the recovery key to choose a new password. Every other device will be signed out.':'Create your sign-in. The recovery key is API_TOKEN in the .env file on your server.'):'Sign in to your library.'}</p>
-  ${make?'<label>Recovery key<input name="key" type="password" autocomplete="off" required></label>':''}<label>Username<input name="username" autocomplete="username" autocapitalize="none" required></label>
+  $('#app').innerHTML=`<form id="login"><h1>Personal Library</h1><p>${make?(over?'Use the recovery key to choose a new password. Every other device will be signed out.':'Welcome. Choose a username and password.'+(need?' The recovery key is API_TOKEN in the .env file on your server.':'')):'Sign in to your library.'}</p>
+  ${make&&need?'<label>Recovery key<input name="key" type="password" autocomplete="off" required></label>':''}<label>Username<input name="username" autocomplete="username" autocapitalize="none" required></label>
   <label>${make?'New password, 10 characters or more':'Password'}<input name="password" type="password" autocomplete="${make?'new':'current'}-password" required></label>${make?'<label>The same password again<input name="again" type="password" autocomplete="new-password" required></label>':''}
   <p class="w" role="alert">${esc(msg)}</p><button class="btn">${make?'Create sign-in':'Sign in'}</button>${ready?`<button type="button" class="btn plain" id="ov">${over?'Back to sign in':'Forgot password'}</button>`:''}</form>`;
   if($('#ov'))$('#ov').onclick=()=>login('',!over);const say=t=>$('#login [role=alert]').textContent=t;
