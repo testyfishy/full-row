@@ -120,19 +120,7 @@ class _BarcodeScanState extends State<BarcodeScan> {
                 if (b.rawValue != null) handle(b.rawValue!);
               }
             },
-            errorBuilder: (_, _) => const ColoredBox(
-              color: Colors.black,
-              child: Center(
-                child: Padding(
-                  padding: EdgeInsets.all(24),
-                  child: Text(
-                    'Turn on camera access in your phone’s Settings.',
-                    textAlign: TextAlign.center,
-                    style: TextStyle(color: Colors.white, fontSize: 16),
-                  ),
-                ),
-              ),
-            ),
+            errorBuilder: (_, e) => _NoCamera(e.errorCode.name),
           ),
         Center(
           child: FractionallySizedBox(
@@ -377,6 +365,36 @@ class _ResultRow extends StatelessWidget {
       ),
     );
   }
+}
+
+class _NoCamera extends StatefulWidget {
+  const _NoCamera(this.why);
+  final String why;
+  @override
+  State<_NoCamera> createState() => _NoCameraState();
+}
+
+class _NoCameraState extends State<_NoCamera> {
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    AppScope.of(context).journal.note('camera', 'Barcode camera: ${widget.why}');
+  }
+
+  @override
+  Widget build(BuildContext context) => const ColoredBox(
+    color: Colors.black,
+    child: Center(
+      child: Padding(
+        padding: EdgeInsets.all(24),
+        child: Text(
+          'Turn on camera access in your phone’s Settings.',
+          textAlign: TextAlign.center,
+          style: TextStyle(color: Colors.white, fontSize: 16),
+        ),
+      ),
+    ),
+  );
 }
 
 /// Stands in for the camera picture in design previews.

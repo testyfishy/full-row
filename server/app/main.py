@@ -11,7 +11,7 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
-from datetime import date
+from datetime import date, datetime, timezone
 from io import BytesIO
 from pathlib import Path
 
@@ -23,7 +23,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from PIL import Image
 from pydantic import BaseModel, Field
 
-from . import backup, cards, codes, db, keys, lookup
+from . import backup, cards, codes, db, keys, lookup, problems
 from .gate import Gate
 
 TOKEN = os.environ.get("API_TOKEN", "")
@@ -36,6 +36,7 @@ async def lifespan(_: FastAPI):
     if len(TOKEN) < 16:
         raise RuntimeError("Set API_TOKEN in .env to a random value of at least 16 characters")
     db.init()
+    problems.start()
     backup.start()
     threading.Thread(target=catch_up_loop, daemon=True, name="catch-up").start()
     yield
@@ -94,6 +95,19 @@ class ScanIn(BaseModel):
     library: str = ""
     on: date | None = None
     add: bool = True
+
+
+class EventIn(BaseModel):
+    id: str = Field(min_length=8, max_length=64)
+    at: datetime
+    kind: str = Field(max_length=20)
+    about: str = Field(max_length=2000)
+    detail: dict = {}
+
+
+class LogIn(BaseModel):
+    version: str = ""
+    events: list[EventIn] = Field(max_length=500)
 
 
 class CardIn(BaseModel):
@@ -313,7 +327,7 @@ def summary():
         twice = len(duplicates(con))
         review = con.execute("SELECT count(*) FROM items WHERE needs_review=1").fetchone()[0]
     return dict(libraries=[{**x, "count": counts.get(x["id"], 0)} for x in libs], needs_review=review, duplicates=twice,
-                keys=keys.status(), backup=backup.state(),
+                keys=keys.status(), backup=backup.state(), log=problems.ON,
                 backups=[dict(name=f.name, bytes=f.stat().st_size) for f in backup.files()[:10]])
 
 
@@ -648,6 +662,14 @@ def catch_up_loop() -> None:
                 job()
             except Exception:  # one failing source must not stop the others
                 log.exception("%s failed, will try again", job.__name__)
+
+
+@app.post("/api/log")
+def keep_log(body: LogIn):
+    """What the phone noticed. Sending it twice keeps it once."""
+    if problems.ON:
+        problems.add([e.model_dump() | {"at": e.at.astimezone(timezone.utc).isoformat(timespec="seconds")} for e in body.events], body.version)
+    return {"on": problems.ON}
 
 
 @app.get("/api/search")

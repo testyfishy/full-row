@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.3.0
+
+- An optional problem log, kept on your own server, for finding out later what went wrong. Off unless you turn it on
+
 ## 1.2.0
 
 A separate review looked for ways to break or lose things. What it found is fixed.

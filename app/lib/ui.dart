@@ -1,3 +1,5 @@
+import 'dart:ui' show PlatformDispatcher;
+
 import 'package:material_ui/material_ui.dart';
 
 import 'main.dart';
@@ -330,7 +332,8 @@ Future<bool> attempt(BuildContext context, Future<void> Function() work) async {
   try {
     await work();
     return true;
-  } catch (e) {
+  } catch (e, stack) {
+    PlatformDispatcher.instance.onError?.call(e, stack); // into the problem log, if there is one
     messenger.showSnackBar(SnackBar(content: Text('$e')));
     return false;
   }

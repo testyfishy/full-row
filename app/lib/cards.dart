@@ -4,6 +4,7 @@ import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:text_sight/text_sight.dart' hide TextSight;
 
+import 'journal.dart';
 import 'library.dart' show plural;
 import 'main.dart';
 import 'model.dart';
@@ -49,13 +50,14 @@ class _CardScanState extends State<CardScan> {
     try {
       final index = await app.cardIndex(game);
       if (mounted) setState(() => reader = CardReader(index)..only = _only[game]?.id ?? '');
-    } catch (e) {
+    } catch (e, stack) {
+      if (e is! ApiError) app.journal.error(e, stack, 'loading the card list');
       if (mounted) setState(() => problem = e is ApiError ? e.message : 'The list of cards could not be read.');
     }
   }
 
-  void _put(Print p, {String finish = '', bool sure = true, List<Print> choices = const []}) {
-    app.toTray(TrayCard(p, finish: finish, condition: _condition, unsure: !sure, choices: choices));
+  void _put(Print p, {String finish = '', bool sure = true, List<Print> choices = const [], String scan = ''}) {
+    app.toTray(TrayCard(p, finish: finish, condition: _condition, unsure: !sure, choices: choices, scan: scan));
     _quiet?.cancel();
     _quiet = Timer(const Duration(seconds: 2), () => mounted ? setState(() => said = null) : null);
     setState(() => said = !sure ? ('${p.name}: pick the printing below', false) : ('${p.name}, ${p.label}', true));
@@ -63,15 +65,26 @@ class _CardScanState extends State<CardScan> {
 
   void _saw(List<Line> lines) {
     final r = reader!, before = r.working;
-    final read = r.see(lines, DateTime.now());
+    final now = DateTime.now(), read = r.see(lines, now);
     if (read == null) {
-      final lost = r.stuck(DateTime.now());
+      final lost = r.stuck(now);
+      if (lost && !stuck) app.journal.note('unread', 'Text in view, but no card in it', _seen(lines, now));
       if ((r.working != before || lost != stuck) && mounted) setState(() => stuck = lost);
       return;
     }
     read.sure ? HapticFeedback.mediumImpact() : HapticFeedback.heavyImpact();
-    _put(read.card, finish: read.finish, sure: read.sure, choices: read.sure ? const [] : read.options);
+    final what = '${read.card.name} (${read.card.code}${read.finish.isEmpty ? '' : ' ${read.finish}'})';
+    final scan = app.journal.note(read.sure ? 'card' : 'asked', what, {..._seen(lines, now), if (!read.sure) 'choices': read.options.length});
+    _put(read.card, finish: read.finish, sure: read.sure, choices: read.sure ? const [] : read.options, scan: scan);
   }
+
+  Map<String, dynamic> _seen(List<Line> lines, DateTime now) => {
+    'game': game,
+    'ms': reader!.took(now),
+    'frames': reader!.frames,
+    if (reader!.only.isNotEmpty) 'set': reader!.only,
+    'lines': Journal.lines(lines), //
+  };
 
   bool _typed(String set, String number, String finish) {
     final p = reader!.index.byCode[cardCode(game, set, number, '')];
@@ -346,7 +359,7 @@ class _CardScanState extends State<CardScan> {
   }
 }
 
-/// The camera, reading text all the time. Nothing is sent anywhere and no picture is kept.
+/// The camera, reading text all the time. No picture is kept or sent.
 class CardCamera extends StatefulWidget {
   const CardCamera({super.key, required this.onLines, required this.onType, required this.message, this.good});
   final ValueChanged<List<Line>> onLines;
@@ -384,11 +397,16 @@ class _CardCameraState extends State<CardCamera> {
     if (!mounted) return;
     final allowed = await camera!.requestCameraPermission();
     if (!mounted) return;
-    if (allowed != CameraPermissionStatus.granted) return setState(() => denied = true);
-    unawaited(TextSightModel.ensureReady().then((_) {}, onError: (_) {}));
+    void trouble(Object e) => mounted ? AppScope.of(context).journal.note('camera', 'Card camera: $e') : null;
+    if (allowed != CameraPermissionStatus.granted) {
+      trouble(allowed);
+      return setState(() => denied = true);
+    }
+    unawaited(TextSightModel.ensureReady().then((_) {}, onError: trouble));
     try {
       await camera!.start();
-    } on PlatformException {
+    } on PlatformException catch (e) {
+      trouble(e);
       if (mounted) setState(() => denied = true);
     }
   }
@@ -556,6 +574,8 @@ class CardPicture extends StatelessWidget {
   }
 }
 
+String _finish(TrayCard c, [String? of]) => finishNames[c.game]![of ?? c.finish]!;
+
 class _TrayRow extends StatelessWidget {
   const _TrayRow(this.card, {super.key});
   final TrayCard card;
@@ -607,7 +627,9 @@ class _TrayRow extends StatelessWidget {
                             behavior: HitTestBehavior.opaque,
                             onTap: () async {
                               final v = await pick(context, 'Finish', finishNames[card.game]!, card.finish);
-                              if (v != null) change(() => card.finish = v);
+                              if (v == null) return;
+                              app.corrected(card, 'Finish', _finish(card), _finish(card, v));
+                              change(() => card.finish = v);
                             },
                             child: Padding(
                               padding: const EdgeInsets.only(top: 3, right: 10),
@@ -637,7 +659,10 @@ class _TrayRow extends StatelessWidget {
             IconButton(
               tooltip: card.count > 1 ? 'One less' : 'Remove',
               visualDensity: VisualDensity.compact,
-              onPressed: () => change(() => card.count > 1 ? card.count-- : app.tray.remove(card)),
+              onPressed: () {
+                if (card.count == 1) app.corrected(card, 'Removed', card.label, '');
+                change(() => card.count > 1 ? card.count-- : app.tray.remove(card));
+              },
               icon: Icon(card.count > 1 ? Icons.remove : Icons.close, size: 20, color: look.dim),
             ),
             Text('${card.count}', style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600)),
@@ -690,11 +715,11 @@ class _EditCardState extends State<_EditCard> {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Segments(
-              finishNames[card.game]!.values.toList(),
-              finishNames[card.game]!.keys.toList().indexOf(card.finish),
-              (i) => change(() => card.finish = finishNames[card.game]!.keys.elementAt(i)),
-            ),
+            Segments(finishNames[card.game]!.values.toList(), finishNames[card.game]!.keys.toList().indexOf(card.finish), (i) {
+              final v = finishNames[card.game]!.keys.elementAt(i);
+              app.corrected(card, 'Finish', _finish(card), _finish(card, v));
+              change(() => card.finish = v);
+            }),
             InkWell(
               onTap: () async {
                 final v = await pick(context, 'Condition', cardConditions, card.condition);
@@ -723,6 +748,12 @@ class _EditCardState extends State<_EditCard> {
                       final p = all[i], on = !card.unsure && p.code == card.code;
                       return GestureDetector(
                         onTap: () {
+                          app.corrected(
+                            card,
+                            card.unsure ? 'Picked' : 'Printing',
+                            card.unsure ? 'choice ${i + 1} of ${all.length}' : card.label,
+                            '${p.name} ${p.label}',
+                          );
                           change(() {
                             card
                               ..use(p)
@@ -765,6 +796,7 @@ class _EditCardState extends State<_EditCard> {
         TextButton(
           onPressed: () {
             Navigator.pop(context);
+            app.corrected(card, 'Removed', card.label, '');
             app.tray.remove(card);
             app.trayChanged();
           },

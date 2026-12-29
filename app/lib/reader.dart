@@ -184,6 +184,10 @@ class CardReader {
   /// The name being worked out, to show while the printing is still unread.
   String get working => _done != null || _names.isEmpty ? '' : index.byName[_top(_names)]!.first.name;
 
+  /// How long this card has been in view, and how many times it was read.
+  int took(DateTime now) => now.difference(_since).inMilliseconds;
+  int get frames => _frames;
+
   /// Text has been in view a while and no card came of it.
   bool stuck(DateTime now) => _done == null && _names.isEmpty && _frames > 5 && now.difference(_since).inSeconds >= 4;
 

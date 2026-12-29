@@ -1,3 +1,5 @@
+import 'dart:ui' show PlatformDispatcher;
+
 import 'package:cupertino_ui/cupertino_ui.dart' show CupertinoIcons;
 import 'package:flutter/services.dart' show SystemUiOverlayStyle;
 import 'package:material_ui/material_ui.dart';
@@ -11,7 +13,16 @@ import 'ui.dart';
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
-  runApp(LibraryApp(AppState()..load()));
+  final app = AppState();
+  FlutterError.onError = (d) {
+    FlutterError.presentError(d);
+    app.journal.error(d.exception, d.stack, '${d.context ?? ''}');
+  };
+  PlatformDispatcher.instance.onError = (e, stack) {
+    if (e is! ApiError) app.journal.error(e, stack); // those are already noted where they happen
+    return true;
+  };
+  runApp(LibraryApp(app..load()));
 }
 
 class AppScope extends InheritedNotifier<AppState> {

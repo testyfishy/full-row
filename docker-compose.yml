@@ -8,6 +8,7 @@ services:
     environment:   # only what the app needs; DATA_DIR and BACKUP_DIR in .env are paths on this machine
       API_TOKEN: ${API_TOKEN:?Set API_TOKEN in .env}
       BACKUP_HOUR: ${BACKUP_HOUR:-1}
+      PROBLEM_LOG: ${PROBLEM_LOG:-}
       TZ: ${TZ:-Etc/UTC}   # decides what counts as "today" and when 1 AM is
     ports: ["127.0.0.1:${PORT:-8080}:8080"]   # Tailscale is the only way in from other devices
     volumes:

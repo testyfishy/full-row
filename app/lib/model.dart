@@ -81,7 +81,7 @@ const finishNames = {
 
 /// A card read, found or pasted, waiting in the scan list. It is saved on the phone until it is added.
 class TrayCard {
-  TrayCard(Print p, {this.finish = '', this.count = 1, this.condition = '', this.unsure = false, List<Print> choices = const []})
+  TrayCard(Print p, {this.finish = '', this.count = 1, this.condition = '', this.unsure = false, this.scan = '', List<Print> choices = const []})
     : choices = [for (final c in choices) c.code] {
     use(p);
     if (finish.isEmpty) finish = p.usual;
@@ -95,12 +95,14 @@ class TrayCard {
       condition = j['condition'],
       count = j['count'],
       unsure = j['unsure'] ?? false,
+      scan = j['scan'] ?? '',
       choices = List<String>.from(j['choices']);
 
   late String code, name, label, set;
   String finish, condition;
   int count;
   bool unsure; // still needs a look: it is not added until its printing is picked
+  String scan; // the note of what the camera read, when a problem log is kept
   List<String> choices; // what it could be, likeliest first
 
   String get game => code.substring(0, 3);
@@ -121,6 +123,7 @@ class TrayCard {
     'condition': condition,
     'count': count,
     'unsure': unsure,
+    if (scan.isNotEmpty) 'scan': scan,
     'choices': choices, //
   };
 }

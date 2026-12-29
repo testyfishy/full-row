@@ -91,6 +91,14 @@ docker compose start
 
 The catalog you had before is kept beside it in the data folder.
 
+## Problem log
+
+Off unless you turn it on. Set `PROBLEM_LOG=on` in `.env` and the app quietly notes errors, lost connections and what the card camera read, including the cards you corrected. It sends them to your server when it can. No pictures are kept, nothing goes anywhere else, it isn't in the backups, and it is deleted after 30 days. To read it, with repeats grouped and the most urgent first:
+
+```sh
+docker compose exec library python -m app.problems
+```
+
 ## Updating
 
 ```sh

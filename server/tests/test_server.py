@@ -1,10 +1,12 @@
 """Run with: pytest. No network is used; lookups are replaced with fixed answers."""
 import base64
 import hashlib
+import json
+import logging
 import os
 import tempfile
 from contextlib import contextmanager
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from io import BytesIO
 from pathlib import Path
 
@@ -17,7 +19,7 @@ import pytest
 from fastapi.testclient import TestClient
 from PIL import Image
 
-from app import backup, codes, db, gate, keys, lookup, main
+from app import backup, codes, db, gate, keys, lookup, main, problems
 
 H = {"Authorization": "Bearer test-token-0123456789"}
 MANGA = "9781974700523"
@@ -449,3 +451,55 @@ def test_a_failed_backup_cleans_up_and_says_so(api, monkeypatch):
     (backup.DEST / "covers" / "b.webp").write_bytes(b"wh")
     assert backup.run()["ok"] and (backup.DEST / "covers" / "b.webp").read_bytes() == b"whole picture"
     assert not list(backup.DEST.rglob("*.partial"))
+
+
+@pytest.fixture
+def journal(monkeypatch):
+    monkeypatch.setattr(problems, "ON", True)
+    problems.FILE.unlink(missing_ok=True)
+
+
+def event(n, kind, about, **detail):
+    return dict(id=f"event-{n:04}", at=f"{datetime.now(timezone.utc):%Y-%m-%d}T12:00:{n % 60:02}Z", kind=kind, about=about, detail=detail)
+
+
+def test_problems_are_counted_and_the_worst_come_first(api, journal):
+    sent = [event(1, "card", "mtg:fin:100", lines=[["Cloud", 0.05, 0.04]], ms=900), event(2, "offline", "Lost connection"),
+            event(3, "fixed", "Printing: FIN 100 to FIN 200", scan="event-0001"), event(4, "error", "RangeError at 12"),
+            event(5, "error", "RangeError at 99")]
+    for _ in range(2):  # sent again after a lost answer
+        assert api.post("/api/log", json={"version": "1.3.0", "events": sent}).json() == {"on": True}
+    r = problems.triage()
+    assert [(p["kind"], p["times"]) for p in r["problems"]] == [("error", 2), ("fixed", 1), ("offline", 1)]
+    assert r["problems"][1]["detail"]["saw"]["lines"] == [["Cloud", 0.05, 0.04]]  # what the camera read comes along
+    assert (r["scans"]["named"], r["scans"]["corrected"], r["scans"]["typical_ms"]) == (1, 1, 900)
+    problems.handle(r["problems"][0]["key"])
+    assert "error" not in [p["kind"] for p in problems.triage()["problems"]]
+    api.post("/api/log", json={"events": [event(59, "error", "RangeError at 5")]})
+    again = [p for p in problems.triage()["problems"] if p["kind"] == "error"]
+    assert [(p["times"], p["back"]) for p in again] == [(1, True)]
+
+
+def test_the_log_forgets_and_never_holds_the_key(api, journal, monkeypatch):
+    monkeypatch.setenv("API_TOKEN", "test-token-0123456789")
+    old = event(1, "error", "Old one") | {"at": "2020-01-01T00:00:00Z"}
+    api.post("/api/log", json={"events": [old, event(2, "error", "with test-token-0123456789 in it", more="test-token-0123456789", long="x" * 50_000)]})
+    kept = json.dumps(problems.triage())
+    assert kept.count('"kind"') == 1 and "test-token" not in kept and len(kept) < 20_000
+    monkeypatch.setattr(problems, "ON", False)
+    assert api.post("/api/log", json={"events": [event(3, "error", "Not wanted")]}).json() == {"on": False}
+    assert len(problems.triage()["problems"]) == 1
+
+
+def test_the_servers_own_errors_are_kept(api, journal):
+    logger = logging.getLogger("uvicorn.error")
+    problems.start()
+    try:
+        try:
+            raise ValueError("odd answer")
+        except ValueError:
+            logger.exception("enrich failed, will try again")
+    finally:
+        logger.handlers = [h for h in logger.handlers if not isinstance(h, problems.Catch)]
+    p = problems.triage()["problems"][0]
+    assert p["kind"] == "server" and "ValueError: odd answer" in p["about"] and "Traceback" in p["detail"]["trace"]

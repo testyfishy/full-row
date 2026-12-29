@@ -7,6 +7,7 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
+import 'package:personal_library/journal.dart';
 import 'package:personal_library/model.dart';
 import 'package:personal_library/reader.dart';
 import 'package:personal_library/state.dart';
@@ -297,5 +298,59 @@ void main() {
       app.have('mtg:fic:$i');
     }
     expect(w.elapsedMilliseconds, lessThan(500));
+  });
+
+  group('the problem log', () {
+    final logged = <Map<String, dynamic>>[];
+    setUp(() async {
+      logged.clear();
+      server.hook = (r) async {
+        if (r.url.path == '/api/summary') return http.Response('{"log":true}', 200);
+        if (r.url.path != '/api/log') return null;
+        logged.addAll(List<Map<String, dynamic>>.from(jsonDecode(r.body)['events']));
+        return http.Response('{"on":true}', 200);
+      };
+      await app.sync();
+      await moment();
+    });
+
+    test('waits on the phone, survives a restart, and is sent once', () async {
+      server.up = false;
+      final scan = app.journal.note('card', 'Sol Ring (mtg:fic:358)', {
+        'lines': Journal.lines([(text: 'Sol Ring', top: .0512, height: .04)]),
+      });
+      app.corrected(TrayCard(sol, scan: scan), 'Finish', 'Regular', 'Foil');
+      app.journal.error(StateError('odd'), StackTrace.current);
+      app.journal.error(StateError('odd'), StackTrace.current); // counted, not repeated
+      await app.journal.save();
+      app = await launch();
+      expect(logged, isEmpty);
+      server.up = true;
+      await app.sync();
+      await moment();
+      await app.sync();
+      await moment();
+      expect([for (final e in logged) e['kind']], ['card', 'fixed', 'error', 'offline']);
+      expect(logged[1]['detail']['scan'], logged[0]['id']);
+      expect(logged[2]['detail']['times'], 2);
+      expect(jsonEncode(logged), isNot(contains('Bearer')));
+      expect(app.journal.entries, isEmpty);
+    });
+
+    test('never grows without end, and keeps problems over scans that went well', () {
+      app.journal.note('error', 'first');
+      for (var i = 0; i < 2000; i++) {
+        app.journal.note('card', 'Card $i');
+      }
+      expect(app.journal.entries.length, Journal.most);
+      expect(app.journal.entries.first['about'], 'first');
+    });
+  });
+
+  test('nothing is logged unless the server asks for it', () async {
+    await app.sync();
+    expect(app.journal.note('error', 'x'), '');
+    expect(app.journal.entries, isEmpty);
+    expect(Journal.version, RegExp(r'version: ([\d.]+)').firstMatch(File('pubspec.yaml').readAsStringSync())![1]);
   });
 }

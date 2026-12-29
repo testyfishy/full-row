@@ -11,6 +11,7 @@ import 'package:http/http.dart' as http;
 import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'journal.dart';
 import 'model.dart';
 import 'reader.dart';
 
@@ -76,6 +77,12 @@ class AppState extends ChangeNotifier {
   Library? _find(String id) => libraries.where((l) => l.id == id).firstOrNull;
   bool get asGrid => grid[library.id] ?? library.view == 'covers';
 
+  /// Kept only when the server is set to keep a problem log.
+  late final journal = Journal(
+    () async => File('${(await getApplicationSupportDirectory()).path}/journal.json'),
+    () => !preview && summary['log'] == true,
+  );
+
   late SharedPreferences _prefs;
   AppState({http.Client? client}) : _http = client ?? http.Client();
   final http.Client _http;
@@ -125,9 +132,10 @@ class AppState extends ChangeNotifier {
       } catch (_) {
         // A damaged cache is only a copy; the next sync rebuilds it.
       }
+      await journal.load();
       if (server.isNotEmpty) unawaited(sync());
-      AppLifecycleListener(onResume: sync);
-      Timer.periodic(const Duration(minutes: 1), (_) => queue.isEmpty ? null : sync());
+      AppLifecycleListener(onResume: sync, onPause: _sendJournal);
+      Timer.periodic(const Duration(minutes: 1), (_) => queue.isEmpty ? _sendJournal() : sync());
     }
     ready = true;
     notifyListeners();
@@ -225,17 +233,39 @@ class AppState extends ChangeNotifier {
 
   Map<String, String> get headers => {'Authorization': 'Bearer $token'};
 
+  bool _posting = false;
+  Future<void> _sendJournal() async {
+    if (_posting || server.isEmpty) return;
+    _posting = true;
+    try {
+      await journal.send((body) => call('POST', '/api/log', body: body));
+    } catch (_) {
+      await journal.save(); // sent next time
+    } finally {
+      _posting = false;
+    }
+  }
+
   Future<dynamic> call(String method, String path, {Object? body, int seconds = 25}) async {
     final req = http.Request(method, Uri.parse('$server$path'))..headers.addAll(headers);
     if (body != null) {
       req.headers['Content-Type'] = 'application/json';
       req.body = jsonEncode(body);
     }
+    // An item's own id says nothing about what went wrong. Trouble sending the log is not logged.
+    final about = '$method ${path.split('?').first.replaceAll(RegExp(r'[0-9a-f-]{20,}'), '…')}',
+        quiet = path == '/api/log',
+        clock = Stopwatch()..start();
+    void lost(String why) {
+      if (online && !quiet) journal.note('offline', 'Lost connection', {'during': about, 'why': why, 'ms': clock.elapsedMilliseconds});
+      online = false;
+    }
+
     final http.Response r;
     try {
       r = await _http.send(req).then(http.Response.fromStream).timeout(Duration(seconds: seconds));
-    } on Exception {
-      online = false;
+    } on Exception catch (e) {
+      lost('$e');
       throw ApiError('Can’t reach your server. Check that Tailscale is on.', offline: true);
     }
     dynamic data;
@@ -246,12 +276,16 @@ class AppState extends ChangeNotifier {
     } on FormatException {
       readable = r.statusCode == 500; // anything else without data is a sign-in page or a proxy, not the library
     }
-    online = readable;
+    if (!readable) lost('Answered ${r.statusCode} without data');
     if (!readable) throw ApiError('Your library isn’t answering at this address right now.', offline: true, status: r.statusCode);
+    online = true;
     if (r.statusCode >= 400) {
       final d = data is Map ? (data['detail'] ?? data['error']) : null;
-      throw ApiError(d is String ? d : 'The server could not do that (${r.statusCode}).', status: r.statusCode);
+      final e = ApiError(d is String ? d : 'The server could not do that (${r.statusCode}).', status: r.statusCode);
+      if (!quiet) journal.note('refused', '$about: ${e.message}', {'status': r.statusCode, 'ms': clock.elapsedMilliseconds});
+      throw e;
     }
+    if (clock.elapsedMilliseconds > 5000 && !quiet) journal.note('slow', about, {'ms': clock.elapsedMilliseconds, 'bytes': r.bodyBytes.length});
     return data;
   }
 
@@ -286,6 +320,7 @@ class AppState extends ChangeNotifier {
       syncing = false;
       notifyListeners();
     }
+    if (online) unawaited(_sendJournal());
   }
 
   Future<void> _saveCatalog() async {
@@ -552,6 +587,12 @@ class AppState extends ChangeNotifier {
     trayChanged();
   }
 
+  /// A person changing what the camera picked is the best sign of what it gets wrong.
+  void corrected(TrayCard c, String what, String from, String to) {
+    if (c.scan.isEmpty || from == to) return;
+    journal.note(what == 'Removed' ? 'removed' : 'fixed', '$what: ${c.name}, $from${to.isEmpty ? '' : ' to $to'}', {'scan': c.scan});
+  }
+
   void trayChanged() {
     unawaited(_saveWork());
     notifyListeners();
@@ -608,6 +649,9 @@ class AppState extends ChangeNotifier {
     if (back.isEmpty) return;
     tray.insertAll(0, back);
     final n = back.fold(0, (n, t) => n + t.count);
+    journal.note('returned', why, {
+      'cards': [for (final t in back.take(50)) '${t.count} ${t.full} ${t.name}'],
+    });
     trayNote = '${n == 1 ? '1 card is' : '$n cards are'} back in this list. $why';
   }
 
@@ -696,6 +740,9 @@ class AppState extends ChangeNotifier {
       final r = await call('POST', '/api/scan', body: body, seconds: 15);
       if (r['item'] != null) _take(r['item']);
       final j = r['item'] ?? r['details'];
+      if (r['result'] == 'review' || r['result'] == 'not_found' || r['result'] == 'not_a_product') {
+        journal.note('not_found', '$code (${r['result']})', {'library': library, 'adding': add});
+      }
       return ScanResult(
         code,
         r['result'],
