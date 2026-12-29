@@ -267,6 +267,29 @@ def card(client, code: str) -> dict | None:
     return None
 
 
+def cards(client, wanted: list[str]) -> dict[str, dict]:
+    """Many cards at once. Scryfall takes 75 in one question; TCGdex answers one at a time."""
+    found = {}
+    magic = [c for c in wanted if c.startswith("mtg:")]
+    for n in range(0, len(magic), 75):
+        ask = {tuple(codes.split_card(c)[1:3]): None for c in magic[n:n + 75]}
+        r = client.post("https://api.scryfall.com/cards/collection",
+                        json={"identifiers": [{"set": s, "collector_number": num} for s, num in ask]})
+        if r.status_code != 200:
+            raise SourceBusy(f"api.scryfall.com said {r.status_code}")
+        got = {codes.normalize(f"mtg:{c['set']}:{c['collector_number']}"): c for c in r.json()["data"]}
+        for c in magic[n:n + 75]:
+            game, set_id, number, finish = codes.split_card(c)
+            if hit := got.get(f"{game}:{set_id}:{number}"):
+                found[c] = _magic(hit, finish)
+        time.sleep(0.5)
+    for c in wanted:
+        if c.startswith("pkm:") and (hit := card(client, c)):
+            found[c] = hit
+            time.sleep(0.1)
+    return found
+
+
 def card_sets(con, game: str) -> list[dict]:
     """Every set, newest first, fetched at most once a week."""
     from .db import now

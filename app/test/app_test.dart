@@ -1,13 +1,12 @@
-import 'dart:io';
-
-import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' show Response;
 import 'package:http/testing.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:personal_library/main.dart';
 import 'package:personal_library/model.dart';
+import 'package:personal_library/reader.dart';
 import 'package:personal_library/state.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 Item vol(String series, int n, {String library = 'm', String status = 'unread', String code = ''}) => Item({
   'id': '$series$n',
@@ -22,7 +21,7 @@ Item vol(String series, int n, {String library = 'm', String status = 'unread', 
   'acquired_on': '2026-01-0$n',
 });
 
-Item card(String id, String number, int copies) => Item({
+Item card(String id, String number, int copies, {String code = ''}) => Item({
   'id': id,
   'library_id': 'c',
   'title': id,
@@ -30,8 +29,23 @@ Item card(String id, String number, int copies) => Item({
   'number': number,
   'finish': 'foil',
   'creators': 'An Artist',
+  'barcodes': code,
   'copies': copies,
 });
+
+/// A few cards the way the server sends them: a line for each set, then a line for each card.
+const magic = '''
+=fin\tFinal Fantasy\tFIN\t2025\t309
+12\tAerith Gainsborough\t\tnf
+100\tCloud, Midgar Mercenary\t\tnf
+100★\tCloud, Midgar Mercenary\t\tf
+=stx\tStrixhaven\tSTX\t2021\t275
+=inv\tInvasion\tINV\t2000\t350
+64\tOpt\t\tnf
+=dom\tDominaria\tDOM\t2018\t269
+60\tOpt\t\tnf
+61\tPrecognition Field\t\tnf
+''';
 
 Library lib(String id, String name, String format, String view) =>
     Library({'id': id, 'name': name, 'format': format, 'view': view, 'icon': '', 'sorts': []});
@@ -69,6 +83,13 @@ void main() {
     expect(app.items.last.finishName, 'Foil');
     expect(cardCode('pkm', 'sv03.5', '006/165', 'holo'), 'pkm:sv03.5:6:holo');
     expect(cardCode('pkm', 'swsh12.5gg', 'GG01', ''), 'pkm:swsh12.5gg:gg01');
+  });
+
+  test('a set shows how much of it is here, and another art of a card fills its place', () {
+    final app = state()..cards['mtg'] = CardIndex('mtg', magic);
+    app.items.add(card('Cloud, Midgar Mercenary', 'FIN 100★', 1, code: 'mtg:fin:100★:foil'));
+    final p = app.progress(app.seriesOf(app.libraries.last).single)!;
+    expect((p.have, p.of, p.missing.single.name), (1, 2, 'Aerith Gainsborough'));
   });
 
   test('back closes one thing at a time', () {
@@ -166,6 +187,7 @@ void main() {
     tester.view.devicePixelRatio = 1;
     tester.view.physicalSize = const Size(466, 678);
     addTearDown(tester.view.reset);
+    SharedPreferences.setMockInitialValues({});
     final sent = <String>[];
     final app = state();
     final live =
@@ -190,44 +212,49 @@ void main() {
     expect(sent.first, 'POST /api/libraries {"name":"Game Art","format":"print","view":"covers","icon":"book","sorts":["art_book"]}');
   });
 
-  testWidgets('cards go in by set and number, one after another', (tester) async {
+  testWidgets('cards are listed, fixed and added together', (tester) async {
     tester.view.devicePixelRatio = 1;
     tester.view.physicalSize = const Size(466, 678);
     addTearDown(tester.view.reset);
-    final folder = Directory.systemTemp.createTempSync();
-    addTearDown(() => folder.deleteSync(recursive: true));
-    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(const MethodChannel('plugins.flutter.io/path_provider'), (_) async => folder.path);
     final sent = <String>[];
     final app =
         AppState(
             client: MockClient((r) async {
-              if (r.url.path == '/api/cardsets') return Response('{"sets":[{"id":"fin","name":"Final Fantasy","hint":"FIN, 2025"}]}', 200);
-              sent.add(r.body);
-              return Response('{"result":"no_card"}', 200);
+              if (r.url.path == '/api/cards/add') sent.add(r.body);
+              return Response('{"added":3,"unknown":[]}', r.url.path == '/api/cards/add' ? 200 : 404);
             }),
           )
           ..ready = true
           ..server = 'https://pc.example.ts.net'
           ..libraries = state().libraries
           ..libraryId = 'c'
-          ..tab = 3;
+          ..tab = 3
+          ..cards['mtg'] = CardIndex('mtg', magic);
     await tester.pumpWidget(LibraryApp(app));
-    await tester.runAsync(() async {
-      await tester.tap(find.text('Choose a set'));
-      await Future<void>.delayed(const Duration(milliseconds: 100));
-    });
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Type card numbers'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Choose a set'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('Final Fantasy'));
     await tester.pumpAndSettle();
-    await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 50)));
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('Foil'));
-    for (final n in ['012', '404']) {
+    for (final n in ['012', '012', '999']) {
       await tester.enterText(find.widgetWithText(TextField, 'Card number'), n);
       await tester.testTextInput.receiveAction(TextInputAction.done);
       await tester.pumpAndSettle();
     }
-    expect([for (final s in sent) RegExp('mtg[^"]*').stringMatch(s)], ['mtg:fin:12:foil', 'mtg:fin:404:foil']);
-    expect(find.text('No card with that number in this set'), findsNWidgets(2));
+    expect(find.text('No card 999 in this set'), findsOneWidget);
+    expect(app.tray.single.count, 2); // the same card twice is one line
+    app.toTray(TrayCard(app.cards['mtg']!.byName['opt']!.first, choices: app.cards['mtg']!.byName['opt']!));
+    await tester.pumpAndSettle();
+    expect(find.text('1 card left to pick'), findsOneWidget);
+    await tester.tap(find.byTooltip('One more').last);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Add 3 cards'));
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 21));
+    expect(sent.single, contains('"cards":[{"code":"mtg:fin:12","count":3,"condition":""}]'));
+    expect(app.tray.single.unsure, true); // the unclear one waits
+    await tester.pumpWidget(const SizedBox());
   });
 }

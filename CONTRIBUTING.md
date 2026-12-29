@@ -16,10 +16,12 @@ Bug reports, fixes and ideas are welcome. For anything large, open an issue firs
 | `server/app/db.py` | Tables, kinds and default libraries |
 | `server/app/lookup.py` | Turns a barcode, card number or title into details |
 | `server/app/codes.py` | One form for every barcode and card number |
+| `server/app/cards.py` | The list of every card, and reading lists from other apps |
 | `server/app/keys.py` | API keys typed into Settings |
 | `server/app/backup.py` | Backups and restore |
 | `server/app/web/index.html` | The web page |
 | `app/lib/state.dart` | The phone's copy of the catalog, sync, and work done offline |
+| `app/lib/reader.dart` | Names a card from the text the camera sees |
 | `app/lib/*.dart` | One file per screen |
 
 ## Running it

@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.1.0
+
+- Scan Magic and Pokémon cards with the camera, read on the phone
+- A scan list to fix printings, finishes and counts, then add everything at once
+- Import card lists from other apps, in the app or on the web page
+- Progress for each card set, with the missing cards
+- Find any card by name with no signal
+
 ## 1.0.0
 
 First release.

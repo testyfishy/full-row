@@ -8,13 +8,14 @@ Scan, browse and track a collection of manga, light novels, books, games, consol
 
 - **Scan barcodes** on books and games, one after another. Volumes file themselves under their series.
 - **Answer "do I own this?"** in a shop. The phone keeps the whole catalog, so it works with no signal.
-- **Add Magic: The Gathering and Pokémon cards** by set and number, with finish, condition and quantity.
-- **Show the gaps** in a series, and what you have read, played or beaten.
+- **Scan Magic: The Gathering and Pokémon cards** with the camera, one after another. The phone reads each card itself, with no signal needed, then adds the whole stack at once.
+- **Bring in lists** exported from other card apps.
+- **Show the gaps** in a series or card set, and what you have read, played or beaten.
 - **Catch duplicates**, and note whether a second copy was on purpose.
 - **Set up your own libraries.** Name them, order them, and choose which scans go where.
 - **Back itself up** every night to one small file.
 
-The server is one container that uses under 100 MB of memory. Changes made offline are sent when the phone reconnects.
+The server is one container that uses about 100 MB of memory. Changes made offline are sent when the phone reconnects.
 
 ![The web page on a computer](docs/images/web.png)
 
@@ -61,6 +62,19 @@ There is no public download yet. [Build it yourself](docs/building.md) for iPhon
 
 Add keys in the app's Settings or on the web page. They stay on your server in their own file and are not in the backups.
 
+## Scanning cards
+
+Open a card library, then Scan. Fill the outline with one card and wait for the buzz, then lay the next one down.
+
+- The name picks the card. The set code and number at the bottom pick the printing. If those can't be read, the app asks you instead of guessing.
+- Tap the finish under a card to change it, and + for more copies of the same card. On newer Magic cards, foil is read from the star printed beside the set code.
+- If a whole stack is from one set, pick it under Set. That helps with old cards that have no number.
+- Stamped promos and reprints from The List carry the same set and number as the regular card, so change those by hand.
+
+Reading happens on the phone. No picture is saved or sent. Your server keeps the list of cards current by downloading it once a week, about 60 MB, and the phone keeps a 1 MB copy.
+
+Lists can be pasted in the app, or chosen as a file on the web page. Files with columns for name, set, number and quantity work, and so do lines like `4 Sol Ring (FIC) 358 *F*`.
+
 ## Backups
 
 Each backup is checked after it is made. Daily backups are kept for two weeks, weekly ones for eight more, then monthly ones for a year. The backup folder is on the same machine, so copy it somewhere else as well.
@@ -83,8 +97,8 @@ git pull && docker compose up -d --build
 
 ## What's next
 
-- Reading card names with the camera
-- Importing from Libib, GAMEYE and other apps
+- Japanese cards
+- Importing from Libib and GAMEYE
 - Lending: who has what, and since when
 
 Ideas and fixes are welcome. Start with [CONTRIBUTING.md](CONTRIBUTING.md).

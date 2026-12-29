@@ -1,6 +1,8 @@
 /// Catalog types and labels shared by every screen.
 library;
 
+import 'reader.dart';
+
 /// What a scan can be recognised as. Each library chooses which of these it collects.
 const kindNames = {
   'manga': 'Manga',
@@ -77,6 +79,43 @@ const finishNames = {
   'pkm': {'': 'Regular', 'holo': 'Holo', 'reverse': 'Reverse holo'},
 };
 
+/// A card read, found or pasted, waiting in the scan list. It is saved on the phone until it is added.
+class TrayCard {
+  TrayCard(Print p, {this.finish = '', this.count = 1, this.condition = '', List<Print> choices = const []})
+    : choices = [for (final c in choices) c.code] {
+    use(p);
+    if (finish.isEmpty) finish = p.usual;
+  }
+  TrayCard.from(Map<String, dynamic> j)
+    : code = j['code'],
+      name = j['name'],
+      label = j['label'],
+      set = j['set'],
+      finish = j['finish'],
+      condition = j['condition'],
+      count = j['count'],
+      choices = List<String>.from(j['choices']);
+
+  late String code, name, label, set;
+  String finish, condition;
+  int count;
+  List<String> choices; // every printing it could be, until one is picked
+
+  bool get unsure => choices.length > 1;
+  String get game => code.substring(0, 3);
+  String get full => finish.isEmpty ? code : '$code:$finish';
+  void use(Print p) {
+    code = p.code;
+    name = p.name;
+    label = p.label;
+    set = p.set.name;
+  }
+
+  Map<String, dynamic> toJson() => {
+    'code': code, 'name': name, 'label': label, 'set': set, 'finish': finish, 'condition': condition, 'count': count, 'choices': choices, //
+  };
+}
+
 /// A card has no barcode, so its game, set, number and finish stand in for one. The server writes it the same way.
 String cardCode(String game, String set, String number, String finish) =>
     [game, set, number.trim().toLowerCase().split('/').first.replaceFirst(RegExp('^0+(?=.)'), ''), if (finish.isNotEmpty) finish].join(':');
@@ -133,6 +172,8 @@ class Item {
     return r.isEmpty ? '' : r[0].toUpperCase() + r.substring(1);
   }
 
+  /// The printing this is, such as mtg:fin:100, whatever its finish.
+  String get printing => barcodes.firstWhere((c) => c.contains(':'), orElse: () => '').split(':').take(3).join(':');
   String get finishName => finishNames.values.map((f) => f[finish]).nonNulls.first;
   bool get isCard => number.isNotEmpty;
 

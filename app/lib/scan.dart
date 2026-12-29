@@ -9,7 +9,7 @@ import 'model.dart';
 import 'state.dart';
 import 'ui.dart';
 
-/// Keep the camera open and scan a whole stack. Each code lands in the list below it.
+/// Barcodes for most things. Cards have none, so a card library gets a camera that reads the card itself.
 class ScanScreen extends StatefulWidget {
   const ScanScreen({super.key});
   @override
@@ -17,6 +17,32 @@ class ScanScreen extends StatefulWidget {
 }
 
 class _ScanScreenState extends State<ScanScreen> {
+  String? library;
+
+  @override
+  Widget build(BuildContext context) {
+    final app = AppScope.of(context);
+    library ??= app.library.isCard ? app.library.id : '';
+    final cards = app.libraries.where((l) => l.id == library && l.isCard).firstOrNull;
+    Future<void> choose() async {
+      final v = await pick(context, 'Put scans in', {'': 'Automatic, by barcode', for (final l in app.libraries) l.id: l.name}, library);
+      if (v != null) setState(() => library = v);
+    }
+
+    return cards == null ? BarcodeScan(library!, choose) : CardScan(cards, choose, key: ValueKey(cards.id));
+  }
+}
+
+/// Keep the camera open and scan a whole stack. Each code lands in the list below it.
+class BarcodeScan extends StatefulWidget {
+  const BarcodeScan(this.library, this.onLibrary, {super.key});
+  final String library;
+  final VoidCallback onLibrary;
+  @override
+  State<BarcodeScan> createState() => _BarcodeScanState();
+}
+
+class _BarcodeScanState extends State<BarcodeScan> {
   final camera = preview
       ? null
       : MobileScannerController(
@@ -26,18 +52,13 @@ class _ScanScreenState extends State<ScanScreen> {
         );
   final results = <ScanResult>[];
   final busy = <String>{};
-  String last = '', library = '';
+  String last = '';
   DateTime lastAt = DateTime(0), on = DateTime.now();
-  bool add = true, started = false;
+  bool add = true;
 
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    if (!started) {
-      final open = AppScope.of(context).library;
-      if (open.isCard) library = open.id; // no barcodes there, so go straight to set and number
-      started = true;
-    }
     if (preview && results.isEmpty) {
       final app = AppScope.of(context);
       Item? find(String t) => app.items.where((i) => i.heading == t).firstOrNull;
@@ -69,7 +90,7 @@ class _ScanScreenState extends State<ScanScreen> {
     setState(() => busy.add(code));
     final app = AppScope.of(context);
     try {
-      final r = await app.scan(code, library: library, on: on, add: add);
+      final r = await app.scan(code, library: widget.library, on: on, add: add);
       if (r.result == 'owned') HapticFeedback.heavyImpact();
       if (mounted) setState(() => results.insert(0, r));
     } on ApiError catch (e) {
@@ -83,8 +104,7 @@ class _ScanScreenState extends State<ScanScreen> {
   Widget build(BuildContext context) {
     final look = Look.of(context);
     final today = isoDate(on) == isoDate(DateTime.now());
-    final cards = AppScope.of(context).libraries.where((l) => l.id == library && l.isCard).firstOrNull;
-    final scanner = Stack(
+    final view = Stack(
       fit: StackFit.expand,
       children: [
         if (camera == null)
@@ -147,7 +167,6 @@ class _ScanScreenState extends State<ScanScreen> {
       ],
     );
 
-    final view = cards == null ? scanner : CardEntry(cards, handle, key: ValueKey(cards.game));
     Widget option(String label, String value, VoidCallback onTap) => Expanded(
       child: InkWell(
         onTap: onTap,
@@ -189,10 +208,7 @@ class _ScanScreenState extends State<ScanScreen> {
                 final v = await pick(context, 'When scanned', const {true: 'Add it to my library', false: 'Only check if I own it'}, add);
                 if (v != null) setState(() => add = v);
               }),
-              option('Library', library.isEmpty ? 'Automatic' : names[library] ?? 'Automatic', () async {
-                final v = await pick(context, 'Put scans in', {'': 'Automatic', ...names}, library);
-                if (v != null) setState(() => library = v);
-              }),
+              option('Library', names[widget.library] ?? 'Automatic', widget.onLibrary),
               option('Date added', today ? 'Today' : prettyDate(isoDate(on)), () async {
                 final d = await showDatePicker(context: context, initialDate: on, firstDate: DateTime(1980), lastDate: DateTime.now());
                 if (d != null) setState(() => on = d);
@@ -205,7 +221,7 @@ class _ScanScreenState extends State<ScanScreen> {
           child: results.isEmpty
               ? Center(
                   child: Text(
-                    cards == null ? 'Point the camera at a barcode' : 'Pick a set, then type each card’s number',
+                    'Point the camera at a barcode',
                     textAlign: TextAlign.center,
                     style: TextStyle(fontSize: 16, color: look.dim),
                   ),
@@ -225,8 +241,8 @@ class _ScanScreenState extends State<ScanScreen> {
         final bar = TitleBar(
           'Scan',
           leading: TextButton(
-            onPressed: () => showDialog<void>(context: context, builder: (_) => AddByTitle(AppScope.of(context), library, on)),
-            child: Text(cards == null ? 'Type a title' : 'Find by name', style: const TextStyle(color: Colors.white, fontSize: 16)),
+            onPressed: () => showDialog<void>(context: context, builder: (_) => AddByTitle(AppScope.of(context), widget.library, on)),
+            child: const Text('Type a title', style: TextStyle(color: Colors.white, fontSize: 16)),
           ),
           actions: [
             if (results.isNotEmpty)
@@ -285,17 +301,12 @@ class _ResultRow extends StatelessWidget {
   Widget build(BuildContext context) {
     final app = AppScope.of(context);
     final look = Look.of(context);
-    final warn = look.dark ? const Color(0xFFFFB454) : const Color(0xFFB25B00);
+    final warn = look.warn;
     final (icon, text, color) = switch (r.result) {
       'added' => (Icons.check_circle, 'Added', look.dark ? const Color(0xFF6FCF97) : const Color(0xFF1E7F45)),
-      'owned' => (
-        Icons.error,
-        r.item!.isCard ? 'You own ${app.items.where((i) => i.id == r.item!.id).firstOrNull?.copyCount ?? 1}' : 'Already own this',
-        warn,
-      ),
+      'owned' => (Icons.error, 'Already own this', warn),
       'review' => (Icons.help, 'Saved. Needs a title', warn),
       'found' => (Icons.radio_button_unchecked, 'You don’t own this', look.accent),
-      'no_card' => (Icons.help, 'No card with that number in this set', warn),
       'queued' => (Icons.schedule, 'Saved. Will add when online', look.dim),
       'not_found' => (Icons.help, 'You don’t own this. No match found', look.dim),
       _ => (Icons.block, 'Not a product barcode', look.dim),
@@ -331,12 +342,7 @@ class _ResultRow extends StatelessWidget {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Text(
-                    item?.heading ??
-                        (r.title.isEmpty
-                            ? r.code.contains(':')
-                                  ? 'Number ${r.code.split(':')[2].toUpperCase()}'
-                                  : 'Barcode ${r.code}'
-                            : r.title),
+                    item?.heading ?? (r.title.isEmpty ? 'Barcode ${r.code}' : r.title),
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600),

@@ -11,6 +11,7 @@ import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'model.dart';
+import 'reader.dart';
 
 const preview = bool.fromEnvironment('PREVIEW');
 const _key = FlutterSecureStorage();
@@ -43,6 +44,9 @@ class AppState extends ChangeNotifier {
 
   /// Work done offline, sent in order once the server answers. Every entry is safe to send twice.
   List<Map<String, dynamic>> queue = [];
+
+  /// Cards scanned or pasted but not added yet. Kept on the phone, so closing the app loses none.
+  List<TrayCard> tray = [];
   String _epoch = '';
   int _rev = 0;
   bool ready = false, online = true, syncing = false;
@@ -52,7 +56,7 @@ class AppState extends ChangeNotifier {
   int tab = 0; // 0 library, 1 reading, 2 settings, 3 scan
   int segment = 0; // 0 collections, 1 items, 2 series
   String libraryId = '', page = '', platform = '', query = '', sort = 'title', look = 'auto';
-  bool searching = false, showDuplicates = false;
+  bool searching = false, showDuplicates = false, showGaps = false;
   int why = 0; // which duplicates: all, not decided, on purpose, by accident
   final Map<String, bool> grid = {}; // where the person switched away from the library's own view
   String? selectedId, openSeries;
@@ -95,6 +99,7 @@ class AppState extends ChangeNotifier {
       token = await _key.read(key: 'token') ?? '';
       look = _prefs.getString('look') ?? 'auto';
       queue = List<Map<String, dynamic>>.from(jsonDecode(_prefs.getString('queue') ?? '[]'));
+      tray = [for (final j in jsonDecode(_prefs.getString('tray') ?? '[]')) TrayCard.from(j)];
       try {
         final f = await _cacheFile();
         if (await f.exists()) {
@@ -384,21 +389,157 @@ class AppState extends ChangeNotifier {
   Future<void> addCopy(String id, DateTime on) async => _take(await call('POST', '/api/items/$id/copies', body: {'acquired_on': isoDate(on)}));
   Future<void> removeCopy(String copyId) async => _take(await call('DELETE', '/api/copies/$copyId'));
 
-  final _sets = <String, List<Map<String, dynamic>>>{};
+  // Cards -------------------------------------------------------------------
 
-  /// Every set of a card game, newest first. The last list is kept so sets can be picked with no signal.
-  Future<List<Map<String, dynamic>>> cardSets(String game) async {
-    if (_sets[game] != null) return _sets[game]!;
-    final f = kIsWeb ? null : File('${(await getApplicationSupportDirectory()).path}/sets-$game.json');
-    dynamic sets;
+  final cards = <String, CardIndex>{}; // by game, once loaded
+  final _loading = <String, Future<CardIndex>>{};
+
+  /// Every card of a game, so cards can be named with no signal. About 1 MB for Magic, fetched again when it changes.
+  Future<CardIndex> cardIndex(String game) async {
+    if (cards[game] case final ready?) return ready;
     try {
-      sets = (await call('GET', '/api/cardsets?game=$game'))['sets'];
-      await f?.writeAsString(jsonEncode(sets));
-    } on ApiError {
-      if (f == null || !await f.exists()) rethrow;
-      sets = jsonDecode(await f.readAsString());
+      return await (_loading[game] ??= _loadCards(game));
+    } finally {
+      _loading.remove(game);
     }
-    return _sets[game] = List<Map<String, dynamic>>.from(sets);
+  }
+
+  Future<CardIndex> _loadCards(String game) async {
+    final folder = kIsWeb ? null : (await getApplicationSupportDirectory()).path;
+    final file = File('$folder/cards-$game.txt');
+    if (folder != null && await file.exists()) {
+      final kept = await file.readAsString();
+      unawaited(_fetchCards(game, file, kept.split('\n').first).then((t) async => t == null ? null : _useCards(game, t)).catchError((_) => null));
+      return _useCards(game, kept);
+    }
+    return _useCards(game, (await _fetchCards(game, folder == null ? null : file, ''))!);
+  }
+
+  Future<CardIndex> _useCards(String game, String text) async {
+    final index = cards[game] = await compute(_readCards, (game, text));
+    notifyListeners();
+    return index;
+  }
+
+  static CardIndex _readCards((String, String) a) => CardIndex(a.$1, a.$2.substring(a.$2.indexOf('\n') + 1));
+
+  /// The list with its version on the first line, or null if the phone already has it.
+  Future<String?> _fetchCards(String game, File? file, String have) async {
+    final http.Response r;
+    try {
+      r = await _http.get(Uri.parse('$server/api/cards/index?game=$game&have=$have'), headers: headers).timeout(const Duration(seconds: 60));
+    } on Exception {
+      throw ApiError('Connect to your server once to get the list of cards.', offline: true);
+    }
+    if (r.statusCode == 204) return null;
+    if (r.statusCode != 200) {
+      throw ApiError(r.statusCode == 503 ? jsonDecode(r.body)['detail'] : 'Your server needs an update to read cards.', status: r.statusCode);
+    }
+    final text = '${r.headers['x-version']}\n${utf8.decode(r.bodyBytes)}';
+    if (file != null) {
+      final part = File('${file.path}.part');
+      await part.writeAsString(text, flush: true);
+      await part.rename(file.path);
+    }
+    return text;
+  }
+
+  /// How many of a printing are in the library, in any finish or just one.
+  int have(String printing, [String? finish]) =>
+      items.where((i) => i.isCard && i.printing == printing && (finish == null || i.finish == finish)).fold(0, (n, i) => n + i.copyCount);
+
+  /// How much of a set is here: cards owned, cards in it, and the ones still missing. Null until the card list is loaded.
+  /// Pokémon counts the numbered set, so secret rares are extras and not gaps.
+  ({int have, int of, List<Print> missing})? progress(Series s) {
+    final parts = s.items.map((i) => i.printing).firstWhere((p) => p.isNotEmpty, orElse: () => '').split(':');
+    if (parts.length < 3) return null;
+    final index = cards[parts[0]], set = index?.sets[parts[1]];
+    if (set == null) {
+      if (cards[parts[0]] == null) unawaited(cardIndex(parts[0]).then((_) {}, onError: (_) {}));
+      return null;
+    }
+    final prints = index!.inSet[set.id]!;
+    final List<Print> missing;
+    final int of;
+    if (index.game == 'mtg') {
+      // Another art of the same card fills its place, so count names. Printings come in number order, plainest first.
+      final names = <String, Print>{for (final p in prints.reversed) p.name: p};
+      final mine = {for (final i in s.items) index.byCode[i.printing]?.name};
+      missing = [
+        for (final p in names.values)
+          if (!mine.contains(p.name)) p,
+      ];
+      of = names.length;
+    } else {
+      final numbered = [
+        for (final p in prints)
+          if (set.size == 0 || p.digits > 0 && p.digits <= set.size && int.tryParse(p.number) != null) p,
+      ];
+      final mine = {for (final i in s.items) i.printing};
+      missing = [
+        for (final p in numbered)
+          if (!mine.contains(p.code)) p,
+      ];
+      of = numbered.length;
+    }
+    return (have: of - missing.length, of: of, missing: missing);
+  }
+
+  void toTray(TrayCard c) {
+    final same = tray.where((t) => !t.unsure && !c.unsure && t.full == c.full && t.condition == c.condition).firstOrNull;
+    if (same != null) {
+      c.count += same.count;
+      tray.remove(same);
+    }
+    tray.insert(0, c);
+    trayChanged();
+  }
+
+  void trayChanged() {
+    if (!preview) unawaited(SharedPreferences.getInstance().then((p) => p.setString('tray', jsonEncode(tray))));
+    notifyListeners();
+  }
+
+  /// Add everything in the scan list whose printing is known. True if the server has it already, false if it waits for a signal.
+  Future<bool> addTray(String library, DateTime on) async {
+    final ready = tray.where((t) => !t.unsure).toList();
+    final batch = {
+      'id': '${DateTime.now().microsecondsSinceEpoch}-${ready.length}-${ready.first.code}'.replaceAll(':', '-'),
+      'library': library,
+      'on': isoDate(on),
+      'cards': [
+        for (final t in ready) {'code': t.full, 'count': t.count, 'condition': t.condition},
+      ],
+    };
+    var sent = true;
+    try {
+      await call('POST', '/api/cards/add', body: batch, seconds: 60);
+    } on ApiError catch (e) {
+      if (!e.offline) rethrow;
+      await _enqueue('POST', '/api/cards/add', batch);
+      sent = false;
+    }
+    tray.removeWhere(ready.contains);
+    trayChanged();
+    if (sent) {
+      unawaited(sync());
+      Timer(const Duration(seconds: 20), sync); // the server is still fetching their pictures
+    }
+    return sent;
+  }
+
+  /// Put a list copied from another app into the scan list. Returns the lines that matched no card.
+  Future<List<String>> pasteCards(String game, String text) async {
+    final r = await call('POST', '/api/cards/read', body: {'game': game, 'text': text}, seconds: 60);
+    final index = await cardIndex(game);
+    for (final j in (r['rows'] as List).reversed) {
+      Print? of(dynamic c) => index.byCode[(c['code'] as String).split(':').take(3).join(':')];
+      final p = of(j);
+      if (p == null) continue;
+      tray.insert(0, TrayCard(p, finish: j['finish'], count: j['count'], condition: j['condition'], choices: [for (final c in j['choices']) ?of(c)]));
+    }
+    trayChanged();
+    return List<String>.from(r['missed']);
   }
 
   Future<Item> create(Map<String, dynamic> body) async {
@@ -487,7 +628,8 @@ class AppState extends ChangeNotifier {
   }
 
   Future<void> _enqueue(String method, String path, Map<String, dynamic> body) async {
-    if (!queue.any((q) => method == 'POST' && q['body']['code'] == body['code'])) {
+    Object? id(Map<String, dynamic> b) => b['id'] ?? b['code'];
+    if (!queue.any((q) => method == 'POST' && q['method'] == 'POST' && id(q['body']) == id(body))) {
       queue.add({'method': method, 'path': path, 'body': body});
     }
     await _saveQueue();

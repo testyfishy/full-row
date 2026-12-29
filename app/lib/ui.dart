@@ -41,6 +41,7 @@ class Look {
     text: Color(0xFFF2F3F4),
     dim: Color(0xFFA3A8AD),
   );
+  Color get warn => dark ? const Color(0xFFFFB454) : const Color(0xFFB25B00);
   Color get sheet => dark ? const Color(0xFF1A1B1D) : Colors.white;
   static Look of(BuildContext c) => switch (AppScope.of(c).look) {
     'dark' => night,
@@ -308,7 +309,7 @@ class StatusMark extends StatelessWidget {
     if (item.needsReview) {
       return Text(
         'Needs details',
-        style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: look.dark ? const Color(0xFFFFB454) : const Color(0xFFB25B00)),
+        style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: look.warn),
       );
     }
     if (item.status == 'unread') return const SizedBox.shrink();

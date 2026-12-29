@@ -5,19 +5,20 @@ import os
 import re
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
 from datetime import date
 from io import BytesIO
 from pathlib import Path
 
 import httpx
-from fastapi import Depends, FastAPI, HTTPException, Request
+from fastapi import BackgroundTasks, Depends, FastAPI, HTTPException, Request, Response
 from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from PIL import Image
 from pydantic import BaseModel, Field
 
-from . import backup, codes, db, keys, lookup
+from . import backup, cards, codes, db, keys, lookup
 
 TOKEN = os.environ.get("API_TOKEN", "")
 log = logging.getLogger("uvicorn.error")
@@ -88,6 +89,24 @@ class ScanIn(BaseModel):
     library: str = ""
     on: date | None = None
     add: bool = True
+
+
+class CardIn(BaseModel):
+    code: str
+    count: int = Field(1, ge=1, le=500)
+    condition: str = ""
+
+
+class CardsIn(BaseModel):
+    id: str = Field(min_length=8, max_length=64)  # made up by the phone, so sending the same batch twice adds it once
+    library: str = ""
+    on: date | None = None
+    cards: list[CardIn] = Field(max_length=5000)
+
+
+class ListIn(BaseModel):
+    game: str
+    text: str = Field(max_length=5_000_000)
 
 
 class LibraryIn(BaseModel):
@@ -162,14 +181,14 @@ def add_copy(con, item_id: str, on=None, **kw) -> None:
     con.execute(f"INSERT INTO copies({','.join(cols)}) VALUES({','.join('?' * len(cols))})", list(cols.values()))
 
 
-def insert(con, details: dict, library_id: str, code="", on=None) -> str:
+def insert(con, details: dict, library_id: str, code="", on=None, **copy) -> str:
     item_id, t = db.new_id(), db.now()
     cols = {k: v for k, v in details.items() if k in ITEM_FIELDS | {"source"} and v is not None}
     cols |= {"id": item_id, "library_id": library_id, "created_at": t, "updated_at": t}
     con.execute(f"INSERT INTO items({','.join(cols)}) VALUES({','.join('?' * len(cols))})", list(cols.values()))
     if code:
         con.execute("INSERT INTO barcodes VALUES(?,?)", (code, item_id))
-    add_copy(con, item_id, on or date.today().isoformat())
+    add_copy(con, item_id, on or date.today().isoformat(), **copy)
     return item_id
 
 
@@ -537,12 +556,38 @@ def catch_up(pause=12.0) -> None:
         time.sleep(pause)
 
 
+def finish_cards(codes_: list[str]) -> None:
+    """Pictures and details for cards added in bulk. If this is cut short, enrich picks up what is left."""
+    try:
+        with httpx.Client(timeout=20, headers=lookup.UA, follow_redirects=True) as client:
+            details = lookup.cards(client, codes_)
+    except (lookup.SourceBusy, httpx.HTTPError):
+        return
+    with db.session() as con:
+        ids = [(row["item_id"], found) for code, found in details.items()
+               if (row := con.execute("SELECT item_id FROM barcodes WHERE code=?", (code,)).fetchone())]
+        for item_id, found in ids:
+            fill_blanks(con, item_id, found)
+    with ThreadPoolExecutor(4) as several:
+        list(several.map(save_cover, [item_id for item_id, _ in ids]))
+
+
+def refresh_cards() -> None:
+    """Keep the card list current, but only for games somebody here collects."""
+    with db.session() as con:
+        kinds = {k for lib in libraries(con) for k in lib["sorts"]}
+    for game, kind in cards.GAMES.items():
+        if kind in kinds:
+            cards.refresh(game)
+
+
 def catch_up_loop() -> None:
     first = True
     while True:
         time.sleep(60 if first else 900)
         first = False
         try:
+            refresh_cards()
             catch_up()
             enrich()
         except Exception:
@@ -558,10 +603,85 @@ def search(q: str, library_id: str):
             raise HTTPException(503, str(e)) from e
 
 
+def game_of(game: str) -> str:
+    if game not in cards.GAMES:
+        raise HTTPException(422, "game must be mtg or pkm")
+    return game
+
+
+@app.get("/api/cards/index", dependencies=[Auth])
+def card_index(game: str, later: BackgroundTasks, have=""):
+    """Every card, for the phone to keep. Empty when the phone already has this version."""
+    if not (v := cards.version(game_of(game))):
+        later.add_task(cards.refresh, game)
+        return JSONResponse({"detail": "Your server is getting the list of cards. Try again in a minute."}, 503, background=later)
+    if have == v:
+        return Response(status_code=204)
+    return FileResponse(cards.index_file(game), media_type="text/plain; charset=utf-8", headers={"Content-Encoding": "gzip", "X-Version": v})
+
+
+@app.get("/api/cards/picture", dependencies=[Auth])
+def card_picture(code: str):
+    code = codes.normalize(code)
+    url = cards.picture(code) if codes.is_card(code) else ""
+    if not url or not COVER_HOSTS.search(httpx.URL(url).host):
+        raise HTTPException(404)
+    try:
+        r = httpx.get(url, timeout=12, headers=lookup.UA, follow_redirects=True)
+    except httpx.HTTPError as e:
+        raise HTTPException(503) from e
+    if r.status_code != 200:
+        raise HTTPException(404)
+    return Response(r.content, media_type=r.headers.get("content-type", "image/jpeg"), headers={"Cache-Control": "private, max-age=2592000"})
+
+
+@app.post("/api/cards/read", dependencies=[Auth])
+def cards_read(body: ListIn):
+    if not cards.version(game_of(body.game)):
+        raise HTTPException(503, "Your server is still getting the list of cards. Try again in a few minutes.")
+    return cards.read_list(body.text, body.game)
+
+
+@app.post("/api/cards/add", dependencies=[Auth])
+def cards_add(body: CardsIn, later: BackgroundTasks):
+    """Add a stack in one go. A card already owned gets more copies."""
+    if bad := {c.condition for c in body.cards} - set(db.COMPLETENESS):
+        raise HTTPException(422, f"unknown condition: {bad.pop()}")
+    on = body.on.isoformat() if body.on else date.today().isoformat()
+    added, new, unknown = 0, [], []
+    list_ = cards.open_db()
+    with db.session() as con:
+        con.execute("BEGIN IMMEDIATE")
+        if done := con.execute("SELECT value FROM meta WHERE key=?", (f"batch:{body.id}",)).fetchone():
+            return {"added": int(done[0]), "unknown": []}
+        chosen = next((x for x in libraries(con) if x["id"] == body.library), None)
+        for c in body.cards:
+            code = codes.normalize(c.code)
+            hit = con.execute("SELECT item_id FROM barcodes WHERE code=?", (code,)).fetchone() if code else None
+            details = None if hit or not codes.is_card(code) else cards.find(list_, code)
+            if not hit and not details:
+                unknown.append(c.code)
+                continue
+            left = c.count
+            if hit:
+                item_id = hit["item_id"]
+            else:
+                item_id = insert(con, details, (chosen or route(con, details["kind"]))["id"], code, on, completeness=c.condition)
+                new.append(code)
+                left -= 1
+            for _ in range(left):
+                add_copy(con, item_id, on, completeness=c.condition)
+            added += c.count
+        con.execute("INSERT INTO meta VALUES(?,?)", (f"batch:{body.id}", str(added)))
+    list_.close()
+    if new:
+        later.add_task(finish_cards, new)
+    return {"added": added, "unknown": unknown}
+
+
 @app.get("/api/cardsets", dependencies=[Auth])
 def cardsets(game: str):
-    if game not in ("mtg", "pkm"):
-        raise HTTPException(422, "game must be mtg or pkm")
+    game_of(game)
     with db.session() as con:
         try:
             return {"sets": lookup.card_sets(con, game)}

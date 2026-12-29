@@ -65,6 +65,14 @@ packages:
       url: "https://pub.dev"
     source: hosted
     version: "1.19.1"
+  copy_with_extension:
+    dependency: transitive
+    description:
+      name: copy_with_extension
+      sha256: "40b1d96086685be1376d2dea8d7ea6aea97ab7e07e13ed66bee5fba1871b8100"
+      url: "https://pub.dev"
+    source: hosted
+    version: "18.0.1"
   crypto:
     dependency: transitive
     description:
@@ -554,6 +562,14 @@ packages:
       url: "https://pub.dev"
     source: hosted
     version: "0.7.14"
+  text_sight:
+    dependency: "direct main"
+    description:
+      name: text_sight
+      sha256: "07ea61691876b8fcfec80ed0910319afd65397a4270744819f1a882e6cb2a8dd"
+      url: "https://pub.dev"
+    source: hosted
+    version: "1.0.1"
   typed_data:
     dependency: transitive
     description:

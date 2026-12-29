@@ -1,7 +1,9 @@
 import 'package:material_ui/material_ui.dart';
 
+import 'cards.dart';
 import 'main.dart';
 import 'model.dart';
+import 'reader.dart';
 import 'state.dart';
 import 'ui.dart';
 
@@ -480,6 +482,7 @@ class SeriesView extends StatelessWidget {
             itemBuilder: (_, n) {
               final s = list[n];
               final miss = s.missing;
+              final set = app.library.isCard ? app.progress(s) : null;
               return InkWell(
                 onTap: () =>
                     s.items.length == 1 && s.items.first.volume == null ? app.select(s.items.first.id) : app.go(() => app.openSeries = s.name),
@@ -510,12 +513,24 @@ class SeriesView extends StatelessWidget {
                                 overflow: TextOverflow.ellipsis,
                                 style: TextStyle(fontSize: 14, color: look.dim, height: 1.4),
                               ),
+                            if (set != null && set.of > 0) ...[
+                              const SizedBox(height: 7),
+                              ClipRRect(
+                                borderRadius: BorderRadius.circular(2),
+                                child: LinearProgressIndicator(
+                                  value: set.have / set.of,
+                                  minHeight: 4,
+                                  color: look.accent,
+                                  backgroundColor: look.line,
+                                ),
+                              ),
+                            ],
                             if (miss.isNotEmpty)
                               Text(
                                 'Missing ${ranges(miss)}',
                                 maxLines: 1,
                                 overflow: TextOverflow.ellipsis,
-                                style: TextStyle(fontSize: 13, height: 1.4, color: look.dark ? const Color(0xFFFFB454) : const Color(0xFFB25B00)),
+                                style: TextStyle(fontSize: 13, height: 1.4, color: look.warn),
                               ),
                           ],
                         ),
@@ -524,7 +539,10 @@ class SeriesView extends StatelessWidget {
                       Column(
                         crossAxisAlignment: CrossAxisAlignment.end,
                         children: [
-                          Text(plural(s.items.length, app.library.noun), style: const TextStyle(fontSize: 14)),
+                          Text(
+                            set == null ? plural(s.items.length, app.library.noun) : '${set.have} of ${set.of}',
+                            style: const TextStyle(fontSize: 14),
+                          ),
                           if (s.read > 0)
                             Text('${s.read} ${app.library.status('done').toLowerCase()}', style: TextStyle(fontSize: 13, color: look.dim)),
                         ],
@@ -552,7 +570,13 @@ class SeriesScreen extends StatelessWidget {
     final s =
         app.seriesOf(app.library).where((s) => s.name.toLowerCase() == app.openSeries!.toLowerCase()).firstOrNull ?? Series(app.openSeries!, []);
     final miss = s.missing;
-    final cells = <(num, Item?)>[for (final i in s.items) (i.place, i), for (final n in miss) (n, null)]..sort((a, b) => a.$1.compareTo(b.$1));
+    final set = app.library.isCard && s.items.isNotEmpty ? app.progress(s) : null;
+    final cells = <(num, Object?)>[
+      for (final i in s.items) (i.place, i),
+      for (final n in miss) (n, null),
+      if (app.showGaps)
+        for (final p in set?.missing ?? const <Print>[]) (p.digits, p),
+    ]..sort((a, b) => a.$1.compareTo(b.$1));
     return Column(
       children: [
         TitleBar(
@@ -570,10 +594,30 @@ class SeriesScreen extends StatelessWidget {
           width: double.infinity,
           color: look.row,
           padding: const EdgeInsets.fromLTRB(16, 10, 16, 10),
-          child: Text(
-            '${plural(s.items.length, app.library.noun)} owned${app.library.isCard ? '' : ', ${s.read} ${app.library.status('done').toLowerCase()}'}${miss.isEmpty ? '' : '. Missing ${ranges(miss)}.'}',
-            style: TextStyle(fontSize: 15, color: look.dim),
-          ),
+          child: set != null
+              ? Row(
+                  children: [
+                    Expanded(
+                      child: Text('${set.have} of ${set.of} cards', style: TextStyle(fontSize: 15, color: look.dim)),
+                    ),
+                    if (set.missing.isNotEmpty)
+                      GestureDetector(
+                        behavior: HitTestBehavior.opaque,
+                        onTap: () => app.go(() => app.showGaps = !app.showGaps),
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(vertical: 4),
+                          child: Text(
+                            app.showGaps ? 'Hide missing' : 'Show ${set.missing.length} missing',
+                            style: TextStyle(fontSize: 15, color: look.accent, fontWeight: FontWeight.w600),
+                          ),
+                        ),
+                      ),
+                  ],
+                )
+              : Text(
+                  '${plural(s.items.length, app.library.noun)} owned${app.library.isCard ? '' : ', ${s.read} ${app.library.status('done').toLowerCase()}'}${miss.isEmpty ? '' : '. Missing ${ranges(miss)}.'}',
+                  style: TextStyle(fontSize: 15, color: look.dim),
+                ),
         ),
         Expanded(
           child: LayoutBuilder(
@@ -590,7 +634,9 @@ class SeriesScreen extends StatelessWidget {
                 ),
                 itemCount: cells.length,
                 itemBuilder: (_, i) {
-                  final (vol, item) = cells[i];
+                  final (vol, what) = cells[i];
+                  if (what is Print) return _Gap(what, w);
+                  final item = what as Item?;
                   return GestureDetector(
                     onTap: item == null ? null : () => app.select(item.id),
                     child: Column(
@@ -630,6 +676,74 @@ class SeriesScreen extends StatelessWidget {
           ),
         ),
       ],
+    );
+  }
+}
+
+/// A card still missing from a set.
+class _Gap extends StatelessWidget {
+  const _Gap(this.card, this.width);
+  final Print card;
+  final double width;
+  @override
+  Widget build(BuildContext context) {
+    final look = Look.of(context);
+    return GestureDetector(
+      onTap: () => showDialog<void>(
+        context: context,
+        builder: (d) => AlertDialog(
+          title: Text(card.name, style: const TextStyle(fontSize: 18)),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              CardPicture(card.code, 200, name: card.name),
+              const SizedBox(height: 10),
+              Text(
+                '${card.label}, ${card.set.name}',
+                textAlign: TextAlign.center,
+                style: TextStyle(fontSize: 14, color: look.dim),
+              ),
+            ],
+          ),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(d), child: const Text('Close')),
+            TextButton(
+              onPressed: () {
+                AppScope.of(context).toTray(TrayCard(card));
+                Navigator.pop(d);
+                ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('In your scan list. Open Scan to add it.')));
+              },
+              child: const Text('I have this'),
+            ),
+          ],
+        ),
+      ),
+      child: Column(
+        children: [
+          Container(
+            width: width,
+            height: width * 1.396,
+            alignment: Alignment.center,
+            padding: const EdgeInsets.all(4),
+            decoration: BoxDecoration(
+              border: Border.all(color: look.dim.withValues(alpha: .6)),
+              borderRadius: BorderRadius.circular(3),
+            ),
+            child: Text(
+              card.name,
+              maxLines: 4,
+              overflow: TextOverflow.ellipsis,
+              textAlign: TextAlign.center,
+              textScaler: TextScaler.noScaling,
+              style: TextStyle(fontSize: width * .115, color: look.dim),
+            ),
+          ),
+          SizedBox(
+            height: 18,
+            child: Text(card.number, maxLines: 1, style: TextStyle(fontSize: 12, color: look.dim)),
+          ),
+        ],
+      ),
     );
   }
 }

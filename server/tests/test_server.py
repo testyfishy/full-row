@@ -254,3 +254,61 @@ def test_cards_are_known_by_set_and_number(api, monkeypatch):
     api.post(f"/api/items/{r['item']['id']}/copies", json={"completeness": "near_mint"})
     assert api.get("/api/summary").json()["duplicates"] == 0 and api.get("/api/items").json()["total"] == 2
     assert [s["name"] for s in api.get("/api/summary").json()["libraries"]][-2:] == ["Magic Cards", "Pokémon Cards"]
+
+
+@pytest.fixture
+def few_cards(api):
+    """A handful of cards standing in for the full lists."""
+    from app import cards
+    con = cards.open_db()
+    with con:
+        con.executemany("INSERT OR REPLACE INTO sets VALUES(?,?,?,?,?,?)", [("mtg", "fin", "Final Fantasy", "FIN", "2025", 309), ("mtg", "dom", "Dominaria", "DOM", "2018", 269),
+                                                                 ("mtg", "inv", "Invasion", "INV", "2000", 350), ("pkm", "sv03.5", "151", "MEW", "2023", 165)])
+        con.executemany("INSERT OR REPLACE INTO cards VALUES(?,?,?,?,?,?,?,?)", [
+            ("mtg:fin:100", "mtg", "fin", "100", "Cloud, Midgar Mercenary", "", "nf", "abc"), ("mtg:fin:551", "mtg", "fin", "551", "Traveling Chocobo", "", "f", "abd"),
+            ("mtg:dom:60", "mtg", "dom", "60", "Opt", "", "nf", ""), ("mtg:inv:64", "mtg", "inv", "64", "Opt", "", "nf", ""),
+            ("pkm:sv03.5:6", "pkm", "sv03.5", "006", "Charizard ex", "", "", "")])
+    for game in cards.GAMES:
+        cards._write_index(con, game)
+    con.close()
+    return cards
+
+
+def test_a_stack_is_added_once_however_often_it_is_sent(api, few_cards, monkeypatch):
+    asked = []
+    monkeypatch.setattr(main, "finish_cards", asked.append)
+    batch = {"id": "phone-made-this-up", "library": lib(api, "Magic Cards"), "on": "2026-12-29", "cards": [
+        {"code": "mtg:fin:100", "count": 3, "condition": "near_mint"}, {"code": "mtg:fin:100:foil"}, {"code": "mtg:fin:9999"}]}
+    assert api.post("/api/cards/add", json=batch).json() == {"added": 4, "unknown": ["mtg:fin:9999"]}
+    assert api.post("/api/cards/add", json=batch).json()["added"] == 4
+    items = api.get("/api/items").json()["items"]
+    assert sorted((i["title"], i["finish"], i["copies"], i["number"]) for i in items) == [
+        ("Cloud, Midgar Mercenary", "", 3, "FIN 100"), ("Cloud, Midgar Mercenary", "foil", 1, "FIN 100")]
+    assert asked == [["mtg:fin:100", "mtg:fin:100:foil"]]
+    api.post("/api/cards/add", json=batch | {"id": "a-later-scan"})
+    assert sum(i["copies"] for i in api.get("/api/items").json()["items"]) == 8
+    assert api.post("/api/cards/add", json=batch | {"id": "bad-condition", "cards": [{"code": "mtg:fin:100", "condition": "chewed"}]}).status_code == 422
+
+
+def test_the_phone_gets_the_card_list_only_when_it_changed(api, few_cards):
+    r = api.get("/api/cards/index?game=mtg")
+    assert "=fin\tFinal Fantasy\tFIN\t2025\t309\n100\tCloud, Midgar Mercenary\t\tnf\n" in r.text
+    assert api.get(f"/api/cards/index?game=mtg&have={r.headers['x-version']}").status_code == 204
+    assert api.get("/api/cards/index?game=chess").status_code == 422
+
+
+@pytest.mark.parametrize("text", [
+    "Card,Set ID,Collector Number,Quantity,Foil\n\"Cloud, Midgar Mercenary\",FIN,100,2,foil\nOpt,DOM,60,1,\nNo Such Card,DOM,900,1,",
+    "sep=,\nQuantity,Card Name,Set Code,Set Name,Card Number,Condition,Printing\n2,\"Cloud, Midgar Mercenary\",FIN,Final Fantasy,100,NearMint,Foil\n1,Opt,DOM,Dominaria,60,,Normal\n1,No Such Card,XXX,,1,,Normal",
+    "Deck\n2 Cloud, Midgar Mercenary (FIN) 100 *F*\n1x Opt [DOM]\n1 No Such Card"])
+def test_lists_from_other_apps(api, few_cards, text):
+    r = api.post("/api/cards/read", json={"game": "mtg", "text": text}).json()
+    assert [(x["code"], x["count"], x["choices"]) for x in r["rows"]] == [("mtg:fin:100:foil", 2, []), ("mtg:dom:60", 1, [])]
+    assert len(r["missed"]) == 1 and "No Such Card" in r["missed"][0]
+
+
+def test_an_unclear_line_comes_back_with_its_choices(api, few_cards):
+    rows = api.post("/api/cards/read", json={"game": "mtg", "text": "4 Opt\n1 Traveling Chocobo"}).json()["rows"]
+    assert [c["code"] for c in rows[0]["choices"]] == ["mtg:dom:60", "mtg:inv:64"] and rows[0]["count"] == 4
+    assert rows[1]["code"] == "mtg:fin:551:foil"  # only made in foil
+    assert api.post("/api/cards/read", json={"game": "pkm", "text": "Name,Set,Number,Variant\nCharizard ex,151,006/165,Reverse Holofoil"}).json()["rows"][0]["code"] == "pkm:sv03.5:6:reverse"
