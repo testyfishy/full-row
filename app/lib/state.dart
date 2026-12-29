@@ -75,6 +75,31 @@ class AppState extends ChangeNotifier {
   String libraryId = '', page = '', query = '', sort = 'title', look = 'auto';
   bool searching = false, showDuplicates = false, showGaps = false;
   int why = 0; // which duplicates: all, not decided, on purpose, by accident
+  /// How the person wants the app to start out. Changed in Settings, kept on the phone.
+  final Map<String, dynamic> defaults = {
+    'sort': 'title',
+    'shape': '', // each library's own
+    'statuses': <String>[],
+    'gaps': false, // only series with missing volumes
+    'progress': false, // the Progress tab
+    'home': '', // all libraries, 'scan', or the id of one library
+    'missing': true, // point out missing volumes
+    'duplicates': true, // the Duplicates line under the libraries
+  };
+
+  Future<void> setDefault(String k, Object v) async {
+    go(() {
+      defaults[k] = v;
+      if (k == 'sort') sort = v as String;
+      if (k == 'shape') views.clear(); // so it shows everywhere
+      if (k == 'statuses' || k == 'gaps') startFilters();
+    });
+    if (preview) return;
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString('defaults', jsonEncode(defaults));
+    await prefs.setString('views', jsonEncode(views));
+  }
+
   /// How each library is shown, where the person changed it: grouped into series or not, then cards, covers or compact.
   final Map<String, String> views = {};
   Set<String> statuses = {}, onPlatforms = {}; // filters, for the open library only
@@ -87,8 +112,13 @@ class AppState extends ChangeNotifier {
   Library get library => _find(libraryId) ?? libraries.firstOrNull ?? _none;
   Library? _find(String id) => libraries.where((l) => l.id == id).firstOrNull;
 
-  bool get grouped => (views[library.id] ?? library.view).startsWith('series');
-  String get shape => switch (views[library.id] ?? library.view) {
+  String get _shown {
+    final own = library.view, s = defaults['shape'] as String;
+    return views[library.id] ?? (s.isEmpty ? own : (own == 'series' ? 'series $s' : s));
+  }
+
+  bool get grouped => _shown.startsWith('series');
+  String get shape => switch (_shown) {
     'covers' || 'series covers' => 'covers',
     'compact' || 'series compact' => 'compact',
     _ => 'cards',
@@ -106,6 +136,14 @@ class AppState extends ChangeNotifier {
     ...onPlatforms,
     if (onlyGaps) 'Missing volumes',
   ].join(', ');
+
+  /// The filters a library opens with.
+  void startFilters() {
+    resetFilters();
+    if (library.isCard || library.isHardware) return; // nothing to have read or played
+    statuses = {...List<String>.from(defaults['statuses'])};
+    onlyGaps = library.isPrint && defaults['gaps'] == true;
+  }
 
   void resetFilters() {
     statuses = {};
@@ -151,6 +189,8 @@ class AppState extends ChangeNotifier {
       token = await _key.read(key: 'token') ?? '';
       lock = locked = _prefs.getBool('lock') ?? false;
       look = _prefs.getString('look') ?? 'auto';
+      defaults.addAll(Map<String, dynamic>.from(jsonDecode(_prefs.getString('defaults') ?? '{}')));
+      sort = defaults['sort'];
       views.addAll(Map<String, String>.from(jsonDecode(_prefs.getString('views') ?? '{}')));
       final work = _prefs.getString('work'); // before 1.2 the two were kept apart
       final kept = work == null
@@ -171,6 +211,8 @@ class AppState extends ChangeNotifier {
       } catch (_) {
         // A damaged cache is only a copy; the next sync rebuilds it.
       }
+      if (defaults['home'] == 'scan') tab = 3;
+      if (_find(defaults['home']) case final l?) openLibrary(l);
       await journal.load();
       if (signedIn) unawaited(sync());
       AppLifecycleListener(onInactive: _veil, onHide: _away, onPause: _sendJournal, onResume: _back);
@@ -201,7 +243,7 @@ class AppState extends ChangeNotifier {
         query = '';
       });
     }
-    if (page.isNotEmpty) return () => go(() => page = '');
+    if (page.isNotEmpty) return () => go(() => page = page == 'devices' ? 'security' : '');
     if (tab != 0) return () => go(() => tab = 0);
     if (inside) return () => go(() => inside = false);
     return null;
@@ -209,7 +251,7 @@ class AppState extends ChangeNotifier {
 
   void openLibrary(Library l) => go(() {
     libraryId = l.id;
-    resetFilters();
+    startFilters();
     openSeries = null;
     inside = true;
   });

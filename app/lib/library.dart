@@ -460,7 +460,7 @@ class LibrariesView extends StatelessWidget {
               ),
             ),
           ),
-        if (app.duplicates.isNotEmpty)
+        if (app.defaults['duplicates'] == true && app.duplicates.isNotEmpty)
           InkWell(
             onTap: () => app.go(() => app.showDuplicates = true),
             child: Container(
@@ -482,16 +482,14 @@ class LibrariesView extends StatelessWidget {
               ),
             ),
           ),
-        InkWell(
-          onTap: () => app.go(() {
-            app.tab = 2;
-            app.page = 'libraries';
-          }),
-          child: Padding(
-            padding: const EdgeInsets.all(16),
-            child: Text('Add or change libraries', style: TextStyle(fontSize: 16, color: look.accent)),
+        if (app.libraries.isEmpty)
+          Padding(
+            padding: const EdgeInsets.all(24),
+            child: Text(
+              app.syncing ? 'Getting your libraries' : 'No libraries yet. Add one in Settings, under Libraries.',
+              style: TextStyle(fontSize: 16, color: look.dim),
+            ),
           ),
-        ),
       ],
     );
   }
@@ -667,7 +665,7 @@ class SeriesView extends StatelessWidget {
             s.name,
             set == null ? plural(s.items.length, app.library.noun) : '${set.have} of ${set.of}',
             () => open(s),
-            warn: s.missing.isEmpty ? '' : '${s.missing.length} missing',
+            warn: s.missing.isEmpty || app.defaults['missing'] != true ? '' : '${s.missing.length} missing',
           );
         },
       );
@@ -680,7 +678,7 @@ class SeriesView extends StatelessWidget {
             itemCount: list.length,
             itemBuilder: (_, n) {
               final s = list[n];
-              final miss = s.missing;
+              final miss = app.defaults['missing'] == true ? s.missing : const <int>[];
               final set = app.library.isCard ? app.progress(s) : null;
               return InkWell(
                 onTap: () => open(s),

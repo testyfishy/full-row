@@ -19,8 +19,8 @@ workflows:
     scripts:
       - name: Signing
         script: xcode-project use-profiles
-      - name: Check and test
-        script: flutter pub get && flutter analyze && flutter test
+      - name: Packages
+        script: flutter pub get              # GitHub has already run the tests, for free. See .github/workflows
       - name: Build
         script: |
           BUILD=$(($(app-store-connect get-latest-testflight-build-number "$APP_STORE_APPLE_ID" || echo 0) + 1))

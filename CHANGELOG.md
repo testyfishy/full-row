@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.6.0
+
+- Settings has a short first page and a page for each topic
+- Defaults for sorting, view and filters, for the tabs, and for the screen the app opens to
+- The Progress tab is off until you turn it on
+- Libraries are added and changed in Settings only
+
 ## 1.5.0
 
 - The library screen has one bar instead of three rows. Its title picks the library, and the Library tab leads back to all of them

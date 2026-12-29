@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' show Response;
 import 'package:http/testing.dart';
@@ -175,7 +177,7 @@ void main() {
           () => app.showDuplicates = false,
           () => app.tab = 1,
           () => app.tab = 2,
-          () => app.page = 'libraries',
+          for (final p in ['appearance', 'browsing', 'tabs', 'sources', 'security', 'server', 'backups', 'about', 'libraries']) () => app.page = p,
           () => app.page = 'devices',
           () => app.asking = {
             'id': 'x',
@@ -384,6 +386,46 @@ void main() {
     await tester.tap(find.text('Library').last); // the tab leads back to all libraries
     await tester.pumpAndSettle();
     expect(app.inside, isFalse);
+  });
+
+  testWidgets('Progress is a choice, and libraries are changed in Settings only', (tester) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(466, 678);
+    addTearDown(tester.view.reset);
+    SharedPreferences.setMockInitialValues({});
+    final app = state();
+    await tester.pumpWidget(LibraryApp(app));
+    expect(find.text('Progress'), findsNothing);
+    expect(find.text('Add or change libraries'), findsNothing);
+    await tester.tap(find.text('Settings').last);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Tabs and start screen'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Show the Progress tab'));
+    await tester.pumpAndSettle();
+    expect(find.text('Progress'), findsOneWidget);
+    app.back!();
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Libraries'));
+    await tester.pumpAndSettle();
+    expect(find.byTooltip('Add a library'), findsOneWidget);
+  });
+
+  test('defaults apply to every library, and Reset still shows everything', () async {
+    SharedPreferences.setMockInitialValues({});
+    final app = state();
+    app.openLibrary(app.libraries.first);
+    await app.show(shape: 'covers');
+    await app.setDefault('shape', 'compact');
+    await app.setDefault('statuses', ['done']);
+    expect((app.shape, app.grouped, app.filtered), ('compact', true, 'Read'));
+    app.openLibrary(app.libraries.last); // cards are never read, so this must not hide them
+    expect((app.shape, app.filtered, app.visible.length), ('compact', '', 1));
+    app.openLibrary(app.libraries.first);
+    app.resetFilters();
+    expect(app.visible.length, 3);
+    final saved = jsonDecode((await SharedPreferences.getInstance()).getString('defaults')!);
+    expect('${saved['shape']} ${saved['statuses']}', 'compact [done]');
   });
 }
 

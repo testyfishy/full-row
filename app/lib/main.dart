@@ -158,6 +158,9 @@ const _tabs = [
   (2, Icons.settings_outlined, 'Settings'),
 ];
 
+Iterable<(int, IconData, String)> _shownTabs(BuildContext context) =>
+    _tabs.where((t) => t.$1 != 1 || AppScope.of(context).defaults['progress'] == true);
+
 class _Tab extends StatelessWidget {
   const _Tab(this.index, this.icon, this.label);
   final int index;
@@ -225,7 +228,9 @@ class SideTabs extends StatelessWidget {
       padding: EdgeInsets.only(top: clear + 8),
       child: SingleChildScrollView(
         child: Column(
-          children: [for (final (i, icon, label) in _tabs) Padding(padding: const EdgeInsets.only(bottom: 20), child: _Tab(i, icon, label))],
+          children: [
+            for (final (i, icon, label) in _shownTabs(context)) Padding(padding: const EdgeInsets.only(bottom: 20), child: _Tab(i, icon, label)),
+          ],
         ),
       ),
     );
@@ -247,7 +252,10 @@ class BottomTabs extends StatelessWidget {
         minimum: const EdgeInsets.only(bottom: 6),
         child: Padding(
           padding: const EdgeInsets.only(top: 8),
-          child: Row(mainAxisAlignment: MainAxisAlignment.spaceEvenly, children: [for (final (i, icon, label) in _tabs) _Tab(i, icon, label)]),
+          child: Row(
+            mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+            children: [for (final (i, icon, label) in _shownTabs(context)) _Tab(i, icon, label)],
+          ),
         ),
       ),
     );

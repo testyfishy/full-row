@@ -130,6 +130,15 @@ class BackTo extends StatelessWidget {
   );
 }
 
+/// Back to where a settings page came from. With the list still beside it there is nowhere to go back to.
+Widget? settingsBack(BuildContext context) {
+  final app = AppScope.of(context), under = app.page == 'devices';
+  if (!under && settingsSplit(context)) return null;
+  return BackTo(under ? 'Security' : 'Settings', () => app.go(() => app.page = under ? 'security' : ''));
+}
+
+bool settingsSplit(BuildContext context) => MediaQuery.sizeOf(context).width >= 840;
+
 class Segments extends StatelessWidget {
   const Segments(this.labels, this.index, this.onTap, {super.key});
   final List<String> labels;

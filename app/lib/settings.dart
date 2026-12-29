@@ -1,5 +1,6 @@
 import 'package:material_ui/material_ui.dart';
 
+import 'journal.dart';
 import 'libraries.dart';
 import 'main.dart';
 import 'model.dart';
@@ -7,25 +8,135 @@ import 'signin.dart';
 import 'state.dart';
 import 'ui.dart';
 
+/// A short first page, and a page for each topic. Unfolded, the two sit side by side.
 class SettingsScreen extends StatelessWidget {
   const SettingsScreen({super.key});
   @override
   Widget build(BuildContext context) {
-    final app = AppScope.of(context);
-    final look = Look.of(context);
-    if (app.page == 'libraries') return const LibrariesPage();
-    if (app.page == 'devices') return const DevicesPage();
-    final keys = app.summary['keys'] ?? {};
-    final b = Map<String, dynamic>.from(app.summary['backup'] ?? {});
-    final failed = b['ok'] == false;
-    Widget head(String t) => Padding(
-      padding: const EdgeInsets.fromLTRB(16, 18, 16, 7),
-      child: Text(
-        t,
-        style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600, color: look.dim),
+    final app = AppScope.of(context), split = settingsSplit(context);
+    Widget page(String p) => switch (p) {
+      'libraries' => const LibrariesPage(),
+      'devices' => const DevicesPage(),
+      'browsing' => const _Browsing(),
+      'tabs' => const _Tabs(),
+      'sources' => const _Sources(),
+      'security' => const _Security(),
+      'server' => const _Server(),
+      'backups' => const _Backups(),
+      'about' => const _About(),
+      _ => const _Appearance(),
+    };
+    if (!split) return app.page.isEmpty ? const _Topics() : page(app.page);
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        const SizedBox(width: 340, child: _Topics()),
+        VerticalDivider(width: 1, color: Look.of(context).line),
+        Expanded(child: page(app.page)),
+      ],
+    );
+  }
+}
+
+const _looks = {'auto': 'Match phone', 'light': 'Light', 'dark': 'Dark'};
+
+class _Topics extends StatelessWidget {
+  const _Topics();
+  @override
+  Widget build(BuildContext context) {
+    final app = AppScope.of(context), look = Look.of(context);
+    final keys = app.summary['keys'] ?? {}, on = keyServices.where((k) => keys[k.id]?['on'] == true).length;
+    final trouble = _backupTrouble(app).isNotEmpty;
+    final open = app.page == 'devices' ? 'security' : (app.page.isEmpty ? 'appearance' : app.page);
+    Widget topic(String page, IconData icon, String name, [String value = '', bool warn = false]) => InkWell(
+      onTap: () => app.go(() => app.page = page),
+      child: Container(
+        constraints: const BoxConstraints(minHeight: 50),
+        padding: const EdgeInsets.fromLTRB(16, 8, 8, 8),
+        decoration: BoxDecoration(
+          color: settingsSplit(context) && open == page ? Color.alphaBlend(look.accent.withValues(alpha: .14), look.row) : look.row,
+          border: Border(bottom: BorderSide(color: look.line)),
+        ),
+        child: Row(
+          children: [
+            Icon(icon, size: 24, color: look.accent),
+            const SizedBox(width: 14),
+            Expanded(flex: 3, child: Text(name, style: const TextStyle(fontSize: 16))),
+            if (value.isNotEmpty)
+              Expanded(
+                flex: 2,
+                child: Text(
+                  value,
+                  maxLines: 1,
+                  textAlign: TextAlign.right,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(fontSize: 15, color: warn ? _red : look.dim),
+                ),
+              ),
+            Icon(Icons.chevron_right, color: look.dim, size: 22),
+          ],
+        ),
       ),
     );
-    Widget row(String l, String v, {VoidCallback? onTap, Color? color, bool arrow = false}) => InkWell(
+    return _Page('Settings', [
+      const SizedBox(height: 14),
+      topic('appearance', Icons.contrast, 'Appearance', _looks[app.look]!),
+      topic('browsing', Icons.tune, 'Sorting and view'),
+      topic('tabs', Icons.space_dashboard_outlined, 'Tabs and start screen'),
+      const SizedBox(height: 22),
+      topic('libraries', Icons.menu_book, 'Libraries', '${app.libraries.length}'),
+      topic('sources', Icons.travel_explore, 'Covers and details', on == 0 ? 'Add keys' : '$on of ${keyServices.length} keys'),
+      const SizedBox(height: 22),
+      topic('security', Icons.lock_outline, 'Sign-in and security'),
+      topic('server', Icons.dns_outlined, 'Server', app.online ? 'Connected' : 'Offline', !app.online),
+      topic('backups', Icons.cloud_done_outlined, 'Backups', trouble ? 'Problem' : '', trouble),
+      const SizedBox(height: 22),
+      topic('about', Icons.info_outline, 'About', Journal.version),
+    ], top: true);
+  }
+}
+
+class _Page extends StatelessWidget {
+  const _Page(this.title, this.children, {this.top = false});
+  final String title;
+  final List<Widget> children;
+  final bool top;
+  @override
+  Widget build(BuildContext context) => Column(
+    children: [
+      TitleBar(title, leading: top ? null : settingsBack(context)),
+      Expanded(
+        child: ListView(padding: const EdgeInsets.only(bottom: 34), children: children),
+      ),
+    ],
+  );
+}
+
+const _red = Color(0xFFD23B2F);
+
+Widget _head(BuildContext context, String t) => Padding(
+  padding: const EdgeInsets.fromLTRB(16, 18, 16, 7),
+  child: Text(
+    t,
+    style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600, color: Look.of(context).dim),
+  ),
+);
+
+Widget _note(BuildContext context, String t) => Padding(
+  padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
+  child: Text(t, style: TextStyle(fontSize: 13, height: 1.35, color: Look.of(context).dim)),
+);
+
+class _Row extends StatelessWidget {
+  const _Row(this.label, this.value, {this.onTap, this.color, this.arrow = false});
+  final String label, value;
+  final VoidCallback? onTap;
+  final Color? color;
+  final bool arrow;
+  @override
+  Widget build(BuildContext context) {
+    final look = Look.of(context);
+    return InkWell(
       onTap: onTap,
       child: Container(
         constraints: const BoxConstraints(minHeight: 48),
@@ -38,14 +149,14 @@ class SettingsScreen extends StatelessWidget {
           children: [
             Expanded(
               flex: 2,
-              child: Text(l, style: TextStyle(fontSize: 16, color: onTap != null && v.isEmpty && !arrow ? look.accent : look.text)),
+              child: Text(label, style: TextStyle(fontSize: 16, color: onTap != null && value.isEmpty && !arrow ? look.accent : look.text)),
             ),
-            if (v.isNotEmpty) ...[
+            if (value.isNotEmpty) ...[
               const SizedBox(width: 12),
               Expanded(
                 flex: 3,
                 child: Text(
-                  v,
+                  value,
                   textAlign: TextAlign.right,
                   style: TextStyle(fontSize: 16, color: color ?? look.dim),
                 ),
@@ -56,74 +167,226 @@ class SettingsScreen extends StatelessWidget {
         ),
       ),
     );
-    String when(String? iso) {
-      final d = DateTime.tryParse(iso ?? '')?.toLocal();
-      return d == null
-          ? 'Never'
-          : '${prettyDate(isoDate(d))}, ${d.hour % 12 == 0 ? 12 : d.hour % 12}:${d.minute.toString().padLeft(2, '0')} ${d.hour < 12 ? 'AM' : 'PM'}';
-    }
+  }
+}
 
-    return Column(
-      children: [
-        const TitleBar('Settings'),
-        Expanded(
-          child: ListView(
-            padding: const EdgeInsets.only(bottom: 34),
-            children: [
-              head('Appearance'),
-              Container(
-                color: look.row,
-                padding: const EdgeInsets.all(12),
-                child: Segments(
-                  const ['Match phone', 'Light', 'Dark'],
-                  const ['auto', 'light', 'dark'].indexOf(app.look),
-                  (i) => app.setLook(const ['auto', 'light', 'dark'][i]),
-                ),
-              ),
-              head('Libraries'),
-              row('Libraries', '${app.libraries.length}', onTap: () => app.go(() => app.page = 'libraries'), arrow: true),
-              head('API keys'),
-              for (final k in keyServices)
-                row(
-                  k.name,
-                  keys[k.id]?['on'] == true ? 'On, ends in ${keys[k.id]['hint']}' : 'Add',
-                  onTap: () => showDialog<void>(context: context, builder: (_) => KeyDialog(app, k)),
-                  arrow: true,
-                ),
-              head('Server'),
-              row('Address', Uri.parse(app.server).host),
-              row('Status', app.online ? 'Connected' : 'Offline'),
-              row('Items', '${app.items.length}'),
-              if (app.queue.isNotEmpty) row('Waiting to send', '${app.queue.length}', onTap: app.sync),
-              head('Sign-in'),
-              row('Devices and password', '', onTap: () => app.go(() => app.page = 'devices'), arrow: true),
-              const LockSwitch(),
-              head('Backups'),
-              row('Last backup', when(b['at'])),
-              if (!failed && DateTime.now().difference(DateTime.tryParse(b['at'] ?? '') ?? DateTime.now()).inHours > 48)
-                row('Problem', 'The last backup is more than two days old', color: const Color(0xFFD23B2F)),
-              if (failed) row('Problem', '${b['error']}', color: const Color(0xFFD23B2F)),
-              row(
-                'Back up now',
-                '',
-                onTap: () => attempt(context, () async {
-                  await app.call('POST', '/api/backup');
-                  await app.sync();
-                }),
-              ),
-              head('About'),
-              row('Source code', 'github.com/testyfishy/personal-library'),
-              row(
-                'Licenses',
-                '',
-                onTap: () => showLicensePage(context: context, applicationName: 'Personal Library'),
-              ),
-            ],
-          ),
-        ),
-      ],
+class _Switch extends StatelessWidget {
+  const _Switch(this.label, this.on, this.onChanged);
+  final String label;
+  final bool on;
+  final ValueChanged<bool> onChanged;
+  @override
+  Widget build(BuildContext context) {
+    final look = Look.of(context);
+    return Material(
+      color: look.row,
+      shape: Border(bottom: BorderSide(color: look.line)),
+      child: SwitchListTile(
+        contentPadding: const EdgeInsets.symmetric(horizontal: 16),
+        title: Text(label, style: TextStyle(fontSize: 16, color: look.text)),
+        value: on,
+        onChanged: onChanged,
+      ),
     );
   }
+}
+
+/// A list where one line has the check mark.
+Widget _oneOf(BuildContext context, Map<String, String> all, String now, ValueChanged<String> onTap) {
+  final look = Look.of(context);
+  return Column(
+    children: [
+      for (final MapEntry(:key, :value) in all.entries)
+        InkWell(
+          onTap: () => onTap(key),
+          child: Semantics(
+            selected: key == now,
+            child: Container(
+              constraints: const BoxConstraints(minHeight: 48),
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+              decoration: BoxDecoration(
+                color: look.row,
+                border: Border(bottom: BorderSide(color: look.line)),
+              ),
+              child: Row(
+                children: [
+                  Expanded(child: Text(value, style: const TextStyle(fontSize: 16))),
+                  if (key == now) Icon(Icons.check, size: 22, color: look.accent),
+                ],
+              ),
+            ),
+          ),
+        ),
+    ],
+  );
+}
+
+class _Appearance extends StatelessWidget {
+  const _Appearance();
+  @override
+  Widget build(BuildContext context) {
+    final app = AppScope.of(context);
+    return _Page('Appearance', [const SizedBox(height: 14), _oneOf(context, _looks, app.look, app.setLook), _note(context, 'Dark uses true black.')]);
+  }
+}
+
+class _Browsing extends StatelessWidget {
+  const _Browsing();
+  @override
+  Widget build(BuildContext context) {
+    final app = AppScope.of(context), d = app.defaults;
+    final statuses = List<String>.from(d['statuses']);
+    void flip(String s, bool on) => app.setDefault('statuses', [...statuses.where((x) => x != s), if (on) s]);
+    return _Page('Sorting and view', [
+      _note(context, 'How every library starts out. You can still change it in a library, with the button at the top left.'),
+      _head(context, 'Sort by'),
+      _oneOf(
+        context,
+        const {'title': 'Series or name', 'creator': 'Author or developer', 'added': 'Newest first'},
+        d['sort'],
+        (v) => app.setDefault('sort', v),
+      ),
+      _head(context, 'Show as'),
+      _oneOf(
+        context,
+        const {'': 'As set for each library', 'cards': 'Cards', 'covers': 'Covers only', 'compact': 'Compact, no pictures'},
+        d['shape'],
+        (v) => app.setDefault('shape', v),
+      ),
+      _head(context, 'Start with only'),
+      _Switch('Not read or played', statuses.contains('unread'), (on) => flip('unread', on)),
+      _Switch('Reading or playing', statuses.contains('in_progress'), (on) => flip('in_progress', on)),
+      _Switch('Read or beaten', statuses.contains('done'), (on) => flip('done', on)),
+      _Switch('Series with missing volumes', d['gaps'], (on) => app.setDefault('gaps', on)),
+      _note(context, 'With all of these off, a library opens showing everything.'),
+      _head(context, 'Point out'),
+      _Switch('Missing volumes', d['missing'], (on) => app.setDefault('missing', on)),
+      _Switch('Duplicates', d['duplicates'], (on) => app.setDefault('duplicates', on)),
+    ]);
+  }
+}
+
+class _Tabs extends StatelessWidget {
+  const _Tabs();
+  @override
+  Widget build(BuildContext context) {
+    final app = AppScope.of(context), d = app.defaults;
+    final homes = {'': 'All libraries', 'scan': 'Scan', for (final l in app.libraries) l.id: l.name};
+    return _Page('Tabs and start screen', [
+      const SizedBox(height: 14),
+      _Switch('Show the Progress tab', d['progress'], (on) => app.setDefault('progress', on)),
+      _note(context, 'What you are reading or playing now, and what you have finished.'),
+      _head(context, 'Open the app to'),
+      _oneOf(context, homes, homes.containsKey(d['home']) ? d['home'] : '', (v) => app.setDefault('home', v)),
+    ]);
+  }
+}
+
+class _Sources extends StatelessWidget {
+  const _Sources();
+  @override
+  Widget build(BuildContext context) {
+    final app = AppScope.of(context), keys = app.summary['keys'] ?? {};
+    return _Page('Covers and details', [
+      _head(context, 'Your keys'),
+      for (final k in keyServices) ...[
+        _Row(
+          k.name,
+          keys[k.id]?['on'] == true ? 'On, ends in ${keys[k.id]['hint']}' : 'Add',
+          onTap: () => showDialog<void>(context: context, builder: (_) => KeyDialog(app, k)),
+          arrow: true,
+        ),
+        _note(context, k.use),
+      ],
+      _head(context, 'No key needed'),
+      const _Row('Books', 'Open Library, openBD, Penguin Random House, Google'),
+      const _Row('Magic cards', 'Scryfall'),
+      const _Row('Pokémon cards', 'TCGdex'),
+      const _Row('Game barcodes', 'UPCitemdb, 100 a day'),
+    ]);
+  }
+}
+
+class _Security extends StatelessWidget {
+  const _Security();
+  @override
+  Widget build(BuildContext context) {
+    final app = AppScope.of(context);
+    return _Page('Security', [
+      const SizedBox(height: 14),
+      _Row('Devices and password', '', onTap: () => app.go(() => app.page = 'devices'), arrow: true),
+      const LockSwitch(),
+    ]);
+  }
+}
+
+class _Server extends StatelessWidget {
+  const _Server();
+  @override
+  Widget build(BuildContext context) {
+    final app = AppScope.of(context);
+    return _Page('Server', [
+      const SizedBox(height: 14),
+      _Row('Address', Uri.parse(app.server).host),
+      _Row('Status', app.online ? 'Connected' : 'Offline', color: app.online ? null : _red),
+      _Row('Items', '${app.items.length}'),
+      if (app.queue.isNotEmpty) _Row('Waiting to send', '${app.queue.length}'),
+      _Row(app.syncing ? 'Refreshing' : 'Refresh now', '', onTap: app.sync),
+      if (app.error.isNotEmpty) _note(context, app.error),
+      if (app.summary['log'] == true)
+        _note(context, 'Your server keeps a log of errors and misread cards. It stays there and is deleted after 30 days.'),
+    ]);
+  }
+}
+
+String _backupTrouble(AppState app) {
+  final b = app.summary['backup'] ?? {};
+  if (b['ok'] == false) return '${b['error']}';
+  final at = DateTime.tryParse(b['at'] ?? '');
+  return at != null && DateTime.now().difference(at).inHours > 48 ? 'The last backup is more than two days old' : '';
+}
+
+class _Backups extends StatelessWidget {
+  const _Backups();
+  @override
+  Widget build(BuildContext context) {
+    final app = AppScope.of(context), trouble = _backupTrouble(app);
+    final at = DateTime.tryParse((app.summary['backup'] ?? {})['at'] ?? '')?.toLocal();
+    final when = at == null
+        ? 'Never'
+        : '${prettyDate(isoDate(at))}, ${at.hour % 12 == 0 ? 12 : at.hour % 12}:${at.minute.toString().padLeft(2, '0')} ${at.hour < 12 ? 'AM' : 'PM'}';
+    return _Page('Backups', [
+      const SizedBox(height: 14),
+      _Row('Last backup', when),
+      if (trouble.isNotEmpty) _Row('Problem', trouble, color: _red),
+      _Row(
+        'Back up now',
+        '',
+        onTap: () => attempt(context, () async {
+          await app.call('POST', '/api/backup');
+          await app.sync();
+        }),
+      ),
+      _note(context, 'Your server makes one every night. It keeps daily ones for two weeks, then weekly and monthly ones for a year.'),
+    ]);
+  }
+}
+
+class _About extends StatelessWidget {
+  const _About();
+  @override
+  Widget build(BuildContext context) => _Page('About', [
+    const SizedBox(height: 14),
+    const _Row('Version', Journal.version),
+    const _Row('Source code', 'github.com/testyfishy/personal-library'),
+    _Row(
+      'Licenses',
+      '',
+      onTap: () => showLicensePage(context: context, applicationName: 'Personal Library'),
+      arrow: true,
+    ),
+    _note(context, 'Free and open source under AGPL-3.0. The projects it learned from are credited with the source code.'),
+  ]);
 }
 
 /// A lookup service that takes the person's own key. The key goes to their server and stays there.

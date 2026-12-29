@@ -16,11 +16,7 @@ class LibrariesPage extends StatelessWidget {
     void open(Library? l) => showDialog<void>(context: context, builder: (_) => LibraryDialog(app, l));
     return Column(
       children: [
-        TitleBar(
-          'Libraries',
-          leading: BackTo('Settings', () => app.go(() => app.page = '')),
-          actions: [BarButton(Icons.add, 'Add a library', () => open(null))],
-        ),
+        TitleBar('Libraries', leading: settingsBack(context), actions: [BarButton(Icons.add, 'Add a library', () => open(null))]),
         Expanded(
           child: ReorderableListView.builder(
             buildDefaultDragHandles: false,

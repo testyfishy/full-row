@@ -477,7 +477,7 @@ class _DevicesPageState extends State<DevicesPage> {
     String day(num t) => prettyDate(isoDate(DateTime.fromMillisecondsSinceEpoch((t * 1000).round())));
     return Column(
       children: [
-        TitleBar('Devices', leading: BackTo('Settings', () => app.go(() => app.page = ''))),
+        TitleBar('Devices', leading: settingsBack(context)),
         Expanded(
           child: ListView(
             children: [
