@@ -16,14 +16,14 @@ from io import BytesIO
 from pathlib import Path
 
 import httpx
-from fastapi import BackgroundTasks, FastAPI, HTTPException, Response
+from fastapi import BackgroundTasks, FastAPI, HTTPException, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from PIL import Image
 from pydantic import BaseModel, Field
 
-from . import backup, cards, codes, db, keys, lookup, problems
+from . import backup, cards, codes, db, keys, lookup, problems, signin
 from .gate import Gate
 
 TOKEN = os.environ.get("API_TOKEN", "")
@@ -36,6 +36,7 @@ async def lifespan(_: FastAPI):
     if len(TOKEN) < 16:
         raise RuntimeError("Set API_TOKEN in .env to a random value of at least 16 characters")
     db.init()
+    signin.init()
     problems.start()
     backup.start()
     threading.Thread(target=catch_up_loop, daemon=True, name="catch-up").start()
@@ -44,7 +45,7 @@ async def lifespan(_: FastAPI):
 
 app = FastAPI(title="Personal Library", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
 app.add_middleware(GZipMiddleware, minimum_size=1000)
-app.add_middleware(Gate, token=TOKEN)  # nothing under /api answers without the key, health aside
+app.add_middleware(Gate)  # nothing under /api answers a device that isn't signed in, except to let it sign in
 
 
 @app.exception_handler(RequestValidationError)
@@ -52,6 +53,26 @@ async def explain(_, error: RequestValidationError):
     """One readable sentence, which the app and the web page can show as it is."""
     first = error.errors()[0]
     return JSONResponse({"detail": f"{'.'.join(str(p) for p in first['loc'][1:]) or 'request'}: {first['msg']}"}, 422)
+
+
+@app.exception_handler(signin.No)
+async def refuse(_, error: signin.No):
+    return JSONResponse({"detail": str(error)}, error.status)
+
+
+class SignIn(BaseModel):
+    username: str = Field(max_length=100)
+    password: str = Field(max_length=200)
+    device: str = Field("", max_length=60)
+
+
+class SetUp(SignIn):
+    key: str = Field(max_length=200)
+
+
+class NewPassword(BaseModel):
+    current: str = Field(max_length=200)
+    new: str = Field(max_length=200)
 
 
 class ItemIn(BaseModel):
@@ -662,6 +683,58 @@ def catch_up_loop() -> None:
                 job()
             except Exception:  # one failing source must not stop the others
                 log.exception("%s failed, will try again", job.__name__)
+
+
+@app.get("/api/signin")
+def signin_state():
+    return {"ready": signin.ready()}
+
+
+@app.post("/api/setup")
+def set_up(body: SetUp):
+    return signin.set_up(body.key, body.username, body.password, body.device)
+
+
+@app.post("/api/signin")
+def sign_in(body: SignIn):
+    return signin.sign_in(body.username, body.password, body.device)
+
+
+@app.post("/api/signin/wait")
+def signin_wait(body: dict[str, str]):
+    return signin.poll(body.get("ask", ""))
+
+
+@app.get("/api/devices/asking")
+def device_asking():
+    return {"asking": signin.waiting()}
+
+
+class Answer(BaseModel):
+    id: str
+    number: int | None = None  # none means "that isn't me"
+
+
+@app.post("/api/devices/asking")
+def device_answer(body: Answer):
+    return {"let_in": signin.answer(body.id, body.number)}
+
+
+@app.get("/api/devices")
+def device_list(request: Request):
+    return signin.devices(request.state.me)
+
+
+@app.delete("/api/devices/{device}")
+def device_sign_out(device: str, request: Request):
+    signin.sign_out(request.state.me if device == "this" else device)
+    return {"ok": True}
+
+
+@app.post("/api/password")
+def password(body: NewPassword, request: Request):
+    signin.change(request.state.me, body.current, body.new)
+    return {"ok": True}
 
 
 @app.post("/api/log")

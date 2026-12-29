@@ -3,68 +3,9 @@ import 'package:material_ui/material_ui.dart';
 import 'libraries.dart';
 import 'main.dart';
 import 'model.dart';
+import 'signin.dart';
 import 'state.dart';
 import 'ui.dart';
-
-class ConnectScreen extends StatefulWidget {
-  const ConnectScreen({super.key});
-  @override
-  State<ConnectScreen> createState() => _ConnectScreenState();
-}
-
-class _ConnectScreenState extends State<ConnectScreen> {
-  final url = TextEditingController(), key_ = TextEditingController();
-  bool working = false;
-
-  @override
-  Widget build(BuildContext context) {
-    final app = AppScope.of(context);
-    return Scaffold(
-      body: SafeArea(
-        child: ListView(
-          padding: const EdgeInsets.all(24),
-          children: [
-            const Text('Connect to your server', style: TextStyle(fontSize: 24, fontWeight: FontWeight.w700)),
-            const SizedBox(height: 8),
-            const Text('Both of these are in the setup guide. Tailscale needs to be on.', style: TextStyle(fontSize: 16)),
-            const SizedBox(height: 20),
-            TextField(
-              controller: url,
-              autocorrect: false,
-              keyboardType: TextInputType.url,
-              decoration: const InputDecoration(
-                labelText: 'Server address',
-                hintText: 'https://your-pc.your-tailnet.ts.net',
-                border: OutlineInputBorder(),
-              ),
-            ),
-            const SizedBox(height: 14),
-            TextField(
-              controller: key_,
-              autocorrect: false,
-              obscureText: true,
-              decoration: const InputDecoration(labelText: 'Access key', border: OutlineInputBorder()),
-            ),
-            const SizedBox(height: 20),
-            FilledButton(
-              onPressed: working
-                  ? null
-                  : () async {
-                      setState(() => working = true);
-                      await attempt(context, () => app.connect(url.text, key_.text));
-                      if (mounted) setState(() => working = false);
-                    },
-              child: Padding(
-                padding: const EdgeInsets.all(10),
-                child: Text(working ? 'Connecting' : 'Connect', style: const TextStyle(fontSize: 17)),
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-}
 
 class SettingsScreen extends StatelessWidget {
   const SettingsScreen({super.key});
@@ -73,6 +14,7 @@ class SettingsScreen extends StatelessWidget {
     final app = AppScope.of(context);
     final look = Look.of(context);
     if (app.page == 'libraries') return const LibrariesPage();
+    if (app.page == 'devices') return const DevicesPage();
     final keys = app.summary['keys'] ?? {};
     final b = Map<String, dynamic>.from(app.summary['backup'] ?? {});
     final failed = b['ok'] == false;
@@ -96,17 +38,19 @@ class SettingsScreen extends StatelessWidget {
           children: [
             Expanded(
               flex: 2,
-              child: Text(l, style: TextStyle(fontSize: 16, color: onTap != null && v.isEmpty ? look.accent : look.text)),
+              child: Text(l, style: TextStyle(fontSize: 16, color: onTap != null && v.isEmpty && !arrow ? look.accent : look.text)),
             ),
-            const SizedBox(width: 12),
-            Expanded(
-              flex: 3,
-              child: Text(
-                v,
-                textAlign: TextAlign.right,
-                style: TextStyle(fontSize: 16, color: color ?? look.dim),
+            if (v.isNotEmpty) ...[
+              const SizedBox(width: 12),
+              Expanded(
+                flex: 3,
+                child: Text(
+                  v,
+                  textAlign: TextAlign.right,
+                  style: TextStyle(fontSize: 16, color: color ?? look.dim),
+                ),
               ),
-            ),
+            ],
             if (arrow) Icon(Icons.chevron_right, color: look.dim, size: 22),
           ],
         ),
@@ -151,6 +95,9 @@ class SettingsScreen extends StatelessWidget {
               row('Status', app.online ? 'Connected' : 'Offline'),
               row('Items', '${app.items.length}'),
               if (app.queue.isNotEmpty) row('Waiting to send', '${app.queue.length}', onTap: app.sync),
+              head('Sign-in'),
+              row('Devices and password', '', onTap: () => app.go(() => app.page = 'devices'), arrow: true),
+              const LockSwitch(),
               head('Backups'),
               row('Last backup', when(b['at'])),
               if (!failed && DateTime.now().difference(DateTime.tryParse(b['at'] ?? '') ?? DateTime.now()).inHours > 48)

@@ -20,7 +20,7 @@ FILE = db.DATA / "problems.db"  # kept apart, so it is never in a backup
 DAYS, MOST, LONGEST = 30, 20_000, 12_000
 
 # Most urgent first: kind, what it means.
-KINDS = {"returned": "Cards came back", "refused": "Change refused", "error": "App error", "server": "Server error",
+KINDS = {"returned": "Cards came back", "refused": "Change refused", "signin": "Sign-in", "error": "App error", "server": "Server error",
          "camera": "Camera problem", "fixed": "Read wrong, then corrected", "removed": "Scanned, then removed", "unread": "Could not read a card",
          "asked": "Had to ask which card", "not_found": "Barcode not found", "slow": "Slow", "offline": "Lost connection"}
 SCHEMA = """
@@ -65,6 +65,15 @@ def add(events: list[dict], version: str = "") -> None:
                         (e["id"], e["at"], e["kind"], about, key(e["kind"], about), version[:60], detail))
         con.execute("DELETE FROM events WHERE at < strftime('%Y-%m-%dT%H:%M:%S','now',?)", (f"-{DAYS} days",))
         con.execute("DELETE FROM events WHERE id IN (SELECT id FROM events ORDER BY at DESC LIMIT -1 OFFSET ?)", (MOST,))
+
+
+def note(kind: str, about: str, detail: dict) -> None:
+    """One line from the server itself. Never the thing that breaks."""
+    if ON:
+        try:
+            add([dict(id=db.new_id(), at=db.now(), kind=kind, about=about, detail=detail)], "server")
+        except sqlite3.Error:
+            pass
 
 
 def triage() -> dict:

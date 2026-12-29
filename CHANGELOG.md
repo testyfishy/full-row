@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.4.0
+
+- A real sign-in: a username and password, with each device signed in on its own
+- A new device also needs a yes from one that is already signed in, by tapping the number it shows
+- A list of signed-in devices, to sign any of them out
+- A pause after five wrong passwords
+- An optional Face ID, Touch ID or passcode lock for the app
+
+**Updating:** the access key no longer opens the library by itself. Open the app or the web page, create your sign-in with that key once, and keep it as the recovery key.
+
 ## 1.3.0
 
 - An optional problem log, kept on your own server, for finding out later what went wrong. Off unless you turn it on

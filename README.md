@@ -32,7 +32,7 @@ mkdir -p data backups && sudo chown -R 1000:1000 data backups
 docker compose up -d --build
 ```
 
-Open `http://127.0.0.1:8080` on that machine and enter the access key.
+Open `http://127.0.0.1:8080` on that machine and create your sign-in. It asks for `API_TOKEN` once, to prove the server is yours. Keep that value: it is the recovery key if you forget your password.
 
 ## Reach it from your phone
 
@@ -42,7 +42,7 @@ The server only listens on its own machine. [Tailscale](https://tailscale.com) i
 tailscale serve --bg --https=8480 http://127.0.0.1:8080
 ```
 
-It prints an address like `https://server.your-tailnet.ts.net:8480`. Enter that and your access key in the app. A reverse proxy with HTTPS works too.
+It prints an address like `https://server.your-tailnet.ts.net:8480`. Enter that in the app, then sign in. A reverse proxy with HTTPS works too.
 
 ## Get the app
 
@@ -75,6 +75,21 @@ Reading happens on the phone. No picture is saved or sent. Your server keeps the
 
 Lists can be pasted in the app, or chosen as a file on the web page. Files with columns for name, set, number and quantity work, and so do lines like `4 Sol Ring (FIC) 358 *F*`.
 
+## Signing in
+
+- One username and password. Each device signs in once and stays signed in until you sign it out, or until it goes unused for 180 days.
+- After the first device, a new one also needs a yes: it shows a number, and you tap the same number on a device that is already signed in. Keep the app or the web page open there; it asks by itself.
+- Five wrong passwords stop new sign-ins for 15 minutes. Devices that are already signed in keep working.
+- Lost a phone? Sign it out under Settings, then Devices and password, or on the web page under Server and backups. It deletes its copy of the catalog the next time it is online.
+- Forgot the password, or no other device at hand? Choose "Forgot password" and use the recovery key. Every other device is signed out.
+- The app can also ask for Face ID, Touch ID or your passcode when it opens. Turn that on in Settings.
+
+To sign every device out from the server itself:
+
+```sh
+docker compose exec library python -m app.signin sign-out-all
+```
+
 ## Backups
 
 Each backup is checked after it is made. Daily backups are kept for two weeks, weekly ones for eight more, then monthly ones for a year. The backup folder is on the same machine, so copy it somewhere else as well. Copy the whole folder: covers are kept beside the zip files, in `covers`, so they aren't stored again every day.
@@ -89,7 +104,9 @@ docker compose run --rm library python -m app.backup restore library-2026-12-28_
 docker compose start
 ```
 
-The catalog you had before is kept beside it in the data folder.
+The catalog you had before is kept beside it in the data folder. Sign-ins and API keys are never in a backup, so on a new machine you create them again.
+
+To make one right away: `docker compose exec library python -m app.backup now`
 
 ## Problem log
 
@@ -128,7 +145,7 @@ Personal Library is its own code, but it learned from people who built similar t
 
 **Writing:** [How I built an on-device trading card scanner with Apple Vision](https://hackernoon.com/how-i-built-an-on-device-trading-card-scanner-with-apple-vision), for the rule to ask when unsure instead of guessing.
 
-**Built with** [Flutter](https://flutter.dev), [mobile_scanner](https://pub.dev/packages/mobile_scanner), [text_sight](https://pub.dev/packages/text_sight), [FastAPI](https://fastapi.tiangolo.com), [Pillow](https://python-pillow.github.io) and [SQLite](https://sqlite.org). The licenses of everything inside the phone app are in its Settings, under Licenses.
+**Built with** [Flutter](https://flutter.dev), [mobile_scanner](https://pub.dev/packages/mobile_scanner), [text_sight](https://pub.dev/packages/text_sight), [local_auth](https://pub.dev/packages/local_auth), [FastAPI](https://fastapi.tiangolo.com), [Pillow](https://python-pillow.github.io) and [SQLite](https://sqlite.org). The licenses of everything inside the phone app are in its Settings, under Licenses.
 
 ## License
 

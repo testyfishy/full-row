@@ -5,6 +5,9 @@ import json
 import logging
 import os
 import tempfile
+import time
+import zipfile
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from io import BytesIO
@@ -19,9 +22,10 @@ import pytest
 from fastapi.testclient import TestClient
 from PIL import Image
 
-from app import backup, codes, db, gate, keys, lookup, main, problems
+from app import backup, codes, db, gate, keys, lookup, main, problems, signin
 
-H = {"Authorization": "Bearer test-token-0123456789"}
+KEY = "test-token-0123456789"
+ME = {"username": "Aki", "password": "correct horse battery", "device": "Test phone"}
 MANGA = "9781974700523"
 
 
@@ -31,7 +35,13 @@ def api(monkeypatch):
     monkeypatch.setattr(main, "save_cover", lambda *a, **k: None)
     book = lookup._book("Demon Slayer", "Kimetsu no Yaiba, Vol. 1", "Koyoharu Gotouge", cats="Manga")
     monkeypatch.setattr(lookup, "by_code", lambda con, code, hint="": (dict(book) if code == MANGA else None, False))
-    with TestClient(main.app, headers=H) as c:
+    signin.FILE.unlink(missing_ok=True)
+    signin._asking.clear()
+    with TestClient(main.app) as c:
+        c.covers = c.post("/api/setup", json=ME | {"key": KEY}).json()["covers"]
+        with signin.session() as con:  # a known token, so tests can look for it
+            con.execute("UPDATE sessions SET token=?", (signin._print("session-of-the-test-phone"),))
+        c.headers["Authorization"] = "Bearer session-of-the-test-phone"
         with db.session() as con:
             con.execute("DELETE FROM items")
             con.execute("DELETE FROM libraries")
@@ -49,9 +59,10 @@ def test_barcodes_have_one_form():
     assert codes.normalize("9781974700524") == ""  # misread digit
 
 
-def test_access_key_is_required(api):
+def test_signing_in_is_required(api):
     assert api.get("/api/items", headers={"Authorization": "Bearer no"}).status_code == 401
     assert api.get("/api/health", headers={"Authorization": ""}).status_code == 200
+    assert api.get("/api/items", headers={"Authorization": f"Bearer {KEY}"}).status_code == 401  # the key only sets up the sign-in
 
 
 def test_scan_adds_once_then_reports_owned(api):
@@ -350,18 +361,19 @@ def test_the_key_is_checked_before_anything_is_read(api):
     no = {"Authorization": "Bearer no"}
     assert api.post("/api/scan", content=b"{broken", headers=no).status_code == 401
     for route in main.app.routes:
-        if getattr(route, "path", "").startswith("/api/") and route.path != "/api/health":
+        if getattr(route, "path", "").startswith("/api/") and route.path not in gate.OPEN:
             for method in route.methods - {"HEAD"}:
                 assert api.request(method, route.path, headers=no).status_code == 401, (method, route.path)
-    assert api.get("/api/items?t=test-token-0123456789", headers=no).status_code == 401  # never in an address, where logs keep it
+    assert api.get("/api/items?t=session-of-the-test-phone", headers=no).status_code == 401  # never in an address, where logs keep it
 
 
 def test_the_cover_cookie_opens_only_covers(api):
     (db.COVERS / "a.webp").write_bytes(b"x")
-    cookie = {"Authorization": "", "Cookie": "key=test-token-0123456789"}
+    cookie = {"Authorization": "", "Cookie": f"covers={api.covers}"}
     assert api.get("/api/covers/a.webp", headers=cookie).status_code == 200
     assert api.get("/api/items", headers=cookie).status_code == 401
-    assert api.get("/api/covers/a.webp", headers={"Authorization": "", "Cookie": "key=no"}).status_code == 401
+    assert api.get("/api/covers/a.webp", headers={"Authorization": "", "Cookie": "covers=no"}).status_code == 401
+    assert api.get("/api/covers/a.webp", headers={"Authorization": "", "Cookie": "covers=session-of-the-test-phone"}).status_code == 401
 
 
 def test_huge_requests_are_refused(api):
@@ -503,3 +515,118 @@ def test_the_servers_own_errors_are_kept(api, journal):
         logger.handlers = [h for h in logger.handlers if not isinstance(h, problems.Catch)]
     p = problems.triage()["problems"][0]
     assert p["kind"] == "server" and "ValueError: odd answer" in p["about"] and "Traceback" in p["detail"]["trace"]
+
+
+OUT = {"Authorization": ""}  # a device that isn't signed in
+
+
+def try_in(api, **change):
+    return api.post("/api/signin", headers=OUT, json=ME | {"device": "New phone"} | change)
+
+
+def as_device(token):
+    return {"Authorization": f"Bearer {token}"}
+
+
+def test_a_new_device_needs_the_password_and_a_yes(api):
+    r = try_in(api, username="aki ").json()  # names aren't picky about capitals or spaces
+    assert set(r) == {"ask", "number"}
+    wait = lambda: api.post("/api/signin/wait", headers=OUT, json={"ask": r["ask"]})
+    assert wait().json() == {}
+    asking = api.get("/api/devices/asking").json()["asking"]
+    assert asking["device"] == "New phone" and r["number"] in asking["options"] and len(set(asking["options"])) == 3
+    assert "number" not in asking and r["ask"] not in str(asking)
+    assert api.post("/api/devices/asking", headers=OUT, json={"id": asking["id"], "number": r["number"]}).status_code == 401  # it can't say yes to itself
+    assert api.post("/api/devices/asking", json={"id": asking["id"], "number": r["number"]}).json() == {"let_in": True}
+    new = wait().json()
+    assert wait().json() == new  # a lost reply can be asked for again
+    assert api.get("/api/items", headers=as_device(new["token"])).status_code == 200
+    assert api.get("/api/devices/asking").json() == {"asking": None}
+
+
+@pytest.mark.parametrize("answer", ["wrong", None])
+def test_the_wrong_number_or_a_no_turns_a_device_away(api, answer):
+    r = try_in(api).json()
+    asking = api.get("/api/devices/asking").json()["asking"]
+    number = next(n for n in asking["options"] if n != r["number"]) if answer else None
+    assert api.post("/api/devices/asking", json={"id": asking["id"], "number": number}).json() == {"let_in": False}
+    assert api.post("/api/signin/wait", headers=OUT, json={"ask": r["ask"]}).status_code == 403
+    assert api.post("/api/devices/asking", json={"id": asking["id"], "number": r["number"]}).status_code == 410  # one chance only
+
+
+def test_a_request_runs_out(api, monkeypatch):
+    r = try_in(api).json()
+    later = time.time() + signin.ASKING + 1
+    monkeypatch.setattr(signin.time, "time", lambda: later)
+    assert api.post("/api/signin/wait", headers=OUT, json={"ask": r["ask"]}).status_code == 410
+    assert api.get("/api/devices/asking").json() == {"asking": None}
+    assert api.post("/api/signin/wait", headers=OUT, json={"ask": "made up"}).status_code == 410
+
+
+def test_wrong_passwords_lock_the_door_for_a_while(api, monkeypatch):
+    seen = {try_in(api, **bad).json()["detail"] for bad in ({"password": "nope nope nope"}, {"username": "someone"}, {"username": "x", "password": "nope"})}
+    assert seen == {"Wrong username or password."}  # never says which was wrong
+    try_in(api, password="nope")
+    assert "Too many" in try_in(api, password="nope").json()["detail"]
+    assert try_in(api).status_code == 429  # even the right one waits
+    assert api.get("/api/items").status_code == 200  # devices already in are not bothered
+    later = time.time() + signin.LOCK + 1
+    monkeypatch.setattr(signin.time, "time", lambda: later)
+    assert "ask" in try_in(api).json()
+
+
+def test_guesses_sent_all_at_once_are_still_counted(api):
+    with ThreadPoolExecutor(20) as many:
+        got = list(many.map(lambda n: try_in(api, password=f"guess {n}").status_code, range(20)))
+    assert got.count(403) == signin.TRIES and got.count(429) == 20 - signin.TRIES
+
+
+def test_the_recovery_key_starts_over(api):
+    again = ME | {"password": "a whole new password", "device": "Laptop"}
+    assert api.post("/api/setup", headers=OUT, json=again | {"key": "guess"}).status_code == 403
+    assert api.get("/api/items").status_code == 200
+    r = api.post("/api/setup", headers=OUT, json=again | {"key": KEY}).json()
+    assert api.get("/api/items").status_code == 401  # everything else is signed out
+    assert [d["device"] for d in api.get("/api/devices", headers=as_device(r["token"])).json()["devices"]] == ["Laptop"]
+    for weak in ("short", "aaaaaaaaaaaaaaa", "AkiAki"):
+        assert api.post("/api/setup", headers=OUT, json=again | {"key": KEY, "password": weak}).status_code == 422
+
+
+def test_devices_can_be_signed_out_one_by_one(api):
+    with signin.session() as con:
+        lost, web = signin._open(con, "Lost phone")["token"], signin._open(con, "Chrome on Windows")["token"]
+    listed = api.get("/api/devices").json()
+    assert listed["username"] == "Aki" and [d["device"] for d in listed["devices"] if d["this"]] == ["Test phone"]
+    assert "token" not in str(listed)
+    api.delete("/api/devices/" + next(d["id"] for d in listed["devices"] if d["device"] == "Lost phone"))
+    assert [api.get("/api/items", headers=as_device(t)).status_code for t in (lost, web)] == [401, 200]
+    assert api.post("/api/password", json={"current": "wrong one here", "new": "another good password"}).status_code == 403
+    assert api.post("/api/password", json={"current": ME["password"], "new": "another good password"}).status_code == 200
+    assert [api.get("/api/items", headers=h).status_code for h in (as_device(web), {})] == [401, 200]  # only this one stays
+    api.delete("/api/devices/this")
+    assert api.get("/api/items").status_code == 401
+    assert "token" in try_in(api, password="another good password").json()  # nobody left to ask
+
+
+def test_an_unused_device_is_signed_out(api, monkeypatch):
+    later = time.time() + signin.IDLE + 1
+    monkeypatch.setattr(signin.time, "time", lambda: later)
+    assert api.get("/api/items").status_code == 401
+
+
+def test_nothing_secret_is_kept_readable(api, journal):
+    try_in(api, password="my mistyped secret")
+    r = try_in(api).json()
+    api.post("/api/setup", headers=OUT, json=ME | {"key": "wrong-recovery-key"})
+    kept = b"".join(f.read_bytes() for f in db.DATA.glob("*.db*"))
+    for secret in (ME["password"], "session-of-the-test-phone", r["ask"], KEY, "my mistyped secret", "wrong-recovery-key"):
+        assert secret.encode() not in kept
+    assert signin.FILE.stat().st_mode & 0o077 == 0
+    assert backup.run()["ok"]
+    with zipfile.ZipFile(backup.files()[0]) as z:
+        assert not any("signin" in n for n in z.namelist())
+
+
+def test_strangers_have_little_room(api):
+    assert api.post("/api/signin", headers=OUT, content=b"x" * (gate.SMALL + 1)).status_code == 413
+    assert api.get("/api/signin", headers=OUT).json() == {"ready": True}

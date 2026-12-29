@@ -8,6 +8,7 @@ import 'detail.dart';
 import 'library.dart';
 import 'scan.dart';
 import 'settings.dart';
+import 'signin.dart';
 import 'state.dart';
 import 'ui.dart';
 
@@ -61,7 +62,7 @@ class LibraryApp extends StatelessWidget {
               shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
             ),
           ),
-          builder: (context, child) => preview ? _duoInsets(context, child!) : child!,
+          builder: (context, child) => Guard(preview ? _duoInsets(context, child!) : child!),
           home: const Shell(),
         );
       },
@@ -91,7 +92,7 @@ class Shell extends StatelessWidget {
         body: const Center(child: CircularProgressIndicator()),
       );
     }
-    if (app.server.isEmpty) return const ConnectScreen();
+    if (!app.signedIn) return const SignInScreen();
 
     final side = pad.right >= 60; // iPhone Duo puts the clock, camera and tabs down one side
     final sideWidth = side ? pad.right : 0.0;

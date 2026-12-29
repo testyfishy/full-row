@@ -150,5 +150,9 @@ def start() -> None:
 if __name__ == "__main__":
     if len(sys.argv) == 3 and sys.argv[1] == "restore":
         print(f"Restored {restore(DEST / Path(sys.argv[2]).name)} items.")
+    elif sys.argv[1:] == ["now"]:
+        r = run()
+        print(f"Saved {r['items']} items in {r['file']}." if r["ok"] else r["error"])
+        sys.exit(not r["ok"])
     else:
-        sys.exit("usage: python -m app.backup restore library-YYYY-MM-DD_HHMMSS.zip")
+        sys.exit("usage: python -m app.backup now | restore library-YYYY-MM-DD_HHMMSS.zip")

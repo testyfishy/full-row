@@ -5,7 +5,7 @@ import 'dart:math';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
-import 'package:flutter/widgets.dart' show AppLifecycleListener;
+import 'package:flutter/widgets.dart' show AppLifecycleListener, AppLifecycleState, WidgetsBinding;
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:http/http.dart' as http;
 import 'package:path_provider/path_provider.dart';
@@ -40,6 +40,14 @@ class ScanResult {
 /// "do I own this?" check work with no signal. The server stays the master copy.
 class AppState extends ChangeNotifier {
   String server = '', token = '';
+  bool get signedIn => server.isNotEmpty && token.isNotEmpty;
+  String signedOut = ''; // why the sign-in screen is showing, when the person didn't choose it
+
+  /// A new device that has the password and is waiting for a yes from this one.
+  Map<String, dynamic>? asking;
+
+  bool lock = false, locked = false, veiled = false; // Face ID, if the person turned it on
+  DateTime? _left;
   List<Item> _items = [];
   List<Item> get items => _items;
   set items(List<Item> all) {
@@ -112,6 +120,7 @@ class AppState extends ChangeNotifier {
     } else {
       server = _prefs.getString('server') ?? '';
       token = await _key.read(key: 'token') ?? '';
+      lock = locked = _prefs.getBool('lock') ?? false;
       look = _prefs.getString('look') ?? 'auto';
       final work = _prefs.getString('work'); // before 1.2 the two were kept apart
       final kept = work == null
@@ -133,8 +142,9 @@ class AppState extends ChangeNotifier {
         // A damaged cache is only a copy; the next sync rebuilds it.
       }
       await journal.load();
-      if (server.isNotEmpty) unawaited(sync());
-      AppLifecycleListener(onResume: sync, onPause: _sendJournal);
+      if (signedIn) unawaited(sync());
+      AppLifecycleListener(onInactive: _veil, onHide: _away, onPause: _sendJournal, onResume: _back);
+      Timer.periodic(const Duration(seconds: 20), (_) => checkAsking());
       Timer.periodic(const Duration(minutes: 1), (_) => queue.isEmpty ? _sendJournal() : sync());
     }
     ready = true;
@@ -179,27 +189,141 @@ class AppState extends ChangeNotifier {
     notifyListeners();
   }
 
-  Future<void> connect(String url, String accessKey) async {
+  // Signing in ----------------------------------------------------------------
+
+  static String get deviceName => kIsWeb
+      ? 'Browser'
+      : Platform.isIOS
+      ? 'iPhone'
+      : 'Android phone';
+
+  /// Find the library at an address. True if it already has a sign-in, false if one is still to be made.
+  Future<bool> findServer(String url) async {
     var u = url.trim().replaceAll(RegExp(r'/+$'), '');
     if (!u.startsWith('http')) u = 'https://$u';
     final host = Uri.tryParse(u)?.host ?? '';
     if (host.isEmpty) throw ApiError('That address doesn’t look right.');
     if (u.startsWith('http://') && !atHome(host)) {
-      throw ApiError('Use an address that starts with https://. Over http, anyone on the way could read your access key.');
+      throw ApiError('Use an address that starts with https://. Over http, anyone on the way could read your password.');
     }
-    final oldServer = server, oldToken = token;
+    final before = server;
     server = u;
-    token = accessKey.trim();
     try {
-      summary = await call('GET', '/api/summary');
-    } catch (_) {
-      server = oldServer;
-      token = oldToken;
+      final r = await call('GET', '/api/signin');
+      if (r is! Map || r['ready'] is! bool) throw ApiError('There is no library at that address.');
+      await _prefs.setString('server', server);
+      return r['ready'];
+    } on ApiError catch (e) {
+      server = before;
+      if (e.status == 404 || e.status == 401) throw ApiError('The library at that address needs an update first.');
       rethrow;
     }
-    await _prefs.setString('server', server);
+  }
+
+  /// Returns null once signed in, or the number to pick on another device.
+  Future<({String secret, int number})?> signIn(String username, String password) async {
+    final r = await call('POST', '/api/signin', body: {'username': username, 'password': password, 'device': deviceName});
+    if (r['token'] == null) return (secret: r['ask'] as String, number: r['number'] as int);
+    await _enter(r['token']);
+    return null;
+  }
+
+  /// Make the sign-in, or start over with the recovery key when the password is lost.
+  Future<void> setUp(String key, String username, String password) async {
+    final r = await call('POST', '/api/setup', body: {'key': key, 'username': username, 'password': password, 'device': deviceName});
+    await _enter(r['token']);
+  }
+
+  /// Whether the other device has said yes. Throws if it said no or nobody answered in time.
+  Future<bool> checkAnswer(String secret) async {
+    try {
+      final r = await call('POST', '/api/signin/wait', body: {'ask': secret});
+      if (r['token'] == null) return false;
+      await _enter(r['token']);
+      return true;
+    } on ApiError catch (e) {
+      if (e.offline) return false; // keep waiting through a dropped connection
+      rethrow;
+    }
+  }
+
+  Future<void> _enter(String newToken) async {
+    token = newToken;
+    signedOut = '';
     await _key.write(key: 'token', value: token);
-    await sync();
+    notifyListeners();
+    unawaited(sync());
+  }
+
+  /// Leave nothing to read on this phone. Work that hasn't been sent is kept for when the person signs in again.
+  Future<void> forget(String why) async {
+    if (token.isEmpty) return;
+    token = '';
+    signedOut = why;
+    asking = null;
+    items = [];
+    libraries = [];
+    summary = {'log': summary['log']};
+    _epoch = '';
+    _rev = 0;
+    tab = segment = 0;
+    libraryId = page = platform = query = '';
+    selectedId = openSeries = null;
+    detail = null;
+    notifyListeners();
+    await _key.delete(key: 'token');
+    if (kIsWeb) return;
+    final f = await _cacheFile();
+    if (await f.exists()) await f.delete();
+  }
+
+  Future<void> signOut() async {
+    await call('DELETE', '/api/devices/this');
+    await forget('');
+  }
+
+  /// See whether a new device is waiting for a yes.
+  Future<void> checkAsking() async {
+    if (!signedIn || preview || locked || asking?['answered'] == true) return;
+    if (WidgetsBinding.instance.lifecycleState case AppLifecycleState.paused || AppLifecycleState.hidden) return;
+    try {
+      final now = (await call('GET', '/api/devices/asking', seconds: 10))?['asking'];
+      if (now?['id'] == asking?['id'] || asking?['answered'] == true) return;
+      asking = now == null ? null : Map<String, dynamic>.from(now);
+      notifyListeners();
+    } on ApiError {
+      // Asked again in a moment.
+    }
+  }
+
+  /// The number the new device shows, or null for "it isn't me". True if it was let in.
+  Future<bool> answer(int? number) async {
+    asking!['answered'] = true; // stays up until the person has read what happened
+    return (await call('POST', '/api/devices/asking', body: {'id': asking!['id'], 'number': number}))['let_in'];
+  }
+
+  void _away() => _left ??= DateTime.now();
+
+  void _veil() => lock ? go(() => veiled = true) : null;
+
+  void _back() {
+    final left = _left;
+    _left = null;
+    if (veiled || lock) {
+      go(() {
+        veiled = false;
+        locked |= lock && left != null && DateTime.now().difference(left).inSeconds >= 60;
+      });
+    }
+    if (!signedIn) return;
+    unawaited(sync());
+    unawaited(checkAsking());
+  }
+
+  Future<void> setLock(bool on) async {
+    lock = on;
+    await _prefs.setBool('lock', on);
+    notifyListeners();
   }
 
   /// On the home network or the tailnet, where plain http stays among your own machines.
@@ -235,7 +359,7 @@ class AppState extends ChangeNotifier {
 
   bool _posting = false;
   Future<void> _sendJournal() async {
-    if (_posting || server.isEmpty) return;
+    if (_posting || !signedIn) return;
     _posting = true;
     try {
       await journal.send((body) => call('POST', '/api/log', body: body));
@@ -247,14 +371,14 @@ class AppState extends ChangeNotifier {
   }
 
   Future<dynamic> call(String method, String path, {Object? body, int seconds = 25}) async {
-    final req = http.Request(method, Uri.parse('$server$path'))..headers.addAll(headers);
+    final req = http.Request(method, Uri.parse('$server$path'))..headers.addAll({if (token.isNotEmpty) ...headers});
     if (body != null) {
       req.headers['Content-Type'] = 'application/json';
       req.body = jsonEncode(body);
     }
     // An item's own id says nothing about what went wrong. Trouble sending the log is not logged.
     final about = '$method ${path.split('?').first.replaceAll(RegExp(r'[0-9a-f-]{20,}'), '…')}',
-        quiet = path == '/api/log',
+        quiet = path == '/api/log' || path == '/api/devices/asking',
         clock = Stopwatch()..start();
     void lost(String why) {
       if (online && !quiet) journal.note('offline', 'Lost connection', {'during': about, 'why': why, 'ms': clock.elapsedMilliseconds});
@@ -282,7 +406,13 @@ class AppState extends ChangeNotifier {
     if (r.statusCode >= 400) {
       final d = data is Map ? (data['detail'] ?? data['error']) : null;
       final e = ApiError(d is String ? d : 'The server could not do that (${r.statusCode}).', status: r.statusCode);
-      if (!quiet) journal.note('refused', '$about: ${e.message}', {'status': r.statusCode, 'ms': clock.elapsedMilliseconds});
+      if (r.statusCode == 401 && token.isNotEmpty && path != '/api/signin') {
+        unawaited(forget('This phone was signed out. Sign in again.'));
+        throw e;
+      }
+      if (!quiet && !path.startsWith('/api/signin') && path != '/api/setup') {
+        journal.note('refused', '$about: ${e.message}', {'status': r.statusCode, 'ms': clock.elapsedMilliseconds});
+      }
       throw e;
     }
     if (clock.elapsedMilliseconds > 5000 && !quiet) journal.note('slow', about, {'ms': clock.elapsedMilliseconds, 'bytes': r.bodyBytes.length});
@@ -290,7 +420,7 @@ class AppState extends ChangeNotifier {
   }
 
   Future<void> sync() async {
-    if (syncing || server.isEmpty) return;
+    if (syncing || !signedIn) return;
     syncing = true;
     notifyListeners();
     try {
@@ -324,7 +454,7 @@ class AppState extends ChangeNotifier {
   }
 
   Future<void> _saveCatalog() async {
-    if (kIsWeb) return;
+    if (kIsWeb || !signedIn) return;
     final f = await _cacheFile();
     final part = File('${f.path}.part'); // written beside, then swapped, so a crash can't damage it
     await part.writeAsString(

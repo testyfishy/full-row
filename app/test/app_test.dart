@@ -2,6 +2,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' show Response;
 import 'package:http/testing.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:local_auth_platform_interface/local_auth_platform_interface.dart';
 import 'package:personal_library/main.dart';
 import 'package:personal_library/model.dart';
 import 'package:personal_library/reader.dart';
@@ -53,6 +54,7 @@ Library lib(String id, String name, String format, String view) =>
 AppState state() => AppState()
   ..ready = true
   ..server = 'https://pc.example.ts.net'
+  ..token = 't'
   ..libraries = [
     lib('m', 'Manga', 'print', 'series'),
     lib('g', 'Games I Have Collected For A Decade', 'game', 'covers'),
@@ -167,6 +169,15 @@ void main() {
           () => app.tab = 1,
           () => app.tab = 2,
           () => app.page = 'libraries',
+          () => app.page = 'devices',
+          () => app.asking = {
+            'id': 'x',
+            'device': 'Android phone',
+            'options': [12, 47, 90],
+          },
+          () => app.asking = null,
+          () => app.token = '',
+          () => app.token = 't',
           () => app.page = '',
           () => app.look = 'dark',
           () {
@@ -199,6 +210,7 @@ void main() {
           )
           ..ready = true
           ..server = app.server
+          ..token = 't'
           ..libraries = app.libraries
           ..tab = 2
           ..page = 'libraries';
@@ -226,6 +238,7 @@ void main() {
           )
           ..ready = true
           ..server = 'https://pc.example.ts.net'
+          ..token = 't'
           ..libraries = state().libraries
           ..libraryId = 'c'
           ..tab = 3
@@ -257,4 +270,72 @@ void main() {
     expect(app.tray.single.unsure, true); // the unclear one waits
     await tester.pumpWidget(const SizedBox());
   });
+
+  testWidgets('a new device is let in by picking its number', (tester) async {
+    final sent = <String>[];
+    final app =
+        AppState(
+            client: MockClient((r) async {
+              sent.add('${r.method} ${r.url.path} ${r.body}');
+              return Response('{"let_in":true}', 200);
+            }),
+          )
+          ..ready = true
+          ..server = 'https://pc.example.ts.net'
+          ..token = 't'
+          ..libraries = state().libraries;
+    await tester.pumpWidget(LibraryApp(app));
+    app.go(
+      () => app.asking = {
+        'id': 'x',
+        'device': 'iPhone',
+        'options': [12, 47, 90],
+      },
+    );
+    await tester.pump();
+    expect(find.textContaining('iPhone is trying to sign in'), findsOneWidget);
+    await tester.tap(find.text('47'));
+    await tester.pumpAndSettle();
+    expect(sent.single, 'POST /api/devices/asking {"id":"x","number":47}');
+    expect(find.textContaining('Done.'), findsOneWidget);
+    await tester.tap(find.text('Close'));
+    await tester.pump();
+    expect(find.text('Is this you?'), findsNothing);
+  });
+
+  testWidgets('the lock hides everything until the phone says yes', (tester) async {
+    var yes = false;
+    LocalAuthPlatform.instance = _FakeLock(() => yes);
+    final app = state()
+      ..segment = 2
+      ..lock = true
+      ..locked = true;
+    await tester.pumpWidget(LibraryApp(app));
+    await tester.pumpAndSettle();
+    expect(find.text('Unlock'), findsOneWidget);
+    expect(find.text('Frieren'), findsNothing);
+    app.go(
+      () => app.asking = {
+        'id': 'x',
+        'device': 'iPhone',
+        'options': [12, 47, 90],
+      },
+    );
+    await tester.pump();
+    expect(find.text('Is this you?'), findsNothing); // a locked phone can't let anyone in
+    yes = true;
+    await tester.tap(find.text('Unlock'));
+    await tester.pump();
+    await tester.pump();
+    expect((app.locked, find.text('Unlock').evaluate().length), (false, 0));
+    await tester.pumpWidget(const SizedBox());
+  });
+}
+
+class _FakeLock extends LocalAuthPlatform {
+  _FakeLock(this.yes);
+  final bool Function() yes;
+  @override
+  Future<bool> authenticate({required String localizedReason, required Iterable<AuthMessages> authMessages, AuthenticationOptions? options}) async =>
+      yes();
 }

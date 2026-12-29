@@ -276,9 +276,9 @@ void main() {
     expect((app.tray.single.unsure, app.tray.single.finish, app.tray.single.condition), (true, 'foil', 'light'));
   });
 
-  test('the access key never goes over plain http, except at home', () async {
-    await expectLater(app.connect('http://nas.example.com:8080', 'SECRET'), throwsA(isA<ApiError>()));
-    await expectLater(app.connect('http://8.8.8.8', 'SECRET'), throwsA(isA<ApiError>()));
+  test('the password never goes over plain http, except at home', () async {
+    await expectLater(app.findServer('http://nas.example.com:8080'), throwsA(isA<ApiError>()));
+    await expectLater(app.findServer('http://8.8.8.8'), throwsA(isA<ApiError>()));
     for (final host in ['192.168.1.5', '10.0.0.2', '100.101.7.9', '172.20.1.1', 'pc.example.ts.net', 'nas.local', 'server']) {
       expect(AppState.atHome(host), isTrue, reason: host);
     }
@@ -352,5 +352,50 @@ void main() {
     expect(app.journal.note('error', 'x'), '');
     expect(app.journal.entries, isEmpty);
     expect(Journal.version, RegExp(r'version: ([\d.]+)').firstMatch(File('pubspec.yaml').readAsStringSync())![1]);
+  });
+
+  test('a phone that was signed out forgets the catalog, but not work that was never sent', () async {
+    server.up = false;
+    await app.edit('a', {'notes': 'written offline'});
+    server.up = true;
+    server.hook = (r) async => http.Response('{"detail":"Sign in first"}', 401);
+    await app.sync();
+    await moment();
+    expect((app.signedIn, app.items.length, app.queue.length), (false, 0, 1));
+    expect(app.signedOut, contains('signed out'));
+    app = await launch(); // still signed out, with nothing readable left behind
+    expect((app.signedIn, app.server.isNotEmpty, app.items.length, app.queue.length), (false, true, 0, 1));
+
+    server.hook = (r) async => switch (r.url.path) {
+      '/api/signin' when r.method == 'GET' => http.Response('{"ready":true}', 200),
+      '/api/signin' => r.headers.containsKey('Authorization') ? http.Response('', 500) : http.Response('{"token":"new","covers":"c"}', 200),
+      _ => null,
+    };
+    expect(await app.findServer(app.server), isTrue);
+    expect(await app.signIn('aki', 'secret'), isNull);
+    await app.sync();
+    while (app.syncing || app.queue.isNotEmpty) {
+      await moment();
+    }
+    expect((app.signedIn, server.book['notes']), (true, 'written offline'));
+  });
+
+  test('a new device waits for a yes, through a dropped connection', () async {
+    var said = '{}';
+    server.hook = (r) async => switch (r.url.path) {
+      '/api/signin' => http.Response('{"ask":"s","number":42}', 200),
+      '/api/signin/wait' => said.isEmpty ? throw const SocketException('gone') : http.Response(said, said.contains('detail') ? 403 : 200),
+      _ => null,
+    };
+    app.token = '';
+    expect((await app.signIn('aki', 'secret'))!.number, 42);
+    expect(await app.checkAnswer('s'), isFalse);
+    said = '';
+    expect(await app.checkAnswer('s'), isFalse);
+    said = '{"detail":"The other device said no."}';
+    await expectLater(app.checkAnswer('s'), throwsA(isA<ApiError>()));
+    said = '{"token":"t2","covers":"c"}';
+    expect(await app.checkAnswer('s'), isTrue);
+    expect(app.token, 't2');
   });
 }
