@@ -14,7 +14,7 @@ Scan, browse and track a collection of manga, light novels, books, games, consol
 - **Set up your own libraries.** Name them, order them, and choose which scans go where.
 - **Back itself up** every night to one small file.
 
-The server is one container that uses about 40 MB of memory. Changes made offline are sent when the phone reconnects.
+The server is one container that uses under 100 MB of memory. Changes made offline are sent when the phone reconnects.
 
 ![The web page on a computer](docs/images/web.png)
 

@@ -27,7 +27,7 @@ Bug reports, fixes and ideas are welcome. For anything large, open an issue firs
 ```sh
 cd server
 pip install -r requirements.txt pytest
-pytest
+python -m pytest
 API_TOKEN=dev-key-0123456789 DATA_DIR=/tmp/library BACKUP_DIR=/tmp/backups uvicorn app.main:app --reload --port 8080
 ```
 
