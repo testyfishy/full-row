@@ -22,7 +22,7 @@ def cell(name: str, value) -> str:
     text = str(value)
     if name == "Barcode" and text.isdigit():
         return f'="{text}"'  # as a number, a spreadsheet would round it and drop the zeros in front
-    return "'" + text if text[:1] in "=+-@\t\r" else text  # a title must never run as a formula
+    return "'" + text if text.startswith(("=", "+", "-", "@", "\t", "\r")) else text  # a title must never run as a formula
 
 
 def write(con, library_id="") -> str:

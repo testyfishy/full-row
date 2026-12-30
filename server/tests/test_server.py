@@ -1224,6 +1224,7 @@ def test_the_collection_opens_as_a_spreadsheet(api):
     table = list(csv.DictReader(io.StringIO(r.text[1:])))
     slayer, other = next(x for x in table if x["Title"] == "Demon Slayer"), next(x for x in table if x["Title"] != "Demon Slayer")
     assert (slayer["Barcode"], slayer["Volume"], slayer["Copies"]) == (f'="{MANGA}"', "1", "1")
+    assert slayer["Platform"] == slayer["Shelf"] == ""
     assert (other["Title"], other["Author or developer"], other["Volume"]) == ("'=HYPERLINK(1)", "Ōtomo, Katsuhiro", "2.5")
     assert "price" not in r.text.lower()
     assert len(api.get("/api/export.csv", params={"library": lib(api, "Books")}).text.splitlines()) == 1
