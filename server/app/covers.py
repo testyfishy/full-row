@@ -1,0 +1,83 @@
+"""Make covers uniform: the front of a book, seen straight on. Shops like to photograph special editions from the side."""
+from PIL import Image
+
+Point = tuple[float, float]
+
+
+def _solve(rows: list[list[float]]) -> list[float]:
+    """Gauss-Jordan elimination on rows of coefficients that end in the answer."""
+    n = len(rows)
+    for i in range(n):
+        best = max(range(i, n), key=lambda r: abs(rows[r][i]))
+        rows[i], rows[best] = rows[best], rows[i]
+        if abs(rows[i][i]) < 1e-9:
+            raise ValueError("corners in a line")
+        rows[i] = [v / rows[i][i] for v in rows[i]]
+        for r in range(n):
+            if r != i:
+                k = rows[r][i]
+                rows[r] = [a - k * b for a, b in zip(rows[r], rows[i])]
+    return [r[-1] for r in rows]
+
+
+def straighten(img: Image.Image, corners: list[Point], ratio: float = 1.48) -> Image.Image:
+    """The part of the picture between four corners, as if seen from the front. Corners run clockwise from the top left, as shares of
+    the width and height. A side view is narrower than the real cover, so the shape comes from `ratio`, height over width."""
+    at = [(x * img.width, y * img.height) for x, y in corners]
+    height = round(max(abs(at[3][1] - at[0][1]), abs(at[2][1] - at[1][1])))
+    height = max(60, min(height, 1440))
+    width = round(height / ratio)
+    rows = []
+    for (x, y), (u, v) in zip([(0, 0), (width, 0), (width, height), (0, height)], at):
+        rows += [[x, y, 1, 0, 0, 0, -u * x, -u * y, u], [0, 0, 0, x, y, 1, -v * x, -v * y, v]]
+    return img.transform((width, height), Image.Transform.PERSPECTIVE, _solve(rows), Image.Resampling.BICUBIC)
+
+
+def _line(xs: range, ys: list[int]) -> tuple[float, float, float]:
+    """The straight line through some points: slope, start, and how far the points are from it on average."""
+    n, mx, my = len(xs), sum(xs) / len(xs), sum(ys) / len(ys)
+    slope = sum((x - mx) * (y - my) for x, y in zip(xs, ys)) / (sum((x - mx) ** 2 for x in xs) or 1)
+    start = my - slope * mx
+    return slope, start, sum(abs(y - slope * x - start) for x, y in zip(xs, ys)) / n
+
+
+def side_view(img: Image.Image) -> list[Point] | None:
+    """The corners of the front, if this is a book photographed from the side on a white background.
+    Its outline then has straight edges that spread toward the nearest corner of the book and close again after it.
+    Anything less certain is None, since a flat cover must never be bent."""
+    w = 240
+    h = round(img.height * w / img.width)
+    if not 200 <= h <= 600:
+        return None
+    px = img.convert("RGB").resize((w, h), Image.Resampling.BOX).load()
+    blank = lambda x, y: min(px[x, y]) >= 222 and max(px[x, y]) - min(px[x, y]) <= 14
+    tops, bottoms = [], []
+    for x in range(w):
+        tops.append(next((y for y in range(2, h - 2) if not blank(x, y)), h))  # the outermost lines are often a frame
+        bottoms.append(next((y for y in range(h - 3, 1, -1) if not blank(x, y)), 0))
+    inside = [x for x in range(2, w - 2) if bottoms[x] - tops[x] > h * .5]
+    if len(inside) < w * .5 or inside[-1] - inside[0] + 1 != len(inside):
+        return None
+    first, last = inside[0], inside[-1]
+    height = lambda x: bottoms[x] - tops[x]
+    peak = max(map(height, inside))
+    near = [x for x in inside if height(x) >= peak - 1]  # the corner of the book nearest to the camera
+    y = lambda line, x: line[0] * x + line[1]
+    best = None
+    for start, end, side in ((first, near[-1], range(near[-1] + 3, last - 2)), (near[0], last, range(first + 3, near[0] - 2))):
+        if end - start < .6 * (last - first) or len(side) < 8:
+            continue
+        run = range(start + 3, end - 2)
+        top, low = _line(run, [tops[x] for x in run]), _line(run, [bottoms[x] for x in run])
+        lean = 1 if start == first else -1  # which way the front opens
+        spread = min(-top[0] * lean, low[0] * lean)
+        drop = peak - sum(map(height, side)) / len(side)
+        if spread > .015 and max(top[2], low[2]) < 1.3 and drop > h * .015 and (best is None or end - start > best[0]):
+            corners = (start + 1, y(top, start) + 1), (end - 1, y(top, end) + 1), (end - 1, y(low, end) - 1), (start + 1, y(low, start) - 1)
+            best = end - start, [(x / w, v / h) for x, v in corners]
+    return best and best[1]
+
+
+def flat(img: Image.Image, ratio: float = 1.48) -> Image.Image:
+    corners = side_view(img)
+    return straighten(img, corners, ratio) if corners else img

@@ -230,7 +230,7 @@ def openbd(client, isbn: str, hint="") -> dict | None:
 
 
 _no_cover: dict[str, bytes] = {}
-COVERS = ("https://images.penguinrandomhouse.com/cover/{}", "https://books.google.com/books/content?vid=ISBN{}&printsec=frontcover&img=1&zoom=1")
+COVERS = ("https://images.penguinrandomhouse.com/cover/700jpg/{}", "https://books.google.com/books/content?vid=ISBN{}&printsec=frontcover&img=1&zoom=1")
 GOOGLE_BLANK = {"d7c21c65", "e89e0e36"}  # its two "image not available" pictures
 
 
@@ -243,8 +243,8 @@ def _is_page(data: bytes) -> bool:
     return sum(d > 225 for d in dots) > 0.8 * len(dots)
 
 
-def isbn_cover(client, isbn: str) -> str:
-    """The address of a book's cover, from sources that need no key. Both answer with a stand-in when they have none."""
+def isbn_covers(client, isbn: str):
+    """The addresses of a book's covers, best first, from sources that need no key. Both answer with a stand-in when they have none."""
     def get(url: str) -> bytes:
         try:
             r = client.get(url)
@@ -258,11 +258,22 @@ def isbn_cover(client, isbn: str) -> str:
     blank = _no_cover.get("publisher") or _no_cover.setdefault("publisher", get(publisher.format("9789999999991")))
     got = get(publisher.format(isbn))
     if len(got) > 2000 and got != blank:
-        return publisher.format(isbn)
+        yield publisher.format(isbn)
     got = get(google.format(isbn))
     if len(got) > 2000 and hashlib.md5(got).hexdigest()[:8] not in GOOGLE_BLANK and not _is_page(got):
-        return google.format(isbn)
-    return ""
+        large = google.format(isbn).replace("zoom=1", "zoom=0")  # the original, where Google has it
+        yield large if _width(get(large)) > _width(got) else google.format(isbn)
+
+
+def isbn_cover(client, isbn: str) -> str:
+    return next(isbn_covers(client, isbn), "")
+
+
+def _width(data: bytes) -> int:
+    try:
+        return Image.open(BytesIO(data), formats=("JPEG", "PNG", "WEBP", "GIF")).width
+    except Exception:
+        return 0
 
 
 RETAIL_NOISE = re.compile(

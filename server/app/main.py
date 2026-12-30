@@ -20,10 +20,10 @@ from fastapi import BackgroundTasks, FastAPI, HTTPException, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
-from PIL import Image
+from PIL import Image, ImageOps
 from pydantic import BaseModel, Field
 
-from . import backup, cards, codes, db, keys, lookup, problems, signin
+from . import backup, cards, codes, covers, db, keys, lookup, problems, signin
 from .gate import Gate
 
 TOKEN = os.environ.get("API_TOKEN", "")
@@ -336,13 +336,18 @@ def download(url: str, trusted: bool) -> bytes:
     raise NoPicture
 
 
-def shrink(data: bytes) -> bytes:
+def shrink(data: bytes, book=False, corners=None, ratio=1.48) -> bytes:
+    """A cover as the app wants it. A book photographed from the side is turned to face the front, by itself or by the corners someone gave."""
     try:
         img = Image.open(BytesIO(data), formats=("JPEG", "PNG", "WEBP", "GIF"))
         img.draft("RGB", (960, 1440))  # lets a large JPEG be read at a smaller size
         if len(data) < 1000 or img.width * img.height > MOST_PIXELS:
             raise NoPicture
-        img = img.convert("RGB")
+        img = ImageOps.exif_transpose(img).convert("RGB")
+        if corners:
+            img = covers.straighten(img, corners, ratio)
+        elif book:
+            img = covers.flat(img)
         img.thumbnail((480, 720))  # enough for the largest size the app draws
         out = BytesIO()
         img.save(out, "WEBP", quality=80)
@@ -472,12 +477,12 @@ def cover_from(item_id: str, isbn: str) -> None:
 def save_cover(item_id: str) -> None:
     """Save a cover here so the library keeps working if the source disappears. Tried again later if the source is down."""
     with db.session() as con:
-        row = con.execute("SELECT cover_url, source FROM items WHERE id=?", (item_id,)).fetchone()
+        row = con.execute("SELECT cover_url, source, l.format FROM items i JOIN libraries l ON l.id=i.library_id WHERE i.id=?", (item_id,)).fetchone()
     if not row or not row["cover_url"]:
         return
     name = ""
     try:
-        picture = shrink(download(row["cover_url"], row["source"] == TRUSTED))
+        picture = shrink(download(row["cover_url"], row["source"] == TRUSTED), book=row["format"] == "print")
         # Named by content, so a cover never changes and phones and backups keep it forever.
         name = hashlib.sha256(picture).hexdigest()[:20] + ".webp"
         (db.COVERS / name).write_bytes(picture)
@@ -487,6 +492,99 @@ def save_cover(item_id: str) -> None:
         pass  # forget the address, or it would be tried forever
     with db.session() as con:
         con.execute("UPDATE items SET cover=?, cover_url='' WHERE id=? AND cover_url=?", (name, item_id, row["cover_url"]))
+
+
+RATIOS = {"print": 1.48, "game": 1.3, "card": 1.396, "hardware": 1.0}  # height over width, as the app draws them
+
+
+def looks(data: bytes) -> tuple[int, list | None, bytes]:
+    """A tiny fingerprint to spot the same picture twice, the corners of a side view, and the picture itself, small."""
+    small = shrink(data)
+    img = Image.open(BytesIO(small))
+    grey = list(img.convert("L").resize((8, 8)).tobytes())
+    return sum((v > sum(grey) / 64) << n for n, v in enumerate(grey)), covers.side_view(img), small
+
+
+@app.get("/api/items/{item_id}/covers")
+def cover_choices(item_id: str):
+    """Every cover to be found: this one, then the same edition elsewhere, then other editions."""
+    with db.session() as con:
+        me = full(con, item_id)
+        lib = library(con, me["library_id"])
+        found = []
+        try:
+            if lib["format"] in ("print", "game"):
+                found = lookup.by_title(con, f"{me['title']} {me['creators'].split(',')[0]}".strip() if lib["format"] == "print" else re.sub(r"\s*[\[(].*", "", me["title"]), hint(lib))
+        except lookup.SourceBusy:
+            pass
+    isbns = [c for c in me["barcodes"] if codes.is_isbn(c)]
+    others = [f for f in found if not lookup.disagree(me, f) and (me["volume"] is None or f.get("volume") in (None, me["volume"]))][:8]
+    named = lambda f: ", ".join(filter(None, [f["title"] if lib["format"] == "game" else f["publisher"], (f["released"] or "")[:4]])) or "Another edition"
+
+    def fetch(job: tuple[str, str, str]) -> list[dict]:
+        isbn, url, name = job
+        out = []
+        try:
+            with httpx.Client(timeout=12, headers=lookup.UA, follow_redirects=True) as client:
+                urls = [*lookup.isbn_covers(client, isbn), f"https://covers.openlibrary.org/b/isbn/{isbn}-L.jpg?default=false"] if isbn else [url]
+            for u in urls:
+                try:
+                    out.append((u, name, *looks(download(u, False))))
+                except (NoPicture, httpx.HTTPError):
+                    pass
+        except lookup.SourceBusy:
+            pass
+        return out
+    jobs = [(c, "", "This edition") for c in isbns] + [(f.get("isbn") or "", f.get("cover_url") or "", named(f)) for f in others if f.get("isbn") not in isbns]
+    with ThreadPoolExecutor(5) as several:
+        got = [x for some in several.map(fetch, [j for j in jobs if j[0] or j[1]]) for x in some]
+    out, seen = [], []
+    if me["cover"] and (db.COVERS / me["cover"]).is_file():
+        now = (db.COVERS / me["cover"]).read_bytes()
+        got.insert(0, ("", "Now", *looks(now)))
+    for url, name, print_, corners, picture in got:
+        if all((print_ ^ other).bit_count() > 5 for other in seen):
+            seen.append(print_)
+            out.append({"url": url, "from": name, "corners": corners, "picture": base64.b64encode(picture).decode()})
+    return {"covers": out[:14], "ratio": RATIOS[lib["format"]]}
+
+
+class CoverIn(BaseModel):
+    url: str = Field("", max_length=600)  # one of the choices. Empty, with no photo: the cover it has now
+    photo: str = ""  # or a picture from the phone
+    corners: list[tuple[float, float]] | None = Field(None, min_length=4, max_length=4)
+    save: bool = True  # else only show what it would look like
+
+
+@app.post("/api/items/{item_id}/cover")
+def set_cover(item_id: str, body: CoverIn):
+    if body.corners and not all(-.5 <= v <= 1.5 for point in body.corners for v in point):
+        raise HTTPException(422, "Those corners are outside the picture")
+    with db.session() as con:
+        me = full(con, item_id)
+        ratio = RATIOS[library(con, me["library_id"])["format"]]
+    try:
+        if body.photo:
+            data = base64.b64decode(body.photo, validate=True)
+        elif body.url:
+            data = download(body.url, False)
+        else:
+            data = (db.COVERS / me["cover"]).read_bytes() if me["cover"] else b""
+        picture = shrink(data, corners=body.corners, ratio=ratio)
+    except httpx.HTTPError as e:
+        raise HTTPException(503, "That picture can't be reached right now") from e
+    except (NoPicture, ValueError, OSError) as e:
+        raise HTTPException(422, "That picture can't be used") from e
+    if not body.save:
+        return {"picture": base64.b64encode(picture).decode()}
+    name = hashlib.sha256(picture).hexdigest()[:20] + ".webp"
+    (db.COVERS / name).write_bytes(picture)
+    with db.session() as con:
+        con.execute("UPDATE items SET cover=?, cover_url='', updated_at=? WHERE id=?", (name, db.now(), item_id))
+        shared = con.execute("SELECT 1 FROM items WHERE cover=?", (me["cover"],)).fetchone()
+    if me["cover"] and not shared:
+        (db.COVERS / me["cover"]).unlink(missing_ok=True)
+    return item(item_id)
 
 
 @app.patch("/api/items/{item_id}")

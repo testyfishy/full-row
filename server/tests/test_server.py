@@ -884,3 +884,63 @@ def test_a_book_as_google_describes_it_can_be_saved(api, monkeypatch):
     found = api.get("/api/search?q=unsouled").json()["results"][0]
     r = api.post("/api/items", json={k: v for k, v in found.items() if k not in ("kind", "source")} | {"code": "9780553418026"})
     assert r.status_code == 201 and r.json()["barcodes"] == ["9780553418026"]
+
+
+def photo_of(*size, color=(200, 40, 30), side=False) -> bytes:
+    """A flat cover, or a book standing at an angle on white, with a blue square in the middle of its front."""
+    from io import BytesIO
+    from PIL import Image, ImageDraw
+    img = Image.new("RGB", size, "white" if side else color)
+    w, h = size
+    d = ImageDraw.Draw(img)
+    if side:
+        d.polygon([(w * .06, h * .08), (w * .76, h * .03), (w * .76, h * .97), (w * .06, h * .92)], fill=color)
+        d.polygon([(w * .765, h * .03), (w * .92, h * .07), (w * .92, h * .93), (w * .765, h * .97)], fill=(30, 40, 40))
+    d.rectangle((w * .3, h * .4, w * .5, h * .6), fill=(20, 40, 200))
+    for n in range(400):  # enough detail to be a believable picture
+        x, y = w * .2 + n * 37 % (w * .4), h * .2 + n * 53 % (h * .6)
+        d.line((x, y, x + 9, y + 5), fill=(n % 255, 90, 60))
+    out = BytesIO()
+    img.save(out, "PNG")
+    return out.getvalue()
+
+
+def test_a_book_seen_from_the_side_is_turned_to_the_front():
+    from io import BytesIO
+    from PIL import Image
+    from app import covers
+    side = Image.open(BytesIO(photo_of(600, 900, side=True)))
+    corners = covers.side_view(side)
+    assert all(abs(a - b) < .02 for got, want in zip(corners, [(.06, .08), (.76, .03), (.76, .97), (.06, .92)]) for a, b in zip(got, want))
+    front = Image.open(BytesIO(main.shrink(photo_of(600, 900, side=True), book=True)))
+    assert abs(front.height / front.width - 1.48) < .02
+    edges = [front.getpixel((x, y)) for x in (3, front.width - 4) for y in (3, front.height // 2, front.height - 4)]
+    assert all(r > 150 and b < 90 for r, _, b in edges)  # the front fills it, with no white and no page edges
+    for flat in (photo_of(600, 900), photo_of(600, 900, color=(255, 255, 255))):
+        assert covers.side_view(Image.open(BytesIO(flat))) is None  # nothing flat is ever bent
+
+
+def test_the_cover_alone_can_be_changed(api, monkeypatch):
+    import base64
+    urls = []
+    monkeypatch.setattr(main, "download", lambda url, trusted: urls.append(url) or photo_of(600, 900, side=True))
+    mine = api.post("/api/scan", json={"code": MANGA}).json()["item"]
+    monkeypatch.setattr(lookup, "by_title", lambda *a: [dict(lookup._book("Demon Slayer 1", publisher="VIZ", released="2018-07"), isbn="9780316399159"),
+                                                       dict(lookup._book("Demon Slayer 2"), isbn="9781646511501")])
+    monkeypatch.setattr(lookup, "isbn_covers", lambda client, isbn: iter([f"https://books.google.com/{isbn}"]))
+    choices = api.get(f"/api/items/{mine['id']}/covers").json()["covers"]
+    assert len(choices) == 1 and choices[0]["corners"]  # they all look the same, so one is enough
+    assert not any("9781646511501" in u for u in urls)  # another volume is not another edition
+    path = f"/api/items/{mine['id']}/cover"
+    seen = api.post(path, json={"url": choices[0]["url"], "corners": choices[0]["corners"], "save": False}).json()
+    assert base64.b64decode(seen["picture"])[8:12] == b"WEBP" and not api.get(f"/api/items/{mine['id']}").json()["cover"]
+    first = api.post(path, json={"photo": base64.b64encode(photo_of(300, 450)).decode()}).json()
+    second = api.post(path, json={"photo": base64.b64encode(photo_of(300, 450, color=(10, 120, 10))).decode()}).json()
+    assert second["cover"] and second["cover"] != first["cover"] and second["title"] == mine["title"]
+    assert not (db.COVERS / first["cover"]).exists() and (db.COVERS / second["cover"]).exists()
+    turned = api.post(path, json={"corners": [[.1, .1], [.9, .1], [.9, .9], [.1, .9]]}).json()
+    assert turned["cover"] != second["cover"]
+    for bad in ({"photo": "bm90IGEgcGljdHVyZQ=="}, {"photo": "%%"}, {"corners": [[0, 0], [9, 0], [1, 1], [0, 1]]}, {"corners": [[0, 0]]}, {"corners": [[0, 0]] * 4}):
+        assert api.post(path, json=bad).status_code == 422
+    monkeypatch.undo()
+    assert api.post(path, json={"url": "https://192.168.1.1/x.jpg"}).status_code in (401, 422)
