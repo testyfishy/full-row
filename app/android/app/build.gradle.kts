@@ -11,7 +11,7 @@ val key = Properties().apply { rootProject.file("key.properties").takeIf { it.ex
 
 android {
     namespace = "com.testyfishy.personal_library"
-    compileSdk = flutter.compileSdkVersion
+    compileSdk = maxOf(flutter.compileSdkVersion, 37) // the reminders need it
     ndkVersion = flutter.ndkVersion
 
     compileOptions {
