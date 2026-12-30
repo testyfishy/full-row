@@ -966,3 +966,26 @@ def test_newer_volumes_of_a_series_are_found(api, monkeypatch):
     main.newer(pause=0)  # asked once a week, not every time
     assert lookup.split_volume("The Apothecary Diaries 05 (Manga)") == ("The Apothecary Diaries", 5)
     assert lookup.form(dict(title="Solo Leveling, Vol. 2 (novel)", subtitle="", kind="manga")) == "light_novel"
+
+
+def test_a_card_saying_there_is_no_picture_is_not_a_cover(api, monkeypatch):
+    import httpx
+    from io import BytesIO
+    from PIL import Image, ImageDraw
+    card = Image.new("RGB", (575, 750), "white")
+    ImageDraw.Draw(card).rectangle((90, 180, 480, 580), fill=(190, 190, 190))
+    out = BytesIO()
+    card.save(out, "PNG")
+    small, large, none = photo_of(128, 190), photo_of(1280, 1900), out.getvalue()
+    has = {"9781975376017": large, "9780316399159": none}
+
+    def web(r):
+        if "penguin" in r.url.host:
+            return httpx.Response(404)
+        isbn = r.url.params["vid"][4:]
+        return httpx.Response(200, content=small if r.url.params["zoom"] == "1" else has[isbn])
+    lookup._no_cover.clear()
+    with httpx.Client(transport=httpx.MockTransport(web)) as client:
+        assert "zoom=0" in lookup.isbn_cover(client, "9781975376017")
+        assert "zoom=1" in lookup.isbn_cover(client, "9780316399159")
+    lookup._no_cover.clear()

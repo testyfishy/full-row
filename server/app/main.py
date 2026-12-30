@@ -505,8 +505,7 @@ def looks(data: bytes) -> tuple[int, list | None, bytes]:
     """A tiny fingerprint to spot the same picture twice, the corners of a side view, and the picture itself, small."""
     small = shrink(data)
     img = Image.open(BytesIO(small))
-    grey = list(img.convert("L").resize((8, 8)).tobytes())
-    return sum((v > sum(grey) / 64) << n for n, v in enumerate(grey)), covers.side_view(img), small
+    return lookup.fingerprint(img), covers.side_view(img), small
 
 
 @app.get("/api/items/{item_id}/covers")

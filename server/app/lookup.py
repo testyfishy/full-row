@@ -305,19 +305,30 @@ def isbn_covers(client, isbn: str):
         yield publisher.format(isbn)
     got = get(google.format(isbn))
     if len(got) > 2000 and hashlib.md5(got).hexdigest()[:8] not in GOOGLE_BLANK and not _is_page(got):
-        large = google.format(isbn).replace("zoom=1", "zoom=0")  # the original, where Google has it
-        yield large if _width(get(large)) > _width(got) else google.format(isbn)
+        # The original, where Google has it. Where it hasn't, it sends a large card saying so, which must not pass for a cover.
+        large = google.format(isbn).replace("zoom=1", "zoom=0")
+        yield large if _same_but_larger(get(large), got) else google.format(isbn)
 
 
 def isbn_cover(client, isbn: str) -> str:
     return next(isbn_covers(client, isbn), "")
 
 
-def _width(data: bytes) -> int:
+def fingerprint(img: Image.Image) -> int:
+    """64 bits that hardly change with size, so the same picture can be recognised."""
+    grey = list(img.convert("L").resize((8, 8), Image.Resampling.BOX).tobytes())
+    return sum((v > sum(grey) / 64) << n for n, v in enumerate(grey))
+
+
+def _same_but_larger(large: bytes, small: bytes) -> bool:
     try:
-        return Image.open(BytesIO(data), formats=("JPEG", "PNG", "WEBP", "GIF")).width
+        a, b = (Image.open(BytesIO(d), formats=("JPEG", "PNG", "WEBP", "GIF")) for d in (large, small))
+        if a.width * a.height > 16_000_000 or a.width <= b.width or abs(a.height / a.width - b.height / b.width) > .08:
+            return False
+        a.draft("RGB", (480, 720))
+        return (fingerprint(a) ^ fingerprint(b)).bit_count() <= 8
     except Exception:
-        return 0
+        return False
 
 
 RETAIL_NOISE = re.compile(
