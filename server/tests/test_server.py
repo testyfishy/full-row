@@ -33,6 +33,7 @@ MANGA = "9781974700523"
 def api(monkeypatch):
     monkeypatch.setattr(backup, "start", lambda: None)
     monkeypatch.setattr(main, "save_cover", lambda *a, **k: None)
+    monkeypatch.setattr(main, "cover_from", lambda *a: None)
     book = lookup._book("Demon Slayer", "Kimetsu no Yaiba, Vol. 1", "Koyoharu Gotouge", cats="Manga")
     monkeypatch.setattr(lookup, "by_code", lambda con, code, hint="": (dict(book) if code == MANGA else None, False))
     signin.FILE.unlink(missing_ok=True)
@@ -750,7 +751,7 @@ def test_a_foreign_edition_or_a_disputed_barcode_is_asked_about(api, monkeypatch
 
 def test_an_unknown_barcode_can_be_matched_to_something_here(api):
     mine = api.post("/api/items", json={"library_id": lib(api, "Manga"), "title": "Old Book 1"}).json()
-    unknown = api.post("/api/scan", json={"code": "9780316399159", "ask": True}).json()
+    unknown = api.post("/api/scan", json={"code": "9780316399159"}).json()
     assert unknown["result"] == "review"
     fixed = api.post(f"/api/items/{mine['id']}/barcodes", json={"code": "9780316399159"}).json()
     assert fixed["barcodes"] == ["9780316399159"] and fixed["title"] == "Old Book 1"
@@ -780,7 +781,7 @@ def test_every_barcode_leaves_a_line_in_the_log(api, journal):
     for code in (MANGA, MANGA, "9780316399159"):
         api.post("/api/scan", json={"code": code, "ask": True})
     r = problems.triage()
-    assert [b["result"] for b in r["barcodes"]] == ["review", "owned", "added"] and not r["problems"]
+    assert [b["result"] for b in r["barcodes"]] == ["not_found", "owned", "added"] and not r["problems"]
     assert r["barcodes"][-1]["code"] == MANGA and "Demon Slayer" in r["barcodes"][-1]["title"]
 
 
@@ -798,3 +799,55 @@ def test_a_book_goes_where_the_rest_of_its_series_is(api, monkeypatch):
         monkeypatch.setattr(lookup, "by_code", lambda con, c, hint="", d=d: (dict(d), False))
         where[d["title"]] = api.post("/api/scan", json={"code": code, "ask": True}).json()["item"]["library_id"]
     assert where == {"Initial D Omnibus 12": manga, "Solo Leveling, Vol. 2": novels, "Something New 1": manga, "A Memoir": lib(api, "Books")}
+
+
+FEED = """<feed xmlns='http://www.w3.org/2005/Atom' xmlns:dc='http://purl.org/dc/terms'><entry><dc:creator>Will Wight</dc:creator><dc:date>2023-03-14</dc:date>
+<dc:format>0 pages</dc:format><dc:format>book</dc:format><dc:identifier>x</dc:identifier><dc:identifier>ISBN:1959001337</dc:identifier><dc:language>en</dc:language>
+<dc:subject>Fiction</dc:subject><dc:title>Unsouled (6x9 Trade Paperback 2nd Ed)</dc:title><dc:title>Cradle, Volume One</dc:title></entry></feed>"""
+MODS = """<r><mods xmlns="http://www.loc.gov/mods/v3"><titleInfo><nonSort>The </nonSort><title>Martian</title><subTitle>a novel</subTitle></titleInfo>
+<name><namePart>Weir, Andy</namePart></name><originInfo><dateIssued>2026</dateIssued><edition>Deluxe hardcover edition.</edition></originInfo>
+<originInfo><agent><namePart>Ballantine Books,</namePart></agent></originInfo><physicalDescription><extent>369 pages maps 24 cm</extent></physicalDescription></mods></r>"""
+
+
+def test_books_are_found_without_a_key(api, monkeypatch):
+    import httpx
+    monkeypatch.undo()
+    monkeypatch.setattr(lookup, "isbn_cover", lambda *a: "")
+    shop = {"items": [{"title": "Odd Book (Signed) - by Jo Doe (Hardcover)", "publisher": "Small Press", "category": "Media > Books"}]}
+
+    def web(r):
+        if r.url.host == "www.google.com":
+            return httpx.Response(200, text=FEED)
+        if r.url.host == "lx2.loc.gov":
+            return httpx.Response(200, text=MODS if "9798217300556" in str(r.url) else "<r/>")
+        return httpx.Response(200, json=shop if "upcitemdb" in r.url.host else {})
+    real = httpx.Client
+    monkeypatch.setattr(lookup.httpx, "Client", lambda **k: real(transport=httpx.MockTransport(web)))
+    with db.session() as con:
+        con.execute("DELETE FROM lookup_cache")
+        a, _ = lookup.by_code(con, "9781959001331")
+        b, _ = lookup.by_code(con, "9798217300556")  # Google answers with another book, which doesn't count
+        c, _ = lookup.by_code(con, "9780316399159")
+    assert (a["title"], a["creators"], a["pages"], a["source"]) == ("Unsouled", "Will Wight", None, "Google Books")
+    assert (b["title"], b["creators"], b["publisher"], b["pages"]) == ("The Martian (Deluxe hardcover edition)", "Andy Weir", "Ballantine Books", 369)
+    assert (c["title"], c["creators"], c["source"]) == ("Odd Book (Signed)", "Jo Doe", "UPCitemdb")
+
+
+def test_an_unknown_book_is_not_added_until_someone_says_what_it_is(api):
+    r = api.post("/api/scan", json={"code": "9780316399159", "ask": True}).json()
+    assert r["result"] == "not_found" and api.get("/api/items").json()["total"] == 0
+
+
+def test_a_wrong_book_can_be_matched_again(api, monkeypatch):
+    monkeypatch.setattr(main, "cover_from", lambda *a: None)
+    mine = api.post("/api/scan", json={"code": MANGA}).json()["item"]
+    api.patch(f"/api/items/{mine['id']}", json={"notes": "signed", "status": "done"})
+    r = api.post(f"/api/items/{mine['id']}/match", json={"title": "The Martian", "creators": "Andy Weir", "isbn": "9780553418026", "library_id": lib(api, "Books")}).json()
+    assert (r["title"], r["creators"], r["series"], r["volume"], r["library_id"]) == ("The Martian", "Andy Weir", "", None, lib(api, "Books"))
+    assert (r["notes"], r["status"], len(r["copies"]), r["barcodes"]) == ("signed", "done", 1, [MANGA])
+    assert api.post(f"/api/items/{mine['id']}/match", json={}).status_code == 422
+
+
+def test_a_search_says_where_each_book_would_go(api, monkeypatch):
+    monkeypatch.setattr(lookup, "by_title", lambda con, q, kind="": [lookup._book("Frieren 3", cats="Manga"), lookup._book("The Martian")])
+    assert [r["library_id"] for r in api.get("/api/search?q=x").json()["results"]] == [lib(api, "Manga"), lib(api, "Books")]

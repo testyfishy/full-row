@@ -238,13 +238,18 @@ def add_copy(con, item_id: str, on=None, **kw) -> None:
     con.execute(f"INSERT INTO copies({','.join(cols)}) VALUES({','.join('?' * len(cols))})", list(cols.values()))
 
 
+def spelled(con, library_id: str, series: str) -> str:
+    """Sources spell a series differently, so use the spelling already here."""
+    same = con.execute("SELECT series FROM items WHERE library_id=? AND series<>'' AND family(series)=? GROUP BY series ORDER BY count(*) DESC LIMIT 1",
+                       (library_id, db.family(series))).fetchone() if series else None
+    return same["series"] if same else series
+
+
 def insert(con, details: dict, library_id: str, code="", on=None, **copy) -> str:
     item_id, t = db.new_id(), db.now()
     cols = {k: v for k, v in details.items() if k in ITEM_FIELDS | {"source"} and v is not None}
-    if cols.get("series"):  # sources spell a series differently, so use the spelling already here
-        same = con.execute("SELECT series FROM items WHERE library_id=? AND series<>'' AND family(series)=? GROUP BY series ORDER BY count(*) DESC LIMIT 1",
-                           (library_id, db.family(cols["series"]))).fetchone()
-        cols["series"] = same["series"] if same else cols["series"]
+    if cols.get("series"):
+        cols["series"] = spelled(con, library_id, cols["series"])
     cols |= {"id": item_id, "library_id": library_id, "created_at": t, "updated_at": t}
     con.execute(f"INSERT INTO items({','.join(cols)}) VALUES({','.join('?' * len(cols))})", list(cols.values()))
     if code:
@@ -444,8 +449,22 @@ def create(body: ItemIn):
         if code and (hit := con.execute("SELECT item_id FROM barcodes WHERE code=?", (code,)).fetchone()):
             raise HTTPException(409, f"That barcode already belongs to an item ({hit['item_id']})")
         item_id = insert(con, {"source": "Manual", **data}, data["library_id"], code, on)
+    if codes.is_isbn(code) and not data.get("cover_url"):
+        cover_from(item_id, code)
     save_cover(item_id)
     return item(item_id)
+
+
+def cover_from(item_id: str, isbn: str) -> None:
+    """Find a cover by the book's number, in place of the one it has."""
+    try:
+        with httpx.Client(timeout=12, headers=lookup.UA, follow_redirects=True) as client:
+            url = lookup.isbn_cover(client, isbn)
+    except lookup.SourceBusy:
+        return
+    if url:
+        with db.session() as con:
+            con.execute("UPDATE items SET cover='', cover_url=? WHERE id=?", (url, item_id))
 
 
 def save_cover(item_id: str) -> None:
@@ -582,7 +601,7 @@ def look_up(body: ScanIn) -> dict:
     more = {"code": code, "busy": busy, "similar": near["title"] if near else "", "edition": edition, "note": note}
     if body.ask and near:
         return more | {"result": "twin", "details": details, "item": item(near["id"])}
-    if not body.add:
+    if not body.add or body.ask and not details:  # nothing goes in without a name, unless the phone was offline and can't be asked
         return more | {"result": "found" if details else "not_found", "details": details}
     if body.ask and (edition and body.english or note):
         return more | {"result": "check", "details": details}
@@ -594,6 +613,36 @@ def look_up(body: ScanIn) -> dict:
         item_id = insert(con, details or dict(title=f"Unknown item {code}", needs_review=1, source=""), home_id, code, on)
     save_cover(item_id)
     return more | {"result": "added" if details else "review", "item": item(item_id)}
+
+
+class MatchIn(ItemIn):
+    isbn: str = ""
+
+
+@app.post("/api/items/{item_id}/match")
+def match(item_id: str, body: MatchIn):
+    """The person says it is really this one. The details follow, and what they added themselves stays: copies, dates, notes and barcode."""
+    isbn = codes.normalize(body.isbn or body.code or "")
+    new = {k: v for k, v in check(body).items() if k in ("title", "subtitle", "series", "volume", "creators", "publisher", "released", "pages", "description", "cover_url", "library_id")}
+    if not new.get("title"):
+        raise HTTPException(422, "title is required")
+    with db.session() as con:
+        me = full(con, item_id)
+        home = library(con, new.get("library_id") or me["library_id"])["id"]
+        new = {"subtitle": "", "series": "", "volume": None} | new | {"library_id": home, "needs_review": 0, "updated_at": db.now()}
+        new["series"] = spelled(con, home, new["series"] or "")
+        if new.get("cover_url"):
+            new["cover"] = ""
+        else:
+            new.pop("cover_url", None)
+        con.execute(f"UPDATE items SET {','.join(f'{k}=?' for k in new)} WHERE id=?", [*new.values(), item_id])
+        if isbn and not me["barcodes"]:
+            con.execute("INSERT OR IGNORE INTO barcodes VALUES(?,?)", (isbn, item_id))
+    if codes.is_isbn(isbn) and not new.get("cover_url"):
+        cover_from(item_id, isbn)
+    save_cover(item_id)
+    problems.note("scan", f"corrected: {me['title']} to {new['title']}", {"result": "corrected", "title": new["title"], "was": me["title"], "barcodes": me["barcodes"]})
+    return item(item_id)
 
 
 class CodeIn(BaseModel):
@@ -645,7 +694,7 @@ def audit(pause=1.0) -> None:
     with httpx.Client(timeout=12, headers=lookup.UA, follow_redirects=True) as client:
         for r in todo:
             try:
-                seen = lookup.open_library(client, r["code"]) or next(iter(lookup.google_books(client, f"isbn:{r['code']}")), None)
+                seen = lookup.open_library(client, r["code"]) or next((b for b in lookup.google(client, f"isbn:{r['code']}") if b["isbn"] == r["code"]), None)
             except lookup.SourceBusy:
                 return
             wrong = seen["title"] if seen and lookup.disagree(dict(r), seen) else ""
@@ -861,10 +910,13 @@ def keep_log(body: LogIn):
 
 
 @app.get("/api/search")
-def search(q: str, library_id: str):
+def search(q: str, library_id: str = ""):
+    """Without a library, each book comes with the one it would go to."""
     with db.session() as con:
         try:
-            return {"results": lookup.by_title(con, q, hint(library(con, library_id)))}
+            if library_id:
+                return {"results": lookup.by_title(con, q, hint(library(con, library_id)))}
+            return {"results": [r | {"library_id": home_for(con, r)["id"]} for r in lookup.by_title(con, q)]}
         except lookup.SourceBusy as e:
             raise HTTPException(503, str(e)) from e
 

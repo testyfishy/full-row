@@ -6,6 +6,7 @@ import re
 import time
 from io import BytesIO
 from urllib.parse import quote
+from xml.etree import ElementTree
 
 import httpx
 from PIL import Image
@@ -91,7 +92,7 @@ def _clean(s) -> str:
     return re.sub(r"\s+", " ", html.unescape(re.sub(r"<[^<>]{0,500}>", " ", str(s or "")[:6000]))).strip()
 
 
-def _get(client: httpx.Client, url: str, **kw):
+def _get(client: httpx.Client, url: str, xml=False, **kw):
     for attempt in (1, 2):
         try:
             r = client.get(url, **kw)
@@ -104,20 +105,82 @@ def _get(client: httpx.Client, url: str, **kw):
     if r.status_code != 200:
         return None
     try:
-        return r.json()
-    except ValueError:
+        return ElementTree.fromstring(r.content) if xml else r.json()
+    except (ValueError, ElementTree.ParseError):
         return None
 
 
 def _book(title, subtitle="", creators="", publisher="", released="", pages=None, description="",
           cover_url="", language="", cats="", source="", hint=""):
-    title, subtitle = _clean(title)[:300], _clean(subtitle)[:300]
+    title, subtitle = re.sub(r"\s*\(\d+x\d+[^()]*\)", "", _clean(title))[:300], _clean(subtitle)[:300]  # '(6x9 Trade Paperback)' is its size
     series, vol = split_volume(title, subtitle)
     kind = book_kind(f"{title} {subtitle}", cats, publisher, hint)
     return dict(kind=kind, title=title, subtitle=subtitle, series=series if vol is not None else "",
                 volume=vol, creators=_clean(creators), publisher=_clean(publisher), released=_clean(released),
                 pages=pages, description=_clean(description), cover_url=cover_url, language=language,
                 platform="", source=source)
+
+
+DC, ATOM = "{http://purl.org/dc/terms}", "{http://www.w3.org/2005/Atom}"
+
+
+def google_feed(client, q: str, hint="") -> list[dict]:
+    """Google Books' older feed. It says less than the newer service, but takes no key."""
+    feed = _get(client, "https://www.google.com/books/feeds/volumes", xml=True, params={"q": q, "max-results": 10})
+    out = []
+    for e in feed.iter(f"{ATOM}entry") if feed is not None else ():
+        said = lambda name: [t.text or "" for t in e.findall(DC + name)]
+        titles, isbns = said("title"), [t[5:] for t in said("identifier") if t.startswith("ISBN:")]
+        if not titles or not isbns:
+            continue
+        pages = next((int(m.group(1)) for t in said("format") if (m := re.fullmatch(r"(\d+) pages", t))), 0)
+        out.append(_book(titles[0], ": ".join(titles[1:]), ", ".join(said("creator")), "".join(said("publisher")[:1]), "".join(said("date")[:1]), pages or None,
+                         "".join(said("description")[:1]), "", "".join(said("language")[:1]), " ".join(said("subject")), "Google Books", hint)
+                   | {"isbn": next((c for t in isbns if (c := codes.normalize(t))), "")})
+    return out
+
+
+def google(client, q: str, hint="") -> list[dict]:
+    """With a key the full service first, and the feed when that has nothing or is out of answers for the day."""
+    try:
+        found = google_books(client, q, hint)
+    except SourceBusy:
+        found = []
+    return found or google_feed(client, q, hint)
+
+
+def library_of_congress(client, isbn: str, hint="") -> dict | None:
+    """Slow to get to small publishers, but it has the special editions of the big ones."""
+    got = _get(client, "http://lx2.loc.gov:210/lcdb", xml=True, params={"version": "1.1", "operation": "searchRetrieve", "query": f"bath.isbn={isbn}",
+                                                                       "maximumRecords": 1, "recordSchema": "mods"})
+    m = "{http://www.loc.gov/mods/v3}"
+    book = got.find(f".//{m}mods") if got is not None else None
+    if book is None:
+        return None
+    text = lambda path: _clean(book.findtext("/".join(m + p for p in path.split("/"))))
+    title = f"{text('titleInfo/nonSort')} {text('titleInfo/title')}".strip()
+    number, edition = text("titleInfo/partNumber"), text("originInfo/edition").rstrip(".")
+    if not title:
+        return None
+    if number:
+        title += f" {number.rstrip('.,')}"
+    if re.search(r"deluxe|collector|special|anniversary|limited|illustrated", edition, re.I):
+        title += f" ({edition})"
+    who = ", ".join(" ".join(reversed(n.split(", ", 1))) for p in book.findall(f"{m}name") if (n := (p.findtext(f"{m}namePart") or "").strip(" ,")))
+    pages = re.search(r"(\d+) pages", text("physicalDescription/extent"))
+    publisher = next((_clean(p.text).rstrip(" ,") for p in book.findall(f"{m}originInfo/{m}agent/{m}namePart") if p.text), "")
+    return _book(title, text("titleInfo/subTitle"), who, publisher, text("originInfo/dateIssued").rstrip("."), int(pages.group(1)) if pages else None,
+                 text("abstract"), "", "", " ".join(g.text or "" for g in book.findall(f"{m}genre")), "Library of Congress", hint)
+
+
+def shop_book(client, isbn: str, hint="") -> dict | None:
+    """What a shop calls it: 'The Martian (Deluxe Edition) - by Andy Weir (Hardcover)'. Asked last, since it answers 100 times a day."""
+    found = upcitemdb(client, isbn)
+    if not found:
+        return None
+    m = re.fullmatch(r"(.+?)(?:,| -)? by +(.+?)(?: +\((?:hardcover|paperback|hardback|board book)[^()]*\))?", found["title"], re.I)
+    title, who = m.groups() if m else (found["title"], "")
+    return _book(title, "", who, found["publisher"], cats="", source="UPCitemdb", hint=hint)
 
 
 def google_books(client, q: str, hint="") -> list[dict]:
@@ -386,8 +449,9 @@ def by_code(con, code: str, hint="") -> tuple[dict | None, bool]:
         if codes.is_card(code):
             steps = [lambda: card(client, code)]
         elif codes.is_isbn(code):
-            steps = [lambda: next(iter(google_books(client, f"isbn:{code}", hint)), None),
-                     lambda: open_library(client, code, hint)]
+            # Google also returns near misses, so the number has to be on the book. The last two are only asked when nobody knows it.
+            steps = [lambda: next((b for b in google(client, f"isbn:{code}", hint) if b["isbn"] == code), None), lambda: open_library(client, code, hint),
+                     lambda: found or library_of_congress(client, code, hint), lambda: found or shop_book(client, code, hint)]
             if code.startswith("9784"):
                 steps.insert(0, lambda: openbd(client, code, hint))
         else:
@@ -398,7 +462,7 @@ def by_code(con, code: str, hint="") -> tuple[dict | None, bool]:
             except SourceBusy:
                 busy = True
                 continue
-            if not got:
+            if not got or got is found:
                 continue
             if not found:
                 found = got
@@ -441,7 +505,7 @@ def by_title(con, q: str, kind="") -> list[dict]:
                 raise SourceBusy("Game search needs an IGDB key. Add one in Settings, or add this as typed.")
             return igdb_search(client, q)
         try:
-            found = google_books(client, f"intitle:{q}", kind)
+            found = google(client, q, kind)
         except SourceBusy:
             found = []
         if found:
