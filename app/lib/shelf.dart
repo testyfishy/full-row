@@ -335,10 +335,12 @@ class CoverShelf extends StatelessWidget {
     super.key,
     required this.size,
     this.badge,
+    this.lacks,
     this.chosen,
     this.other,
     this.under,
     this.letter,
+    this.grouped = false,
   });
   final String name;
   final int count;
@@ -346,10 +348,12 @@ class CoverShelf extends StatelessWidget {
   final void Function(int) onTap;
   final double size;
   final String Function(int)? badge;
+  final int Function(int)? lacks; // how many are missing
   final bool Function(int)? chosen;
   final Widget Function(int, double width)? other;
   final Widget? Function(int)? under; // a line below each one
   final String Function(int)? letter;
+  final bool grouped; // each stands for a series
   @override
   Widget build(BuildContext context) {
     final app = AppScope.of(context), look = Look.of(context), ratio = app.library.coverRatio, line = under == null ? 0.0 : 20.0;
@@ -367,7 +371,7 @@ class CoverShelf extends StatelessWidget {
             ? SizedBox(width: w, height: w * ratio, child: other!(k, w))
             : Semantics(
                 button: true,
-                label: badge == null ? i.heading : i.group,
+                label: grouped ? i.group : i.heading,
                 child: GestureDetector(
                   onTap: () => onTap(k),
                   child: Stack(
@@ -382,6 +386,7 @@ class CoverShelf extends StatelessWidget {
                         child: Cover(i, width: w),
                       ),
                       if (badge != null) Positioned(right: w * .04, bottom: w * .04, child: CountBadge(i, badge!(k), w)),
+                      if (lacks?.call(k) case final n? when n > 0) Positioned(right: w * .04, top: w * .04, child: MissingBadge(n, w)),
                     ],
                   ),
                 ),
@@ -419,26 +424,50 @@ class CountBadge extends StatelessWidget {
     future: item.cover.isEmpty ? null : AppScope.of(context).tint(item.cover),
     builder: (context, got) {
       final (back, front) = colors(got.data ?? const Color(0xFF404448));
-      final size = (width * .15).clamp(13.0, 24.0);
-      return MediaQuery.withClampedTextScaling(
-        maxScaleFactor: 1.3,
-        child: Container(
-          constraints: BoxConstraints(minWidth: size * 1.7),
-          padding: EdgeInsets.symmetric(horizontal: size * .42, vertical: size * .12),
-          decoration: BoxDecoration(
-            color: back,
-            borderRadius: BorderRadius.circular(size * .5),
-            border: Border.all(color: front.withValues(alpha: .35), width: .8),
-          ),
-          child: Text(
-            text,
-            textAlign: TextAlign.center,
-            style: TextStyle(color: front, fontSize: size, height: 1.2, fontWeight: FontWeight.w700),
-          ),
-        ),
-      );
+      return _Pill(text, width, back, front, front.withValues(alpha: .35));
     },
   );
+}
+
+/// How many volumes are missing. Always the same yellow, with a dark edge, so it stands out on any art.
+class MissingBadge extends StatelessWidget {
+  const MissingBadge(this.count, this.width, {super.key});
+  final int count;
+  final double width;
+  @override
+  Widget build(BuildContext context) => Semantics(
+    label: '$count missing',
+    child: ExcludeSemantics(child: _Pill('$count', width, Look.missing, Colors.black, Colors.black)),
+  );
+}
+
+/// A number on a cover, as large as the cover allows.
+class _Pill extends StatelessWidget {
+  const _Pill(this.text, this.width, this.back, this.front, this.edge);
+  final String text;
+  final double width;
+  final Color back, front, edge;
+  @override
+  Widget build(BuildContext context) {
+    final size = (width * .15).clamp(12.0, 24.0);
+    return MediaQuery.withClampedTextScaling(
+      maxScaleFactor: 1.3,
+      child: Container(
+        constraints: BoxConstraints(minWidth: size * 1.7),
+        padding: EdgeInsets.symmetric(horizontal: size * .42, vertical: size * .12),
+        decoration: BoxDecoration(
+          color: back,
+          borderRadius: BorderRadius.circular(size * .5),
+          border: Border.all(color: edge, width: .8),
+        ),
+        child: Text(
+          text,
+          textAlign: TextAlign.center,
+          style: TextStyle(color: front, fontSize: size, height: 1.2, fontWeight: FontWeight.w700),
+        ),
+      ),
+    );
+  }
 }
 
 /// One line with no picture.

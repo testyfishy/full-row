@@ -9,10 +9,12 @@ import re
 import socket
 import threading
 import time
+import unicodedata
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
 from datetime import date, datetime, timezone
 from io import BytesIO
+from itertools import repeat
 from pathlib import Path
 
 import httpx
@@ -296,7 +298,7 @@ def fill_blanks(con, item_id: str, details: dict) -> None:
         con.execute(f"UPDATE items SET {','.join(f'{k}=?' for k in new)} WHERE id=?", [*new.values(), item_id])
 
 
-COVER_HOSTS = re.compile(r"(^|\.)(google\.com|penguinrandomhouse\.com|googleusercontent\.com|openlibrary\.org|archive\.org|igdb\.com|scryfall\.io|tcgdex\.net|openbd\.jp|hanmoto\.com)$")
+COVER_HOSTS = re.compile(r"(^|\.)(google\.com|penguinrandomhouse\.com|googleusercontent\.com|openlibrary\.org|archive\.org|hachettebookgroup\.com|igdb\.com|scryfall\.io|tcgdex\.net|openbd\.jp|hanmoto\.com)$|^dw9to29mmj727\.cloudfront\.net$")
 
 
 MOST_BYTES, MOST_PIXELS = 8_000_000, 16_000_000  # a picture is unpacked in memory, and the container has 256 MB
@@ -386,7 +388,11 @@ def summary():
         for r in con.execute("SELECT code, body FROM lookup_cache WHERE code LIKE 'newer:%' AND body<>'[]'"):
             _, home, name = r["code"].split(":", 2)
             later.setdefault(home, {})[name] = json.loads(r["body"])
-    return dict(libraries=[{**x, "count": counts.get(x["id"], 0)} for x in libs], needs_review=review, duplicates=twice, newer=later,
+        look: dict[str, int] = {}
+        for r in con.execute(CHECKED):
+            if doubts(r):
+                look[r["library_id"]] = look.get(r["library_id"], 0) + 1
+    return dict(libraries=[{**x, "count": counts.get(x["id"], 0)} for x in libs], needs_review=review, duplicates=twice, newer=later, look=look,
                 keys=keys.status(), backup=backup.state(), log=problems.ON,
                 backups=[dict(name=f.name, bytes=f.stat().st_size) for f in backup.files()[:10]])
 
@@ -529,7 +535,7 @@ def cover_choices(item_id: str):
         out = []
         try:
             with httpx.Client(timeout=12, headers=lookup.UA, follow_redirects=True) as client:
-                urls = [*lookup.isbn_covers(client, isbn), f"https://covers.openlibrary.org/b/isbn/{isbn}-L.jpg?default=false"] if isbn else [url]
+                urls = [*lookup.isbn_covers(client, isbn), lookup.open_library_cover(isbn)] if isbn else [url]
             for u in urls:
                 try:
                     out.append((u, name, *looks(download(u, False))))
@@ -580,13 +586,9 @@ def set_cover(item_id: str, body: CoverIn):
         raise HTTPException(422, "That picture can't be used") from e
     if not body.save:
         return {"picture": base64.b64encode(picture).decode()}
-    name = hashlib.sha256(picture).hexdigest()[:20] + ".webp"
-    (db.COVERS / name).write_bytes(picture)
+    name = keep_cover(item_id, me["cover"], picture)
     with db.session() as con:
-        con.execute("UPDATE items SET cover=?, cover_url='', updated_at=? WHERE id=?", (name, db.now(), item_id))
-        shared = con.execute("SELECT 1 FROM items WHERE cover=?", (me["cover"],)).fetchone()
-    if me["cover"] and not shared:
-        (db.COVERS / me["cover"]).unlink(missing_ok=True)
+        accept(con, item_id, [f"cover:{name}"])  # their choice, so no check changes it
     return item(item_id)
 
 
@@ -790,23 +792,252 @@ def link_barcode(item_id: str, body: CodeIn):
     return item(item_id)
 
 
-def audit(pause=1.0) -> None:
-    """Look every book up once by its number, and note the ones where the number belongs to another book."""
+# Matches: is every item what it says it is, with its details and its own cover? ------------------------------------------------
+
+CHECKED = """SELECT i.id, i.library_id, i.title, i.volume, i.cover, i.needs_review, l.format, c.at, c.about, c.saw, c.cover AS seen, c.fault, c.did, c.fine,
+             (SELECT group_concat(code,' ') FROM barcodes b WHERE b.item_id=i.id) AS codes
+             FROM items i JOIN libraries l ON l.id=i.library_id LEFT JOIN checks c ON c.item_id=i.id"""
+FAULTS = {"page": "The cover looks like a page from inside", "small": "The cover is small and blurry"}
+
+
+def about(r) -> str:
+    return f"{r['title']}|{r['volume']}|{r['codes'] or ''}"
+
+
+def doubts(r) -> dict[str, str]:
+    """What still needs a person to look at it, in words, under a key that only stays the same as long as the thing itself does.
+    So a yes to "it is right as it is" lasts until the cover or the barcode changes."""
+    out = {}
+    if r["needs_review"]:
+        out["title:"] = "It has no title yet"
+    if r["format"] == "print" and not r["codes"]:
+        out["code:"] = "It has no barcode, so it was never matched"
+    if r["at"] and r["about"] == about(r) and r["format"] == "print" and not r["needs_review"]:
+        if r["saw"]:
+            out[f"saw:{r['saw']}"] = f"Its barcode belongs to “{r['saw']}”"
+        elif r["saw"] is None and r["codes"]:
+            out[f"unknown:{r['codes']}"] = "No source knows its barcode"
+    if not r["cover"]:
+        out["cover:"] = "It has no cover"
+    elif r["fault"] in FAULTS and r["seen"] == r["cover"]:
+        out[f"cover:{r['cover']}"] = FAULTS[r["fault"]]
+    fine = (r["fine"] or "").split("\n")
+    return {k: v for k, v in out.items() if k not in fine}
+
+
+def accept(con, item_id: str, keys_) -> None:
+    """The person says these are right."""
+    row = con.execute("SELECT fine FROM checks WHERE item_id=?", (item_id,)).fetchone()
+    fine = "\n".join(dict.fromkeys([*filter(None, (row["fine"] if row else "").split("\n")), *keys_]))
+    con.execute("INSERT INTO checks(item_id, fine) VALUES(?,?) ON CONFLICT(item_id) DO UPDATE SET fine=excluded.fine", (item_id, fine))
+
+
+def keep_cover(item_id: str, old: str, picture: bytes) -> str:
+    """Put a picture in the place of the cover, unless that changed in the meantime."""
+    name = hashlib.sha256(picture).hexdigest()[:20] + ".webp"
+    (db.COVERS / name).write_bytes(picture)
     with db.session() as con:
-        todo = con.execute("""SELECT b.code, i.title, i.series, i.volume, l.name FROM barcodes b JOIN items i ON i.id=b.item_id JOIN libraries l ON l.id=i.library_id
-                              WHERE b.code LIKE '97%' AND needs_review=0 AND NOT EXISTS(SELECT 1 FROM lookup_cache c WHERE c.code='audit:'||b.code) LIMIT 200""").fetchall()
-    with httpx.Client(timeout=12, headers=lookup.UA, follow_redirects=True) as client:
-        for r in todo:
-            try:
-                seen = lookup.open_library(client, r["code"]) or next((b for b in lookup.google(client, f"isbn:{r['code']}") if b["isbn"] == r["code"]), None)
-            except lookup.SourceBusy:
-                return
-            wrong = seen["title"] if seen and lookup.disagree(dict(r), seen) else ""
-            if wrong:
-                problems.note("barcode", f"{r['title']}: {r['code']} belongs to “{wrong}”", {"library": r["name"]})
+        done = con.execute("UPDATE items SET cover=?, cover_url='', updated_at=? WHERE id=? AND cover=?", (name, db.now(), item_id, old)).rowcount
+        shared = con.execute("SELECT 1 FROM items WHERE cover=?", (old,)).fetchone()
+    if done and old and not shared:
+        (db.COVERS / old).unlink(missing_ok=True)
+    return name if done else old
+
+
+def better_cover(client, me: dict, isbns: list[str], kind="") -> tuple[bytes | None, str]:
+    """A cover to use instead, and what is still wrong afterwards. A publisher's own picture is right by definition; any other has to look right.
+    With no cover at all, that of another edition will do. One that only looks odd may be the real one, so it gives way to its own edition's alone."""
+    have = Image.open(db.COVERS / me["cover"]).convert("RGB") if me["cover"] and (db.COVERS / me["cover"]).is_file() else None
+    wrong = covers.fault(have) if have else "none"
+    if not wrong:
+        return None, ""
+    best = None
+
+    def pictures():
+        """Where to look, best first, and whether the picture is the publisher's own."""
+        for isbn in isbns:
+            yield from zip(lookup.publisher_covers(client, isbn), repeat(True))
+            yield from zip(lookup.google_cover(client, isbn), repeat(False))
+        if wrong == "none":
+            shape = lookup.form({**me, "kind": kind})
+            for g in lookup.google_feed(client, f"{me['series'] or me['title']} Vol. {me['volume']:g}" if me["volume"] is not None else f"{me['title']} {me['creators'].split(',')[0]}", kind):
+                if g["isbn"] and g["isbn"] not in isbns and g["volume"] == me["volume"] and not codes.edition(g["isbn"]) and lookup.form(g) == shape \
+                        and db.family(g["series"] or g["title"]) == db.family(me["series"] or me["title"]):
+                    yield from zip(lookup.isbn_covers(client, g["isbn"]), repeat(False))
+        if wrong != "dark":
+            yield from zip(map(lookup.open_library_cover, isbns), repeat(False))
+    for url, own in pictures():
+        try:
+            picture = shrink(download(url, False), book=True)
+        except (NoPicture, httpx.HTTPError):
+            continue
+        if own:
+            return picture, ""
+        clear = covers.brighten(seen := Image.open(BytesIO(picture)))
+        if clear is not seen:
+            clear.save(out := BytesIO(), "WEBP", quality=80)
+            picture = out.getvalue()
+        fault = covers.fault(clear)
+        if fault in ("", "dark") and wrong != "dark":  # what is still dark after that is dark art
+            return picture, ""
+        if fault == "small" and wrong in ("none", "page") and not best:
+            best = picture
+    if best:
+        return best, "small"
+    if wrong == "dark":
+        clear = covers.brighten(have)
+        clear.save(out := BytesIO(), "WEBP", quality=80)
+        return (out.getvalue() if clear is not have else None), ""
+    return None, wrong
+
+
+def game_names(title: str):
+    """A game's name, then without what a shop adds to it, which the game list doesn't know."""
+    bare = re.sub(r"\s*[\[(][^\])]*[\])]", "", title).strip()
+    short = re.sub(r"[\s:,–-]+(?:(?:the|a|digital|day|one|first|launch|limited|special|standard|deluxe|premium|collector['’]?s|steelbook|ultimate|complete|gold|definitive|anniversary|\d+th)\s+)+edition\b.*$", "", bare, flags=re.I)
+    return dict.fromkeys(filter(None, (title, bare, short)))
+
+
+def game_called(client, name: str) -> dict | None:
+    """The game with this name, whatever its accents and articles. A name cut short will do when only one game starts with it."""
+    key = lambda t: db.plain(re.sub(r"\bthe\b", "", "".join(c for c in unicodedata.normalize("NFKD", t) if not unicodedata.combining(c)), flags=re.I))
+    found = lookup.igdb_search(client, name)
+    if hit := next((g for g in found if key(g["title"]) == key(name)), None):
+        return hit
+    if len(found) == 1 and len(key(name)) > 12 and key(found[0]["title"]).startswith(key(name)):
+        return found[0]
+    return next(iter(lookup.igdb_search(client, name, exact=True)), None)
+
+
+def tend(item_id: str, client) -> None:
+    """Check one item against the sources. What is certain is put right: blanks, and a missing or unusable cover. The rest is noted for the person."""
+    with db.session() as con:
+        me = full(con, item_id)
+        lib = library(con, me["library_id"])
+        row = con.execute("SELECT fine FROM checks WHERE item_id=?", (item_id,)).fetchone()
+    isbns, saw, did, fault = [c for c in me["barcodes"] if codes.is_isbn(c)], None, [], ""
+    blanks = [k for k in ("creators", "publisher", "released", "pages", "description") if not me[k]]
+    chosen = me["cover"] and f"cover:{me['cover']}" in (row["fine"] if row else "").split("\n")  # the person picked it
+    if lib["format"] == "print" and isbns and not me["needs_review"]:
+        seen = next((b for b in lookup.google_feed(client, f"isbn:{isbns[0]}", hint(lib)) if b["isbn"] == isbns[0]), None)
+        if not seen or lookup.disagree(me, seen) or any(not seen[k] for k in blanks[:-1]):
             with db.session() as con:
-                con.execute("INSERT OR REPLACE INTO lookup_cache VALUES(?,?,?)", (f"audit:{r['code']}", json.dumps(wrong), db.now()))
+                more, busy = lookup.by_code(con, isbns[0], hint(lib))
+            if not more and busy and not seen:
+                raise lookup.SourceBusy("no answer about this book")
+            if seen and lookup.disagree(me, seen) and (other := lookup.open_library(client, isbns[0])) and not lookup.disagree(me, other):
+                more = other  # they contradict each other, and one of them says what is here
+            seen = more or seen
+        if seen:
+            saw = seen["title"] if lookup.disagree(me, seen) else ""
+        if saw:
+            problems.note("barcode", f"{me['title']}: {isbns[0]} belongs to “{saw}”", {"library": lib["name"]})
+        elif seen and blanks:
+            with db.session() as con:
+                fill_blanks(con, item_id, {k: v for k, v in seen.items() if k in blanks})
+                did += ["details"] if any(full(con, item_id)[k] for k in blanks if k not in ("pages", "description")) else []
+    if lib["format"] == "print" and not chosen and not saw:
+        picture, fault = better_cover(client, me, isbns, hint(lib))
+        if picture:
+            me["cover"] = keep_cover(item_id, me["cover"], picture)
+            did.append("cover")
+    if lib["format"] == "game" and not me["cover"] and keys.status()["igdb"]["on"]:
+        for name in game_names(me["title"]):
+            if hit := game_called(client, name):
+                with db.session() as con:
+                    fill_blanks(con, item_id, {**hit, "platform": ""})
+                save_cover(item_id)
+                did.append("cover")
+                break
+    with db.session() as con:
+        if now := con.execute(CHECKED + " WHERE i.id=?", (item_id,)).fetchone():
+            con.execute("""INSERT INTO checks(item_id, at, about, saw, cover, fault, did) VALUES(?,?,?,?,?,?,?) ON CONFLICT(item_id) DO UPDATE SET
+                           at=excluded.at, about=excluded.about, saw=excluded.saw, cover=excluded.cover, fault=excluded.fault, did=excluded.did""",
+                        (item_id, db.now(), about(now), saw, now["cover"], fault, " ".join(did)))
+
+
+_checking: dict[str, dict] = {}  # library: how far along
+_one_check = threading.Lock()
+
+
+def tend_all(ids: list[str], pause=0.3, step=lambda: None) -> bool:
+    """False when the sources stopped answering, and the rest has to wait."""
+    refused = 0
+    with httpx.Client(timeout=12, headers=lookup.UA, follow_redirects=True) as client:
+        for item_id in ids:
+            try:
+                tend(item_id, client)
+                refused = 0
+            except (lookup.SourceBusy, httpx.HTTPError):
+                refused += 1
+                if refused == 6:
+                    return False
+            except HTTPException:
+                pass  # deleted since
+            except Exception:  # one odd item must not stop the rest
+                log.exception("could not check %s", item_id)
+            step()
             time.sleep(pause)
+    return True
+
+
+def check_library(library_id: str) -> None:
+    """Everything in one library that wasn't found to be right in the past week."""
+    began, week = db.now(), datetime.fromtimestamp(time.time() - 7 * 86400, timezone.utc).isoformat(timespec="seconds")
+    whole = False
+    try:
+        with _one_check:
+            with db.session() as con:
+                rows = con.execute(CHECKED + " WHERE i.library_id=? AND l.format IN ('print','game')", (library_id,)).fetchall()
+            ids = [r["id"] for r in rows if (r["at"] or "") < week or r["about"] != about(r) or r["seen"] != r["cover"] or doubts(r)]
+            state = _checking[library_id]
+            state["of"] = len(ids)
+            whole = tend_all(ids, step=lambda: state.update(done=state["done"] + 1))
+    finally:
+        with db.session() as con:
+            con.execute("INSERT OR REPLACE INTO meta VALUES(?,?)", (f"checked:{library_id}", json.dumps({"began": began, "at": db.now(), "whole": whole})))
+        _checking.pop(library_id, None)
+
+
+@app.get("/api/libraries/{library_id}/check")
+def check_state(library_id: str):
+    with db.session() as con:
+        library(con, library_id)
+        last = con.execute("SELECT value FROM meta WHERE key=?", (f"checked:{library_id}",)).fetchone()
+        rows = con.execute(CHECKED + " WHERE i.library_id=? ORDER BY coalesce(nullif(i.series,''),i.title) COLLATE NOCASE, i.volume", (library_id,)).fetchall()
+    last, now = json.loads(last[0]) if last else {}, _checking.get(library_id)
+    return {"running": now and dict(now), "at": last.get("at", ""), "whole": last.get("whole", True),
+            "left": [{"id": r["id"], "why": list(d.values()), "saw": r["saw"] or ""} for r in rows if (d := doubts(r))],
+            "fixed": [{"id": r["id"], "did": r["did"].split()} for r in rows if r["did"] and (now or r["at"] >= last.get("began", ""))]}
+
+
+@app.post("/api/libraries/{library_id}/check")
+def check_start(library_id: str):
+    with db.session() as con:
+        library(con, library_id)
+    if library_id not in _checking:
+        _checking[library_id] = {"done": 0, "of": 0}
+        threading.Thread(target=check_library, args=(library_id,), daemon=True, name="check").start()
+    return check_state(library_id)
+
+
+@app.post("/api/items/{item_id}/fine")
+def fine(item_id: str):
+    """It is right as it is, whatever the check says."""
+    with db.session() as con:
+        full(con, item_id)
+        accept(con, item_id, doubts(con.execute(CHECKED + " WHERE i.id=?", (item_id,)).fetchone()))
+    return {"ok": True}
+
+
+def tend_new(most=30) -> None:
+    """What was added lately gets the same check on its own."""
+    ago = datetime.fromtimestamp(time.time() - 600, timezone.utc).isoformat(timespec="seconds")
+    with db.session() as con:
+        ids = [r["id"] for r in con.execute(CHECKED + """ WHERE coalesce(c.at,'')='' AND l.format IN ('print','game') AND i.needs_review=0 AND i.created_at<?
+                                                         ORDER BY i.created_at DESC LIMIT ?""", (ago, most))]
+    if ids and not _checking:
+        tend_all(ids, pause=1)
 
 
 def newer(most=25, pause=0.4) -> None:
@@ -965,7 +1196,7 @@ def catch_up_loop() -> None:
     while True:
         time.sleep(60 if first else 900)
         first = False
-        for job in (catch_up, enrich, refresh_cards, audit, newer):
+        for job in (catch_up, enrich, refresh_cards, tend_new, newer):
             try:
                 job()
             except Exception:  # one failing source must not stop the others

@@ -43,7 +43,10 @@ class Look {
     text: Color(0xFFF2F3F4),
     dim: Color(0xFFA3A8AD),
   );
-  Color get warn => dark ? const Color(0xFFFFB454) : const Color(0xFFB25B00);
+
+  /// One color for whatever is missing, on any cover and in any list: warning yellow, with black on it. As words on white it has to be darker.
+  static const missing = Color(0xFFFFD60A);
+  Color get warn => dark ? missing : const Color(0xFF8F5200);
   Color get sheet => dark ? const Color(0xFF1A1B1D) : Colors.white;
   static Look of(BuildContext c) => switch (AppScope.of(c).look) {
     'dark' => night,
@@ -132,9 +135,9 @@ class BackTo extends StatelessWidget {
 
 /// Back to where a settings page came from. With the list still beside it there is nowhere to go back to.
 Widget? settingsBack(BuildContext context) {
-  final app = AppScope.of(context), under = app.page == 'devices';
-  if (!under && settingsSplit(context)) return null;
-  return BackTo(under ? 'Security' : 'Settings', () => app.go(() => app.page = under ? 'security' : ''));
+  final app = AppScope.of(context), up = app.pageAbove;
+  if (up.isEmpty && settingsSplit(context)) return null;
+  return BackTo(const {'security': 'Security', 'matches': 'Matches'}[up] ?? 'Settings', () => app.go(() => app.page = up));
 }
 
 bool settingsSplit(BuildContext context) => MediaQuery.sizeOf(context).width >= 840;

@@ -12,6 +12,12 @@ def isbn10_to_13(code: str) -> str:
     return core + _ean_check(core)
 
 
+def isbn13_to_10(code: str) -> str:
+    """The older form, which some publishers still name their pictures by."""
+    n = -sum(int(c) * (10 - i) for i, c in enumerate(code[3:12])) % 11
+    return code[3:12] + ("X" if n == 10 else str(n))
+
+
 def valid_isbn10(code: str) -> bool:
     if not re.fullmatch(r"\d{9}[\dX]", code):
         return False

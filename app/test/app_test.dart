@@ -217,6 +217,9 @@ void main() {
             'backups',
             'about',
             'libraries',
+            'matches',
+            'match:m',
+            'match:c',
           ])
             () => app.page = p,
           () => app.page = 'devices',
@@ -777,6 +780,138 @@ void main() {
     app.items.add(vol('Frieren', 6)); // bought it
     await app.setDefault('newer', true);
     expect(app.newer(app.seriesOf(app.library).firstWhere((s) => s.name == 'Frieren')).map((l) => l.volume), [7]);
+  });
+
+  testWidgets('covers say how many are there and how many are missing, unless that is turned off', (tester) async {
+    final app = await open(tester);
+    await app.show(grouped: true, shape: 'covers');
+    await tester.pumpAndSettle();
+    final cover = find.ancestor(of: find.byWidgetPredicate((w) => w is Cover && w.item.group == 'Frieren'), matching: find.byType(Stack)).first;
+    Finder on(Type badge) => find.descendant(of: cover, matching: find.byType(badge));
+    expect(tester.widget<CountBadge>(on(CountBadge)).text, '3');
+    expect(tester.widget<MissingBadge>(on(MissingBadge)).count, 3); // 3, 4 and 6
+    expect(tester.getCenter(on(MissingBadge)).dy, lessThan(tester.getCenter(on(CountBadge)).dy));
+    await app.setDefault('newer', false);
+    await tester.pumpAndSettle();
+    expect(tester.widget<MissingBadge>(on(MissingBadge)).count, 2);
+    await app.setDefault('counts', false);
+    await app.setDefault('lacks', false);
+    await tester.pumpAndSettle();
+    expect((on(CountBadge).evaluate().length, on(MissingBadge).evaluate().length), (0, 0));
+  });
+
+  testWidgets('a series with one volume opens like any other', (tester) async {
+    final app = await open(tester);
+    app.items.add(Item({'id': 'mac', 'library_id': 'm', 'title': 'Macbeth', 'series': '', 'volume': null, 'cover': ''}));
+    await app.show(grouped: true, shape: 'cards');
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Macbeth').first);
+    await tester.pumpAndSettle();
+    expect((app.openSeries, app.selectedId), ('Macbeth', null));
+    expect(find.text('1 volume owned, 0 read'), findsOneWidget);
+  });
+
+  test('a series shows the first cover it has', () {
+    final s = Series('Negima!', [
+      Item({'id': '1', 'cover': ''}),
+      Item({'id': '2', 'cover': 'b.webp'}),
+    ]);
+    expect(s.face.id, '2');
+  });
+
+  testWidgets('each screen of a phone that folds has its own sizes', (tester) async {
+    final app = await open(tester);
+    const outer = Size(466, 678), inner = Size(951, 669);
+    Future<void> fold(Size s) async {
+      tester.view.physicalSize = s;
+      await tester.pumpAndSettle();
+    }
+
+    await fold(outer);
+    await app.show(shape: 'covers');
+    await app.setDefault(AppState.sizeKey('covers', outer: true), .6);
+    expect(app.sizeOf('covers'), .6);
+    await fold(inner);
+    expect((app.sizeOf('covers'), app.defaults['folds']), (1.0, true));
+    await app.setDefault(AppState.sizeKey('covers', outer: false), 1.8);
+    expect(app.sizeOf('covers'), 1.8);
+    await fold(outer);
+    expect(app.sizeOf('covers'), .6);
+    expect(app.sizeOf('cards', inside: true), 1.0); // follows the inner one until it is set
+    app.go(() {
+      app.tab = 2;
+      app.page = 'browsing';
+    });
+    await tester.pumpAndSettle();
+    await tester.scrollUntilVisible(find.text('Size of covers, inner screen'), 200, scrollable: find.byType(Scrollable).first);
+    expect(find.text('Size of covers, outer screen'), findsOneWidget);
+  });
+
+  testWidgets('a library can be checked, and what it finds settled', (tester) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(466, 900);
+    addTearDown(tester.view.reset);
+    SharedPreferences.setMockInitialValues({});
+    var asked = 0, settled = false;
+    final app =
+        AppState(
+            client: MockClient((r) async {
+              if (r.url.path == '/api/items/Frieren2/fine') settled = true;
+              if (!r.url.path.endsWith('/check')) return Response('{"ok":true}', r.url.path.endsWith('/fine') ? 200 : 404);
+              if (r.method == 'POST') asked = 1;
+              final running = asked > 0 && asked++ < 3;
+              return Response(
+                jsonEncode({
+                  'running': running ? {'done': 1, 'of': 3} : null,
+                  'at': asked == 0 ? '' : '2026-12-30T18:00:00+00:00',
+                  'whole': true,
+                  'left': [
+                    if (asked >= 3 && !settled)
+                      {
+                        'id': 'Frieren2',
+                        'why': ['It has no cover'],
+                        'saw': '',
+                      },
+                  ],
+                  'fixed': [
+                    if (asked >= 3)
+                      {
+                        'id': 'Frieren1',
+                        'did': ['cover'],
+                      },
+                  ],
+                }),
+                200,
+              );
+            }),
+          )
+          ..ready = true
+          ..server = 'https://pc.example.ts.net'
+          ..token = 't'
+          ..libraries = state().libraries
+          ..items = state().items
+          ..tab = 2
+          ..page = 'matches';
+    await tester.pumpWidget(LibraryApp(app));
+    await tester.tap(find.text('Manga'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Not checked yet'), findsOneWidget);
+    await tester.tap(find.text('Check now'));
+    await tester.pump();
+    await tester.pump();
+    expect(find.text('Checking 1 of 3'), findsOneWidget);
+    await tester.pump(const Duration(seconds: 3));
+    await tester.pumpAndSettle();
+    expect(find.text('Needs a look, 1'), findsOneWidget);
+    expect(find.text('New cover'), findsOneWidget);
+    await tester.tap(find.text('It has no cover'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('It is right as it is'));
+    await tester.pumpAndSettle();
+    expect((settled, find.text('It has no cover').evaluate().length), (true, 0));
+    app.back!();
+    await tester.pumpAndSettle();
+    expect(app.page, 'matches');
   });
 
   test('a count can be read on any cover', () {

@@ -4,6 +4,7 @@ import html
 import json
 import re
 import time
+from datetime import date
 from io import BytesIO
 from urllib.parse import quote
 from xml.etree import ElementTree
@@ -227,7 +228,10 @@ def later_volumes(client, mine: list[dict], kinds: list[str], most=40, pause=0.4
         misses = 0 if hit else misses + 1
         if hit:
             out.append({"volume": n, "released": hit["released"], "title": hit["title"], "isbn": hit["isbn"]})
-    return out
+    # One nobody lists, before one that is out, is out as well.
+    top = max((v["volume"] for v in out if v["released"] <= date.today().isoformat()), default=0)
+    out += [{"volume": n, "released": "", "title": "", "isbn": ""} for n in range(int(last["volume"]) + 1, top) if all(v["volume"] != n for v in out)]
+    return sorted(out, key=lambda v: v["volume"])
 
 
 def google_books(client, q: str, hint="") -> list[dict]:
@@ -287,27 +291,55 @@ def _is_page(data: bytes) -> bool:
     return sum(d > 225 for d in dots) > 0.8 * len(dots)
 
 
-def isbn_covers(client, isbn: str):
-    """The addresses of a book's covers, best first, from sources that need no key. Both answer with a stand-in when they have none."""
-    def get(url: str) -> bytes:
-        try:
-            r = client.get(url)
-        except httpx.HTTPError as e:
-            raise SourceBusy("no answer from a cover source") from e
-        if r.status_code in (403, 429) or r.status_code >= 500:
-            raise SourceBusy(f"{r.url.host} said {r.status_code}")
-        return r.content if r.status_code == 200 and len(r.content) < 8_000_000 else b""
+def _picture(client, url: str, missing=()) -> bytes:
+    try:
+        r = client.get(url)
+    except httpx.HTTPError as e:
+        raise SourceBusy("no answer from a cover source") from e
+    if r.status_code not in missing and (r.status_code in (403, 429) or r.status_code >= 500):
+        raise SourceBusy(f"{r.url.host} said {r.status_code}")
+    return r.content if r.status_code == 200 and len(r.content) < 8_000_000 else b""
 
-    publisher, google = COVERS
-    blank = _no_cover.get("publisher") or _no_cover.setdefault("publisher", get(publisher.format("9789999999991")))
-    got = get(publisher.format(isbn))
-    if len(got) > 2000 and got != blank:
-        yield publisher.format(isbn)
-    got = get(google.format(isbn))
+
+# Publishers with a picture of every book under its number, and how those numbers start.
+OWN = (("https://dw9to29mmj727.cloudfront.net/products/{}.jpg", ("9781421", "9781569", "9781591", "9781974", "9781747"), codes.isbn13_to_10),  # VIZ
+       ("https://www.hachettebookgroup.com/wp-content/uploads/2017/06/{}.jpg", ("9780316", "9780759", "9781975"), str))  # Yen Press
+
+
+def publisher_covers(client, isbn: str):
+    """The addresses of a book's cover as its own publisher or distributor shows it."""
+    url = COVERS[0]
+    blank = _no_cover.get("publisher") or _no_cover.setdefault("publisher", _picture(client, url.format("9789999999991")))
+    got = _picture(client, url.format(isbn))
+    if len(got) > 2000 and got != blank:  # it answers with a stand-in when it has none
+        yield url.format(isbn)
+    for url, starts, number in OWN:
+        try:
+            if isbn.startswith(starts) and len(_picture(client, url.format(number(isbn)), missing=(403,))) > 2000:  # VIZ says 403 when it has none
+                yield url.format(number(isbn))
+        except SourceBusy:
+            pass  # one more to try is a bonus, not a reason to wait
+
+
+def isbn_covers(client, isbn: str):
+    """The addresses of a book's covers, best first, from sources that need no key."""
+    yield from publisher_covers(client, isbn)
+    yield from google_cover(client, isbn)
+
+
+def open_library_cover(isbn: str) -> str:
+    """Often a scan of a library's own copy, so the last place to look."""
+    return f"https://covers.openlibrary.org/b/isbn/{isbn}-L.jpg?default=false"
+
+
+def google_cover(client, isbn: str):
+    """Google's picture. It is small for many books, and now and then shows a page from inside."""
+    google = COVERS[1]
+    got = _picture(client, google.format(isbn))
     if len(got) > 2000 and hashlib.md5(got).hexdigest()[:8] not in GOOGLE_BLANK and not _is_page(got):
         # The original, where Google has it. Where it hasn't, it sends a large card saying so, which must not pass for a cover.
         large = google.format(isbn).replace("zoom=1", "zoom=0")
-        yield large if _same_but_larger(get(large), got) else google.format(isbn)
+        yield large if _same_but_larger(_picture(client, large), got) else google.format(isbn)
 
 
 def isbn_cover(client, isbn: str) -> str:
@@ -377,7 +409,8 @@ def upcitemdb(client, code: str, hint="") -> dict | None:
                 platform=platform, source="UPCitemdb")
 
 
-def igdb_search(client, title: str, platform="") -> list[dict]:
+def igdb_search(client, title: str, platform="", exact=False) -> list[dict]:
+    """Games by name, likeliest first. A search for a popular game can come back full of its extras; `exact` finds the game itself."""
     cid, secret = keys.get("IGDB_CLIENT_ID"), keys.get("IGDB_CLIENT_SECRET")
     if not (cid and secret):
         return []
@@ -390,7 +423,7 @@ def igdb_search(client, title: str, platform="") -> list[dict]:
         q = title.replace("\\", "").replace('"', "")
         r = client.post("https://api.igdb.com/v4/games",
                         headers={"Client-ID": cid, "Authorization": f"Bearer {_igdb['token']}"},
-                        content=f'search "{q}"; limit 10; fields name,summary,first_release_date,cover.image_id,'
+                        content=(f'where name ~ "{q}"; ' if exact else f'search "{q}"; ') + 'limit 10; fields name,summary,first_release_date,cover.image_id,'
                                 "platforms.name,involved_companies.company.name,involved_companies.publisher,"
                                 "involved_companies.developer;")
         r.raise_for_status()

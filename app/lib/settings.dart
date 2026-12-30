@@ -2,6 +2,7 @@ import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'arrange.dart';
+import 'check.dart';
 import 'journal.dart';
 import 'libraries.dart';
 import 'main.dart';
@@ -18,6 +19,11 @@ class SettingsScreen extends StatelessWidget {
     final app = AppScope.of(context), split = settingsSplit(context);
     Widget page(String p) => switch (p) {
       'libraries' => const LibrariesPage(),
+      'matches' => const MatchesPage(),
+      final p when p.startsWith('match:') && app.libraries.any((l) => 'match:${l.id}' == p) => CheckPage(
+        app.libraries.firstWhere((l) => 'match:${l.id}' == p),
+        key: ValueKey(p),
+      ),
       'devices' => const DevicesPage(),
       'browsing' => const _Browsing(),
       'moving' => const _Moving(),
@@ -51,7 +57,8 @@ class _Topics extends StatelessWidget {
     final app = AppScope.of(context), look = Look.of(context);
     final keys = app.summary['keys'] ?? {}, on = keyServices.where((k) => keys[k.id]?['on'] == true).length;
     final trouble = _backupTrouble(app).isNotEmpty;
-    final open = app.page == 'devices' ? 'security' : (app.page.isEmpty ? 'appearance' : app.page);
+    final open = app.pageAbove.isNotEmpty ? app.pageAbove : (app.page.isEmpty ? 'appearance' : app.page);
+    final unsure = app.libraries.fold(0, (n, l) => n + app.toLookAt(l));
     Widget topic(String page, IconData icon, String name, [String value = '', bool warn = false]) => InkWell(
       onTap: () => app.go(() => app.page = page),
       child: Container(
@@ -90,6 +97,7 @@ class _Topics extends StatelessWidget {
       topic('moving', Icons.space_dashboard_outlined, 'Preview and navigation'),
       _head(context, 'Your collection'),
       topic('libraries', Icons.menu_book, 'Libraries', '${app.libraries.length}'),
+      topic('matches', Icons.fact_check_outlined, 'Matches', unsure == 0 ? '' : '$unsure to look at'),
       topic('scanning', Icons.qr_code_scanner, 'Scanning'),
       topic('sources', Icons.travel_explore, 'Covers and details', on == 0 ? 'Add keys' : '$on of ${keyServices.length} keys'),
       _head(context, 'Your server'),
@@ -247,6 +255,10 @@ class _Browsing extends StatelessWidget {
       _note(context, 'How every library starts out. You can still change it in a library, with the button at the top left.'),
       _head(context, 'Show as'),
       _oneOf(context, const {'': 'As set for each library', ...shapes}, d['shape'], (v) => app.setDefault('shape', v)),
+      _head(context, 'On each cover, with a library shown by series'),
+      _Switch('How many volumes you have', d['counts'], (on) => app.setDefault('counts', on)),
+      _Switch('How many are missing', d['lacks'], (on) => app.setDefault('lacks', on)),
+      _note(context, 'Yellow, at the top right. It counts gaps, and volumes that came out after your last one.'),
       _sizes(context, false),
       _head(context, 'Sort by'),
       _oneOf(
@@ -267,17 +279,19 @@ class _Browsing extends StatelessWidget {
   }
 }
 
-/// The two size sliders, for covers and for cards.
+/// The size sliders, for covers and for cards. A phone that folds has one of each for both screens.
 Widget _sizes(BuildContext context, bool inside) => Column(
   crossAxisAlignment: CrossAxisAlignment.start,
   children: [
-    for (final (shape, name) in const [('covers', 'Size of covers'), ('cards', 'Size of cards')]) ...[
-      _head(context, name),
-      Material(
-        color: Look.of(context).row,
-        child: SizeSlider(shape, inside: inside),
-      ),
-    ],
+    for (final (shape, name) in const [('covers', 'Size of covers'), ('cards', 'Size of cards')])
+      for (final (outer, where)
+          in AppScope.of(context).defaults['folds'] == true ? const [(true, ', outer screen'), (false, ', inner screen')] : const [(null, '')]) ...[
+        _head(context, '$name$where'),
+        Material(
+          color: Look.of(context).row,
+          child: SizeSlider(shape, inside: inside, outer: outer),
+        ),
+      ],
   ],
 );
 

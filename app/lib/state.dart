@@ -117,6 +117,9 @@ class AppState extends ChangeNotifier {
   int tab = 0; // 0 library, 1 reading, 2 settings, 3 scan
   bool inside = false; // in one library, or looking at all of them
   String libraryId = '', page = '', query = '', sort = 'title', look = 'auto';
+
+  /// The settings page that [page] was opened from. Empty for the first one.
+  String get pageAbove => page == 'devices' ? 'security' : (page.startsWith('match:') ? 'matches' : '');
   bool searching = false, showDuplicates = false, showGaps = false;
   int why = 0; // which duplicates: all, not decided, on purpose, by accident
   /// How the person wants the app to start out. Changed in Settings, kept on the phone.
@@ -136,6 +139,14 @@ class AppState extends ChangeNotifier {
     'rowSize': 1.0,
     'inSize': 1.0,
     'inRowSize': 1.0,
+    // The same four for the outer screen of a phone that folds. Until they are set, they follow the inner ones.
+    'outerSize': null,
+    'outerRowSize': null,
+    'outerInSize': null,
+    'outerInRowSize': null,
+    'folds': false, // this phone has shown the app on two screens
+    'counts': true, // on each cover in a library: how many volumes there are, and how many are missing
+    'lacks': true,
     'home': '', // all libraries, 'scan', or the id of one library
     'missing': true, // point out missing volumes
     'duplicates': true, // the Duplicates line under the libraries
@@ -189,9 +200,25 @@ class AppState extends ChangeNotifier {
     if (!preview) await (await SharedPreferences.getInstance()).setString('views', jsonEncode(views));
   }
 
-  static String sizeKey(String shape, {bool inside = false}) =>
-      '${inside ? 'in' : ''}${shape == 'covers' ? 'Size' : 'RowSize'}'.replaceFirstMapped(RegExp('^[SR]'), (m) => m[0]!.toLowerCase());
-  double sizeOf(String shape, {bool inside = false}) => (defaults[sizeKey(shape, inside: inside)] as num).toDouble();
+  bool large = false; // on the inner screen of a phone that folds, or a tablet
+  bool? _sized;
+
+  /// Which screen the app is on now. A phone that shows both has a size of its own for each.
+  void onScreen(bool wide) {
+    if (_sized != null && _sized != wide && defaults['folds'] != true) scheduleMicrotask(() => setDefault('folds', true));
+    large = _sized = wide;
+  }
+
+  static String sizeKey(String shape, {bool inside = false, bool outer = false}) {
+    final k = '${outer ? 'Outer' : ''}${inside ? 'In' : ''}${shape == 'covers' ? 'Size' : 'RowSize'}';
+    return k[0].toLowerCase() + k.substring(1);
+  }
+
+  double sizeOf(String shape, {bool inside = false, bool? outer}) =>
+      ((defaults[sizeKey(shape, inside: inside, outer: outer ?? !large)] ?? defaults[sizeKey(shape, inside: inside)]) as num).toDouble();
+
+  /// How many things in a library the server couldn't match for certain.
+  int toLookAt(Library l) => summary['look']?[l.id] ?? 0;
 
   // The preview beside a list, where the screen is wide enough for both.
   String previewed = ''; // the series it shows when no item is picked
@@ -361,7 +388,7 @@ class AppState extends ChangeNotifier {
         query = '';
       });
     }
-    if (page.isNotEmpty) return () => go(() => page = page == 'devices' ? 'security' : '');
+    if (page.isNotEmpty) return () => go(() => page = pageAbove);
     if (tab != 0) return () => go(() => tab = 0);
     if (inside) return () => go(() => inside = false);
     return null;

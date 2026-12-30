@@ -97,6 +97,7 @@ class Shell extends StatelessWidget {
     }
     if (!app.signedIn) return const SignInScreen();
 
+    app.onScreen(wide);
     final side = pad.right >= 60; // iPhone Duo puts the clock, camera and tabs down one side
     final sideWidth = side ? pad.right : 0.0;
     final onDetail = app.selectedId != null && app.tab < 2;

@@ -81,3 +81,38 @@ def side_view(img: Image.Image) -> list[Point] | None:
 def flat(img: Image.Image, ratio: float = 1.48) -> Image.Image:
     corners = side_view(img)
     return straighten(img, corners, ratio) if corners else img
+
+
+def _tops(img: Image.Image) -> list[int]:
+    """How bright the brightest parts are, for red, green and blue."""
+    small = img.convert("RGB").resize((96, 144), Image.Resampling.BOX)
+    out = []
+    for band in small.split():
+        counts, left, v = band.histogram(), 96 * 144 * .007, 255
+        while v and (left := left - counts[v]) > 0:
+            v -= 1
+        out.append(v)
+    return out
+
+
+def fault(img: Image.Image) -> str:
+    """What is wrong with a picture as a cover: 'page' (no color anywhere, so probably a page from inside), 'dark' (a dim scan),
+    'small' (blurry on a good screen), or ''. A few real covers look like that too, so this is a reason to look for a better one, no more."""
+    raw = img.convert("RGB").resize((48, 72), Image.Resampling.BOX).tobytes()
+    px = list(zip(raw[::3], raw[1::3], raw[2::3]))
+    tint = [sorted(p[a] - p[1] for p in px)[len(px) // 2] for a in (0, 2)]  # old paper is yellow all over
+    if sum(max(abs(p[0] - p[1] - tint[0]), abs(p[2] - p[1] - tint[1])) > 26 for p in px) < .015 * len(px):
+        return "page"
+    if max(_tops(img)) < 200:
+        return "dark"
+    return "small" if img.width < 200 else ""
+
+
+def brighten(img: Image.Image) -> Image.Image:
+    """A dim scan with its white made white again. Art that is dark on purpose has some light in it, and is left alone."""
+    tops = [max(t, 1) for t in _tops(img)]
+    if max(tops) >= 178:
+        return img
+    least = min(250 / t for t in tops)
+    gains = [min(250 / t, least * 1.25, 2.4) for t in tops]  # the paper loses its tint, but not a cover its color
+    return Image.merge("RGB", [band.point([min(255, round(v * g)) for v in range(256)]) for band, g in zip(img.convert("RGB").split(), gains)])

@@ -54,7 +54,7 @@ class SeriesScreen extends StatelessWidget {
           final Item i when i.isCard => _under(context, i.number.split(' ').last),
           final Item i => i.status == 'unread' ? null : Icon(i.status == 'done' ? Icons.check : Icons.bookmark, size: 15, color: look.accent),
           final Print p => _under(context, p.number),
-          final c => _under(context, why(c)),
+          final c => _under(context, why(c), warn: why(c) == 'Missing'),
         },
       );
     } else {
@@ -79,7 +79,7 @@ class SeriesScreen extends StatelessWidget {
           onTap: show,
           lines: [
             fact(context, out ? 'Missing' : 'Due ${why(c)}', size: 14, warn: out),
-            if (c is Later && out) fact(context, 'Out since ${c.when}'),
+            if (c is Later && out && c.when.isNotEmpty) fact(context, 'Out since ${c.when}'),
             if (c is Print) fact(context, c.label),
           ],
         );
@@ -140,12 +140,12 @@ class SeriesScreen extends StatelessWidget {
   }
 }
 
-Widget _under(BuildContext context, String text) => Text(
+Widget _under(BuildContext context, String text, {bool warn = false}) => Text(
   text,
   maxLines: 1,
   overflow: TextOverflow.ellipsis,
   textScaler: TextScaler.noScaling,
-  style: TextStyle(fontSize: 12, color: Look.of(context).dim),
+  style: TextStyle(fontSize: 12, color: warn ? Look.of(context).warn : Look.of(context).dim),
 );
 
 /// The place of a volume that isn't here.
@@ -162,16 +162,14 @@ class VolumeGap extends StatelessWidget {
       height: width * AppScope.of(context).library.coverRatio,
       alignment: Alignment.center,
       decoration: BoxDecoration(
-        border: Border.all(color: look.dim.withValues(alpha: faint ? .3 : .7)),
+        color: faint ? null : Look.missing.withValues(alpha: look.dark ? .1 : .25),
+        border: Border.all(color: faint ? look.dim.withValues(alpha: .3) : look.warn),
         borderRadius: BorderRadius.circular(3),
       ),
       child: Text(
         '$volume',
         textScaler: TextScaler.noScaling,
-        style: TextStyle(
-          fontSize: width * .32,
-          color: look.dim.withValues(alpha: faint ? .5 : 1),
-        ),
+        style: TextStyle(fontSize: width * .32, color: faint ? look.dim.withValues(alpha: .5) : look.warn),
       ),
     );
   }
@@ -186,7 +184,7 @@ class _GapDialog extends StatelessWidget {
     title: Text(name, style: const TextStyle(fontSize: 18)),
     content: Text(switch (later) {
       null => 'You have the volumes around it, but not this one.',
-      final l when l.out => 'Out since ${l.when}. You don’t have it yet.',
+      final l when l.out => '${l.when.isEmpty ? 'It is out' : 'Out since ${l.when}'}. You don’t have it yet.',
       final l => 'Announced for ${l.when}.',
     }, style: const TextStyle(fontSize: 16)),
     actions: [TextButton(onPressed: () => Navigator.pop(context), child: const Text('OK'))],
@@ -264,7 +262,7 @@ class _SeriesPaneState extends State<SeriesPane> {
                 child: Row(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Cover(first, width: 112),
+                    Cover(s.face, width: 112),
                     const SizedBox(width: 16),
                     Expanded(
                       child: Column(
@@ -307,7 +305,14 @@ class _SeriesPaneState extends State<SeriesPane> {
                 row('Owned', [plural(s.items.length, app.library.noun), if (volumes(s) != '') volumes(s)].join(', ')),
               if (!app.library.isCard) row(app.library.status('done'), '${s.read} of ${s.items.length}'),
               if (gaps.isNotEmpty) row('Missing', 'Vol. ${ranges(gaps)}', warn: true),
-              if (out.isNotEmpty) row('Out since your last', [for (final l in out) 'Vol. ${l.volume}, ${l.when}'].join('\n'), warn: true),
+              if (out.isNotEmpty)
+                row(
+                  'Out since your last',
+                  [
+                    for (final l in out) ['Vol. ${l.volume}', if (l.when.isNotEmpty) l.when].join(', '),
+                  ].join('\n'),
+                  warn: true,
+                ),
               if (due.isNotEmpty) row('Announced', [for (final l in due) 'Vol. ${l.volume}, ${l.when}'].join('\n')),
               if (about.isNotEmpty)
                 Container(

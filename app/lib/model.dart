@@ -268,6 +268,9 @@ class Series {
   final String name;
   final List<Item> items;
   int get read => items.where((i) => i.status == 'done').length;
+
+  /// The one whose cover stands for all: the first that has one.
+  Item get face => items.firstWhere((i) => i.cover.isNotEmpty, orElse: () => items.first);
   List<int> get missing {
     final have = {
       for (final i in items)
@@ -288,8 +291,9 @@ class Later {
   final int volume;
   final String released, title; // the date may be only a year and month
 
-  /// Out already. With no day given, it counts from the end of that month.
+  /// Out already. The server leaves the date out when nobody gives one. With no day given, it counts from the end of that month.
   bool get out {
+    if (released.isEmpty) return true;
     final p = [for (final s in released.split('-')) int.tryParse(s) ?? 1];
     final now = DateTime.now();
     final day = switch (p) {

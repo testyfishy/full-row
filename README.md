@@ -10,6 +10,7 @@ Scan, browse and track a collection of manga, light novels, books, games, consol
 - **Answer "do I own this?"** in a shop. The phone keeps the whole catalog, so it works with no signal.
 - **See what is missing.** Gaps in a series, volumes that came out since your last one, and announced ones with their dates.
 - **Covers that match.** A book photographed from the side is turned to face the front. Any cover can be swapped, photographed or straightened by hand.
+- **A check for each library.** Your server compares every book and game with the sources, puts right what is certain, and lists the rest for you.
 - **Scan Magic: The Gathering and Pokémon cards** with the camera, one after another. The phone reads each card itself, with no signal needed, then adds the whole stack at once.
 - **Bring in lists** exported from other card apps.
 - **Show the gaps** in a series or card set, and what you have read, played or beaten.
@@ -60,6 +61,7 @@ There is no public download yet. [Build it yourself](docs/building.md) for iPhon
 | [Scryfall](https://scryfall.com) | Magic cards | None |
 | [TCGdex](https://tcgdex.dev) | Pokémon cards | None |
 | [Penguin Random House](https://www.penguinrandomhouse.com) and Google | Book covers by ISBN | None |
+| [VIZ](https://www.viz.com) and [Hachette](https://www.hachettebookgroup.com) (Yen Press) | Their own books' covers by ISBN | None |
 | [Google Books](https://developers.google.com/books) | Longer descriptions. Books are found without it | Your own, free, optional |
 | [IGDB](https://www.igdb.com) | Game covers, details and title search | Your own, free |
 

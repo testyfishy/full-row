@@ -6,6 +6,7 @@ import re
 import logging
 import os
 import tempfile
+import threading
 import time
 import zipfile
 from concurrent.futures import ThreadPoolExecutor
@@ -23,7 +24,7 @@ import pytest
 from fastapi.testclient import TestClient
 from PIL import Image
 
-from app import backup, codes, db, gate, keys, lookup, main, problems, signin
+from app import backup, codes, covers, db, gate, keys, lookup, main, problems, signin
 
 KEY = "test-token-0123456789"
 ME = {"username": "Aki", "password": "correct horse battery", "device": "Test phone"}
@@ -767,15 +768,138 @@ def test_sources_that_disagree_are_not_mixed():
     assert not no(book("Bleach, Vol. 9"), book("ブリーチ 9")) and not no(book("Frieren"), book("Frieren: Beyond Journey's End, Vol. 1"))
 
 
-def test_the_audit_notes_a_number_that_belongs_to_another_book(api, monkeypatch):
-    noted = []
-    monkeypatch.setattr(main.problems, "note", lambda *a: noted.append(a))
-    monkeypatch.setattr(lookup, "open_library", lambda client, code, hint="": book("Naruto, Vol. 3") if code == MANGA else None)
-    api.post("/api/scan", json={"code": MANGA})
-    noted.clear()
-    main.audit(0)
-    main.audit(0)  # each number is looked up once
-    assert len(noted) == 1 and "Naruto" in noted[0][1]
+def shelf(monkeypatch, **books):
+    """Answers for a check: what the sources know about each number."""
+    known = {k.lstrip("_"): v | {"isbn": k.lstrip("_")} for k, v in books.items()}
+    monkeypatch.setattr(lookup, "google_feed", lambda client, q, hint="": [dict(known[q[5:]])] if q[5:] in known else [])
+    monkeypatch.setattr(lookup, "open_library", lambda *a: None)
+    monkeypatch.setattr(main, "better_cover", lambda *a: (None, ""))
+    monkeypatch.setattr(main.time, "sleep", lambda s: None)
+
+
+def check(api, name):
+    home = lib(api, name)
+    api.post(f"/api/libraries/{home}/check")
+    for _ in range(300):
+        if not (r := api.get(f"/api/libraries/{home}/check").json())["running"]:
+            return r
+        threading.Event().wait(.01)
+    raise AssertionError("the check never ended")
+
+
+def test_a_library_can_be_checked_for_wrong_matches(api, monkeypatch, journal):
+    home = lib(api, "Manga")
+    add = lambda code, title, **more: api.post("/api/items", json=dict(library_id=home, title=title, code=code, cover_url="", **more)).json()["id"]
+    good = add("9780345470461", "Negima! Vol. 1", series="Negima!", volume=1)
+    wrong = add("9780345471208", "Negima! Vol. 2", series="Negima!", volume=2)
+    lost = add("9780345471802", "Negima! Vol. 3", series="Negima!", volume=3)
+    shelf(monkeypatch, _9780345470461=book("Negima!, Vol. 1", publisher="Del Rey", creators="Ken Akamatsu"), _9780345471208=book("Love Hina, Vol. 9"))
+    with db.session() as con:
+        con.execute("UPDATE items SET cover='x.webp'")
+    r = check(api, "Manga")
+    assert {x["id"]: x["why"] for x in r["left"]} == {wrong: ["Its barcode belongs to “Love Hina, Vol. 9”"], lost: ["No source knows its barcode"]}
+    assert r["fixed"] == [{"id": good, "did": ["details"]}] and api.get(f"/api/items/{good}").json()["creators"] == "Ken Akamatsu"
+    assert api.get(f"/api/items/{wrong}").json()["title"] == "Negima! Vol. 2"  # only the person can say which of the two is right
+    assert api.get("/api/summary").json()["look"][home] == 2
+    assert api.post(f"/api/items/{lost}/fine").json() == {"ok": True}
+    assert [x["id"] for x in check(api, "Manga")["left"]] == [wrong]
+    with db.session() as con:  # it was right with that cover, not without one
+        con.execute("UPDATE items SET cover='' WHERE id=?", (lost,))
+    assert [x["why"] for x in api.get(f"/api/libraries/{home}/check").json()["left"]][1] == ["It has no cover"]
+
+
+def test_sources_that_contradict_each_other_dont_make_a_match_wrong(api, monkeypatch):
+    item = api.post("/api/scan", json={"code": MANGA}).json()["item"]["id"]
+    shelf(monkeypatch, **{"_" + MANGA: book("Naruto, Vol. 3")})
+    monkeypatch.setattr(lookup, "open_library", lambda *a: book("Demon Slayer, Vol. 1"))
+    with db.session() as con:
+        con.execute("UPDATE items SET cover='x.webp' WHERE id=?", (item,))
+    assert check(api, "Manga")["left"] == []
+
+
+def test_a_source_that_stops_answering_ends_the_check_and_says_so(api, monkeypatch):
+    home = lib(api, "Manga")
+    for n in range(9):
+        api.post("/api/items", json=dict(library_id=home, title=f"Bleach {n}", code=codes.isbn10_to_13(f"14215{n:04d}")))
+    shelf(monkeypatch)
+    asked = []
+
+    def busy(client, q, hint=""):
+        asked.append(q)
+        raise lookup.SourceBusy("no")
+    monkeypatch.setattr(lookup, "google_feed", busy)
+    r = check(api, "Manga")
+    assert r["whole"] is False and len(asked) == 6
+
+
+def test_a_check_finds_a_cover_and_leaves_the_persons_own(api, monkeypatch):
+    from PIL import ImageDraw
+    good, page = photo_of(400, 600), Image.new("RGB", (400, 600), (238, 230, 210))
+    ImageDraw.Draw(page).rectangle((90, 200, 300, 320), fill=(60, 55, 45))
+    out = BytesIO()
+    page.save(out, "PNG")
+    item = api.post("/api/scan", json={"code": MANGA}).json()["item"]["id"]
+    better = main.better_cover
+    shelf(monkeypatch, **{"_" + MANGA: book("Demon Slayer, Vol. 1")})
+    monkeypatch.setattr(main, "better_cover", better)
+    own = []
+    monkeypatch.setattr(lookup, "publisher_covers", lambda client, isbn: iter(own))
+    monkeypatch.setattr(lookup, "google_cover", lambda client, isbn: iter(["https://books.google.com/a"]))
+    monkeypatch.setattr(main, "download", lambda url, trusted: {"https://images.penguinrandomhouse.com/b": good}.get(url, out.getvalue()))
+    r = check(api, "Manga")
+    assert r["left"][0]["why"] == ["It has no cover"]  # a page from inside is no better than nothing
+    own.append("https://images.penguinrandomhouse.com/b")
+    r = check(api, "Manga")
+    assert r["left"] == [] and r["fixed"][0]["did"] == ["cover"]
+    api.post(f"/api/items/{item}/cover", json={"photo": base64.b64encode(out.getvalue()).decode()})  # they want the page after all
+    mine = api.get(f"/api/items/{item}").json()["cover"]
+    r = check(api, "Manga")
+    assert r["left"] == [] and api.get(f"/api/items/{item}").json()["cover"] == mine
+
+
+def test_bad_pictures_are_told_from_covers():
+    art = Image.open(BytesIO(photo_of(400, 600)))
+    assert covers.fault(art) == "" and covers.brighten(art) is art
+    dim = art.point(lambda v: v // 2)
+    assert covers.fault(dim) == "dark" and covers.fault(covers.brighten(dim)) == ""
+    assert covers.fault(art.resize((128, 192))) == "small"
+    assert covers.fault(Image.new("RGB", (400, 600), (230, 220, 190))) == "page"
+
+
+def test_a_gray_cover_is_never_swapped_for_the_manga_of_a_novel(api, monkeypatch):
+    novel = dict(title="Tanya, Vol. 6 (light novel)", subtitle="", series="Tanya", volume=6, creators="", cover="")
+    manga = dict(book("Tanya, Vol. 6 (manga)"), isbn="9780316512442")
+    asked = []
+    monkeypatch.setattr(lookup, "google_feed", lambda client, q, hint="": asked.append(q) or [manga])
+    monkeypatch.setattr(lookup, "publisher_covers", lambda client, isbn: iter(["https://a/" + isbn] if isbn == manga["isbn"] else []))
+    monkeypatch.setattr(lookup, "google_cover", lambda *a: iter([]))
+    monkeypatch.setattr(main, "download", lambda url, trusted: photo_of(400, 600) if "//a/" in url else b"")
+    assert main.better_cover(None, novel, ["9780316560719"], "light_novel") == (None, "none")
+    assert main.better_cover(None, novel | {"title": "Tanya, Vol. 6"}, ["9780316560719"], "manga")[1] == ""
+    out = BytesIO()
+    Image.new("RGB", (400, 600), (200, 200, 200)).save(out, "WEBP")
+    (db.COVERS / "gray.webp").write_bytes(out.getvalue())
+    asked.clear()
+    assert main.better_cover(None, novel | {"cover": "gray.webp"}, ["9780316560719"], "light_novel") == (None, "page")
+    assert asked == []  # it has a cover, so other editions are not even looked at
+
+
+def test_a_games_name_is_found_without_what_shops_add(monkeypatch):
+    games = lambda *names: [dict(title=n) for n in names]
+    monkeypatch.setattr(lookup, "igdb_search", lambda client, q, exact=False: games("Persona 3 Reload") if exact and q == "Persona 3 Reload" else [] if exact else {
+        "God of War: Ragnarok": games("Ragnarok: War of Gods", "God of War Ragnarök"), "Persona 3 Reload": games("Persona 3 Reload: BGM Set", "Persona 3 Reload: Costumes"),
+        "Dragon Quest Heroes: The World Tree's Woe": games("Dragon Quest Heroes: The World Tree's Woe and the Blight Below")}.get(q, []))
+    called = lambda n: (main.game_called(None, n) or {}).get("title")
+    assert called("God of War: Ragnarok") == "God of War Ragnarök" and called("Persona 3 Reload") == "Persona 3 Reload"
+    assert called("Dragon Quest Heroes: The World Tree's Woe").endswith("Blight Below") and called("Pikmin 1 + 2") is None
+    names = lambda t: list(main.game_names(t))
+    assert names("Forspoken [Digital Deluxe Edition]")[-1] == "Forspoken"
+    assert names("Persona 5 Royal: Steelbook Launch Edition")[-1] == "Persona 5 Royal"
+    assert names("Xenoblade Chronicles: Definitive Edition")[0] == "Xenoblade Chronicles: Definitive Edition"
+
+
+def test_publishers_name_their_pictures_by_number():
+    assert codes.isbn13_to_10("9781421523552") == "1421523558" and codes.valid_isbn10(codes.isbn13_to_10("9781974752720"))
 
 
 def test_every_barcode_leaves_a_line_in_the_log(api, journal):
@@ -962,6 +1086,10 @@ def test_newer_volumes_of_a_series_are_found(api, monkeypatch):
     main.newer(pause=0)
     found = api.get("/api/summary").json()["newer"][lib(api, "Manga")]["mynoghra"]
     assert [(v["volume"], v["released"][:4]) for v in found] == [(3, "2025"), (4, "2026"), (6, "2028")]
+    mine = [dict(title="Negima! 30", series="Negima!", volume=30, publisher="")]
+    monkeypatch.setattr(lookup, "google_feed", lambda client, q: [
+        dict(lookup._book(q, released={"31": "2011-09-20", "33": "2012-01-31", "35": "2999-01-01"}[q[-2:]], cats="Manga", language="en"), isbn=MANGA)] if q[-2:] in ("31", "33", "35") else [])
+    assert [(v["volume"], v["released"][:4]) for v in lookup.later_volumes(None, mine, ["manga"], pause=0)] == [(31, "2011"), (32, ""), (33, "2012"), (35, "2999")]
     monkeypatch.setattr(lookup, "google_feed", lambda *a: 1 / 0)
     main.newer(pause=0)  # asked once a week, not every time
     assert lookup.split_volume("The Apothecary Diaries 05 (Manga)") == ("The Apothecary Diaries", 5)
@@ -982,7 +1110,7 @@ def test_a_card_saying_there_is_no_picture_is_not_a_cover(api, monkeypatch):
     has = {"9781975376017": large, "9780316399159": none}
 
     def web(r):
-        if "penguin" in r.url.host:
+        if "google" not in r.url.host:
             return httpx.Response(404)
         isbn = r.url.params["vid"][4:]
         return httpx.Response(200, content=small if r.url.params["zoom"] == "1" else has[isbn])

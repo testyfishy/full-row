@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.10.0
+
+- Matches, in Settings: check a library, and your server compares every book and game with the sources, fills in what is missing and replaces bad covers. What it isn't sure about is listed, to settle one by one. New items are checked by themselves
+- Bad covers are recognised: none at all, a page from inside the book, a dim scan, or one too small to look sharp. Dim scans with nothing better are made bright again
+- Covers from VIZ and Yen Press's own pictures, and game covers for special editions
+- Missing volumes have one color everywhere, a yellow that stands out on any art. A series shows how many are missing at the top right of its cover, and how many there are at the bottom right. Each can be turned off
+- On a phone that folds, covers and cards have a size for the outer screen and another for the inner one
+- A series with one volume opens like any other
+- A series without a cover for its first volume shows the first cover it has
+
 ## 1.9.0
 
 - Change just the cover of something: pick another edition's, use a photo, or straighten the one it has by dragging its corners

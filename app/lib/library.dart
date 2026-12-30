@@ -353,12 +353,9 @@ class SeriesView extends StatelessWidget {
     if (list.isEmpty) return const _Nothing();
     // With the preview always there, the first tap shows a series in it and the second opens it. Otherwise one tap opens.
     final looking = app.paneAlways && Pane.of(context);
-    bool alone(Series s) => s.items.length == 1 && s.items.first.volume == null;
-    bool chosen(Series s) => looking && (alone(s) ? app.selectedId == s.items.first.id : app.selectedId == null && app.previewed == s.name);
+    bool chosen(Series s) => looking && app.selectedId == null && app.previewed == s.name;
     void open(Series s) {
-      if (alone(s)) {
-        app.select(s.items.first.id);
-      } else if (looking && !chosen(s)) {
+      if (looking && !chosen(s)) {
         app.go(() {
           app.previewed = s.name;
           app.selectedId = app.detail = null;
@@ -379,10 +376,12 @@ class SeriesView extends StatelessWidget {
       return CoverShelf(
         name,
         list.length,
-        (k) => list[k].items.first,
+        (k) => list[k].face,
         (k) => open(list[k]),
         size: size,
-        badge: (k) => '${list[k].items.length}',
+        grouped: true,
+        badge: app.defaults['counts'] == true ? (k) => '${list[k].items.length}' : null,
+        lacks: app.defaults['lacks'] == true && app.library.isPrint ? (k) => app.lacking(list[k]).length : null,
         chosen: (k) => chosen(list[k]),
         letter: under,
       );
@@ -395,7 +394,7 @@ class SeriesView extends StatelessWidget {
       final set = app.library.isCard ? app.progress(s) : null, first = s.items.first;
       final due = app.newer(s).where((l) => !l.out).firstOrNull;
       return CardRow(
-        picture: Cover(first, width: 48 * size),
+        picture: Cover(s.face, width: 48 * size),
         title: s.name,
         oneLine: shape == 'details',
         on: chosen(s),

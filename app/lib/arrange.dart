@@ -21,19 +21,21 @@ const panes = {'series': 'With a series', 'always': 'Always', 'never': 'Never'};
 
 /// How large covers and cards are drawn. It moves the shelf behind it while it is dragged.
 class SizeSlider extends StatelessWidget {
-  const SizeSlider(this.shape, {super.key, this.inside = false});
+  const SizeSlider(this.shape, {super.key, this.inside = false, this.outer});
   final String shape;
   final bool inside;
+  final bool? outer; // which screen it is for. By default, the one in use
   @override
   Widget build(BuildContext context) {
-    final app = AppScope.of(context), look = Look.of(context), key = AppState.sizeKey(shape, inside: inside), covers = shape == 'covers';
+    final app = AppScope.of(context), look = Look.of(context), covers = shape == 'covers', small = outer ?? !app.large;
+    final key = AppState.sizeKey(shape, inside: inside, outer: small);
     return Row(
       children: [
         const SizedBox(width: 16),
         Icon(Icons.photo_size_select_small, size: 18, color: look.dim),
         Expanded(
           child: Slider(
-            value: app.sizeOf(shape, inside: inside).clamp(covers ? .5 : .8, covers ? 2.6 : 2.4),
+            value: app.sizeOf(shape, inside: inside, outer: small).clamp(covers ? .5 : .8, covers ? 2.6 : 2.4),
             min: covers ? .5 : .8,
             max: covers ? 2.6 : 2.4,
             activeColor: look.accent,
@@ -133,13 +135,24 @@ class _Arrange extends StatelessWidget {
           ],
           head('Show as'),
           choices(shapes, (k) => shape == k, (k) => inside ? app.showInside(k) : app.show(shape: k)),
-          if (shape != 'compact') SizeSlider(shape, inside: inside),
+          if (shape != 'compact') ...[
+            if (app.defaults['folds'] == true) head(app.large ? 'Size, on the inner screen' : 'Size, on the outer screen'),
+            SizeSlider(shape, inside: inside),
+          ],
           if (!inside && (l.isPrint || l.isCard)) ...[
             const SizedBox(height: 8),
             choices(
               {'yes': l.isCard ? 'By set' : 'By series', 'no': l.isCard ? 'Every card' : 'Every volume'},
               (k) => app.grouped == (k == 'yes'),
               (k) => app.show(grouped: k == 'yes'),
+            ),
+          ],
+          if (!inside && shape == 'covers' && app.grouped) ...[
+            head('On each cover'),
+            choices(
+              {'counts': l.isCard ? 'How many cards' : 'How many volumes', if (l.isPrint) 'lacks': 'How many are missing'},
+              (k) => app.defaults[k] == true,
+              (k) => app.setDefault(k, app.defaults[k] != true),
             ),
           ],
           if (fits) ...[head('Preview at the side'), choices(panes, (k) => app.defaults['pane'] == k, (k) => app.setDefault('pane', k))],
