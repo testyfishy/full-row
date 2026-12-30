@@ -2,6 +2,7 @@
 import base64
 import hashlib
 import json
+import re
 import logging
 import os
 import tempfile
@@ -944,3 +945,24 @@ def test_the_cover_alone_can_be_changed(api, monkeypatch):
         assert api.post(path, json=bad).status_code == 422
     monkeypatch.undo()
     assert api.post(path, json={"url": "https://192.168.1.1/x.jpg"}).status_code in (401, 422)
+
+
+def test_newer_volumes_of_a_series_are_found(api, monkeypatch):
+    def shelf(client, q, hint=""):
+        n = int(re.findall(r"\d+", q)[-1])
+        def one(title, publisher, released, isbn, cats="Comics & Graphic Novels", language="en"):
+            return dict(lookup._book(title, publisher=publisher, released=released, cats=cats, language=language), isbn=isbn)
+        return [one(f"Mynoghra, Volume {n}", "Cross Infinite World", "2022-04-22", "9781945341694", cats="Fiction"),  # the novel
+                one(f"Mynoghra Tome {n}", "Kana", "2023-01-01", "9782505000000", language="fr"),
+                one(f"Mynoghra, Vol. {n + 7}", "Yen Press LLC", "2024-01-01", "9780316399159"),
+                *([one(f"Mynoghra, Vol. {n} (manga)", "Yen Press LLC", f"202{n + 2}-04-22", "9781975376017")] if n in (3, 4, 6) else [])]
+    monkeypatch.setattr(lookup, "google_feed", shelf)
+    for n in (1, 2):
+        api.post("/api/items", json={"library_id": lib(api, "Manga"), "title": f"Mynoghra, Vol. {n}", "series": "Mynoghra", "volume": n, "publisher": "Yen Press"})
+    main.newer(pause=0)
+    found = api.get("/api/summary").json()["newer"][lib(api, "Manga")]["mynoghra"]
+    assert [(v["volume"], v["released"][:4]) for v in found] == [(3, "2025"), (4, "2026"), (6, "2028")]
+    monkeypatch.setattr(lookup, "google_feed", lambda *a: 1 / 0)
+    main.newer(pause=0)  # asked once a week, not every time
+    assert lookup.split_volume("The Apothecary Diaries 05 (Manga)") == ("The Apothecary Diaries", 5)
+    assert lookup.form(dict(title="Solo Leveling, Vol. 2 (novel)", subtitle="", kind="manga")) == "light_novel"

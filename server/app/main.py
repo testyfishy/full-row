@@ -382,7 +382,11 @@ def summary():
         libs = libraries(con)
         twice = len(duplicates(con))
         review = con.execute("SELECT count(*) FROM items WHERE needs_review=1").fetchone()[0]
-    return dict(libraries=[{**x, "count": counts.get(x["id"], 0)} for x in libs], needs_review=review, duplicates=twice,
+        later = {}
+        for r in con.execute("SELECT code, body FROM lookup_cache WHERE code LIKE 'newer:%' AND body<>'[]'"):
+            _, home, name = r["code"].split(":", 2)
+            later.setdefault(home, {})[name] = json.loads(r["body"])
+    return dict(libraries=[{**x, "count": counts.get(x["id"], 0)} for x in libs], needs_review=review, duplicates=twice, newer=later,
                 keys=keys.status(), backup=backup.state(), log=problems.ON,
                 backups=[dict(name=f.name, bytes=f.stat().st_size) for f in backup.files()[:10]])
 
@@ -806,6 +810,27 @@ def audit(pause=1.0) -> None:
             time.sleep(pause)
 
 
+def newer(most=25, pause=0.4) -> None:
+    """Once a week for each series: which volumes came out, or are announced, after the last one here."""
+    old = datetime.fromtimestamp(time.time() - 7 * 86400, timezone.utc).isoformat(timespec="seconds")
+    with db.session() as con:
+        groups = {}
+        for r in con.execute("""SELECT i.title, i.series, i.volume, i.publisher, i.library_id, l.sorts FROM items i JOIN libraries l ON l.id=i.library_id
+                                WHERE l.format='print' AND i.volume IS NOT NULL AND i.series<>'' AND i.volume<1000"""):
+            groups.setdefault(f"newer:{r['library_id']}:{db.family(r['series'])}", []).append(dict(r))
+        known = {r["code"]: r["at"] for r in con.execute("SELECT code, at FROM lookup_cache WHERE code LIKE 'newer:%'")}
+    due = sorted((k for k in groups if known.get(k, "") < old), key=lambda k: known.get(k, ""))[:most]
+    with httpx.Client(timeout=15, headers=lookup.UA, follow_redirects=True) as client:
+        for k in due:
+            kinds = groups[k][0]["sorts"].split() or ["manga", "light_novel", "book", "art_book"]
+            try:
+                found = lookup.later_volumes(client, groups[k], kinds, pause=pause)
+            except lookup.SourceBusy:
+                return
+            with db.session() as con:
+                con.execute("INSERT OR REPLACE INTO lookup_cache VALUES(?,?,?)", (k, json.dumps(found), db.now()))
+
+
 def guess(code: str) -> str:
     if codes.is_card(code):
         return "mtg" if code.startswith("mtg:") else "pokemon"
@@ -941,7 +966,7 @@ def catch_up_loop() -> None:
     while True:
         time.sleep(60 if first else 900)
         first = False
-        for job in (catch_up, enrich, refresh_cards, audit):
+        for job in (catch_up, enrich, refresh_cards, audit, newer):
             try:
                 job()
             except Exception:  # one failing source must not stop the others

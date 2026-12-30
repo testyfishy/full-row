@@ -12,7 +12,7 @@ import httpx
 from PIL import Image
 
 from . import codes, keys
-from .db import plain
+from .db import family, plain
 
 UA = {"User-Agent": "PersonalLibrary/1.0 (+https://github.com/testyfishy/personal-library)"}
 _igdb = {"token": "", "until": 0.0}
@@ -57,7 +57,7 @@ def split_volume(title: str, subtitle: str = "") -> tuple[str, float | None]:
             return series.strip(" ,:-–(") or title, float(m.group(1))
     if re.fullmatch(r"\d{1,3}", subtitle or ""):
         return title, float(subtitle)
-    m = TRAILING.search(title)
+    m = TRAILING.search(re.sub(r"\s*\((?:light novel|novel|manga|comic)\)$", "", title, flags=re.I))
     if m:
         return title[: m.start()].strip(" ,:-–"), float(m.group(1))
     return title, None
@@ -184,6 +184,50 @@ def shop_book(client, isbn: str, hint="") -> dict | None:
     m = re.fullmatch(r"(.+?)(?:,| -)? by +(.+?)(?: +\((?:hardcover|paperback|hardback|board book)[^()]*\))?", found["title"], re.I)
     title, who = m.groups() if m else (found["title"], "")
     return _book(title, "", who, found["publisher"], cats="", source="UPCitemdb", hint=hint)
+
+
+HOUSES = {"yen": "yen", "ize": "yen", "orbit": "yen", "jy": "yen", "kodansha": "kodansha", "vertical": "kodansha", "del": "kodansha", "national": "kodansha",
+          "penguin": "kodansha", "random": "kodansha", "viz": "viz", "simon": "viz", "square": "square", "seven": "seven", "tokyopop": "tokyopop"}
+
+
+def house(publisher: str) -> str:
+    """Imprints and their parents go by one name, since sources mix them up."""
+    first = re.split(r"\W+", (publisher or "").strip().lower())[0]
+    return HOUSES.get(first, first)
+
+
+def form(d: dict) -> str:
+    """Novel or comic. The title says so when both exist, whatever shelf a shop puts it on."""
+    m = re.search(r"\((?:the )?(light novel|novel|manga|comic|manhwa|graphic novel)\)", f"{d['title']} {d['subtitle']}", re.I)
+    return d["kind"] if not m else "light_novel" if m[1].lower().endswith("novel") and m[1].lower() != "graphic novel" else "manga"
+
+
+def later_volumes(client, mine: list[dict], kinds: list[str], most=40, pause=0.4) -> list[dict]:
+    """Volumes published or announced after the last one here, in the same language and form and from the same publisher.
+    Looks one number at a time, and stops after two in a row that nobody lists."""
+    last = max(mine, key=lambda i: i["volume"])
+    names = {family(n) for i in mine for n in (i["series"], split_volume(i["title"])[0]) if n}
+    houses = {house(i["publisher"]) for i in mine if i["publisher"]}
+    number = re.compile(rf"(?<!\d)0*{last['volume']:g}(?!\d)")
+    out, misses, n = [], 0, int(last["volume"])
+    while misses < 2 and len(out) < most:
+        n += 1
+        width = len(m[0]) if (m := number.search(last["title"])) else 1
+        asks = [number.sub(f"{n:0{width}d}", last["title"], count=1)] if m else []
+        hit = None
+        for q in dict.fromkeys([*asks, f"{last['series']} Vol. {n}"]):
+            for g in google_feed(client, q):
+                if (g["volume"] == n and family(g["series"]) in names and g["released"] and g["isbn"] and not codes.edition(g["isbn"]) and g["language"] in ("", "en")
+                        and form(g) in kinds and (not houses or not g["publisher"] or house(g["publisher"]) in houses)):
+                    if hit is None or g["released"] < hit["released"]:
+                        hit = g
+            time.sleep(pause)
+            if hit:
+                break
+        misses = 0 if hit else misses + 1
+        if hit:
+            out.append({"volume": n, "released": hit["released"], "title": hit["title"], "isbn": hit["isbn"]})
+    return out
 
 
 def google_books(client, q: str, hint="") -> list[dict]:
