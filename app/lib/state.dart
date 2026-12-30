@@ -127,6 +127,7 @@ class AppState extends ChangeNotifier {
     'gaps': false, // only series with missing volumes
     'progress': false, // the Progress tab
     'pane': 'series', // the preview beside the list: with a series open, always, or never
+    'letters': true, // the strip of letters beside a long list
     'place': true, // come back to the same spot in a list
     'inShape': 'cards', // how the inside of a series looks
     'inOrder': 'up', // first volume first, or last
@@ -224,6 +225,14 @@ class AppState extends ChangeNotifier {
         if (j['volume'] > top) Later(Map<String, dynamic>.from(j)),
     ];
   }
+
+  /// The letter an item or series is under with the way the list is sorted, or nothing where it isn't by name.
+  String Function(Item first, String name)? get letter => switch (sort) {
+    _ when defaults['letters'] != true || searching => null,
+    'title' => (_, name) => initial(name),
+    'creator' => (first, _) => initial(first.creators),
+    _ => null,
+  };
 
   /// Every volume there is to buy: gaps, and what came out since.
   List<int> lacking(Series s) => [
@@ -685,7 +694,7 @@ class AppState extends ChangeNotifier {
       if (i.platform.isNotEmpty) i.platform,
   }.toList()..sort());
 
-  String _sortName(Item i) => (i.isCard ? i.title : i.group).toLowerCase();
+  String _sortName(Item i) => ordered(i.isCard ? i.title : i.group);
 
   /// The open library after its filters.
   List<Item> get _through {
@@ -729,7 +738,7 @@ class AppState extends ChangeNotifier {
         return c != 0 ? c : byTitle(a, b);
       },
       'creator' => (a, b) {
-        final c = a.creators.toLowerCase().compareTo(b.creators.toLowerCase());
+        final c = ordered(a.creators).compareTo(ordered(b.creators));
         return c != 0 ? c : byTitle(a, b);
       },
       _ => byTitle,
@@ -766,11 +775,11 @@ class AppState extends ChangeNotifier {
       for (final items in map.values) Series(_usual([for (final i in items) i.group]), items),
     ];
     String latest(Series s) => s.items.map((i) => '${i.acquiredOn} ${i.createdAt}').reduce((a, b) => a.compareTo(b) > 0 ? a : b);
-    int byName(Series a, Series b) => a.name.toLowerCase().compareTo(b.name.toLowerCase());
+    int byName(Series a, Series b) => ordered(a.name).compareTo(ordered(b.name));
     out.sort(switch (sort) {
       'added' => (a, b) => latest(b).compareTo(latest(a)),
       'creator' => (a, b) {
-        final c = a.items.first.creators.toLowerCase().compareTo(b.items.first.creators.toLowerCase());
+        final c = ordered(a.items.first.creators).compareTo(ordered(b.items.first.creators));
         return c != 0 ? c : byName(a, b);
       },
       _ => byName,

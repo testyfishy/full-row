@@ -321,6 +321,8 @@ class _Moving extends StatelessWidget {
         _ => 'The library fills the screen. Open a series and its summary shows beside it, then the book you touch. Leave the series and it closes.',
       }),
       const SizedBox(height: 14),
+      _Switch('Letters along the edge of a long list', d['letters'], (on) => app.setDefault('letters', on)),
+      _note(context, 'Slide a finger along them to get to a letter. They show when a list is sorted by name.'),
       _Switch('Come back to the same spot in a list', d['place'], (on) => app.setDefault('place', on)),
       _Switch('Show the Progress tab', d['progress'], (on) => app.setDefault('progress', on)),
       _note(context, 'What you are reading or playing now, and what you have finished.'),

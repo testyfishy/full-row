@@ -8,6 +8,7 @@
 - The inside of a series has its own view, order and size, apart from the library's
 - A slider for the size of covers and cards, and a Detailed view with more facts in the same space
 - New and upcoming volumes: your server checks each series once a week, and shows what came out after your last volume and what is announced
+- Letters along the edge of a long list: touch one or slide along them to get there, with the letter shown large beside your finger. Numbers come first and symbols last
 - Lists come back to the spot you left
 - The count on a cover takes its color from the art behind it, so it can always be read
 - Settings are grouped into how it looks, your collection, and your server

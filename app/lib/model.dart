@@ -135,6 +135,56 @@ String cardCode(String game, String set, String number, String finish) =>
 const duplicateNames = {'': 'Not decided', 'wanted': 'On purpose', 'accident': 'By accident', 'no': 'Not a duplicate'};
 
 final _marks = RegExp(r'[^\p{L}\p{N}]+', unicode: true);
+const _accents = {
+  'à': 'a',
+  'á': 'a',
+  'â': 'a',
+  'ä': 'a',
+  'å': 'a',
+  'æ': 'ae',
+  'ç': 'c',
+  'è': 'e',
+  'é': 'e',
+  'ê': 'e',
+  'ë': 'e',
+  'ì': 'i',
+  'í': 'i',
+  'î': 'i',
+  'ï': 'i',
+  'ñ': 'n',
+  'ò': 'o',
+  'ó': 'o',
+  'ô': 'o',
+  'ö': 'o',
+  'ø': 'o',
+  'ō': 'o',
+  'ù': 'u',
+  'ú': 'u',
+  'û': 'u',
+  'ü': 'u',
+  'ū': 'u',
+  'ß': 'ss',
+};
+
+/// Where a name goes in a list: numbers first, then letters whatever their accents, then everything else.
+String ordered(String name) {
+  final s = name.trim().toLowerCase().replaceAllMapped(RegExp('[à-ÿōū]'), (m) => _accents[m[0]] ?? m[0]!);
+  return s.isEmpty
+      ? '2'
+      : '${RegExp('[0-9]').hasMatch(s[0])
+            ? 0
+            : RegExp('[a-z]').hasMatch(s[0])
+            ? 1
+            : 2}$s';
+}
+
+/// The letter a name is under, '#' for numbers and '&' for the rest.
+String initial(String name) => switch (ordered(name)) {
+  final o when o[0] == '0' => '#',
+  final o when o[0] == '1' => o[1].toUpperCase(),
+  _ => '&',
+};
+
 String plain(String s) => s.toLowerCase().replaceAll('&', 'and').replaceAll(_marks, '');
 
 /// What a series is called once the differences between sources are set aside: punctuation, "The", a format such

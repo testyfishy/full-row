@@ -1,3 +1,5 @@
+import 'package:flutter/rendering.dart' show RenderAbstractViewport;
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'main.dart';
@@ -5,14 +7,26 @@ import 'model.dart';
 import 'ui.dart';
 
 /// Any number of things, in as many columns as fit. It comes back to the same spot, and holds its place when the space it has changes.
+/// With [letter], a long one gets a strip of letters along its edge.
 class Shelf extends StatefulWidget {
-  const Shelf(this.name, this.count, this.build, {super.key, required this.columns, this.tall, this.gap = 0, this.edge = EdgeInsets.zero});
+  const Shelf(
+    this.name,
+    this.count,
+    this.build, {
+    super.key,
+    required this.columns,
+    this.tall,
+    this.gap = 0,
+    this.edge = EdgeInsets.zero,
+    this.letter,
+  });
   final String name; // what the spot is remembered under
   final int count;
   final int Function(double width) columns;
   final double Function(double width)? tall; // the height of one, for a grid. Without it, lines as high as they need to be
   final double gap;
   final EdgeInsets edge;
+  final String Function(int n)? letter;
   final Widget Function(BuildContext context, int n, double width) build;
   @override
   State<Shelf> createState() => _ShelfState();
@@ -20,8 +34,10 @@ class Shelf extends StatefulWidget {
 
 class _ShelfState extends State<Shelf> {
   final scroll = ScrollController();
+  final _built = <int, BuildContext>{}; // the lines there are right now, to find one of unknown height
   int columns = 0;
   double row = 0;
+  int _going = 0;
 
   @override
   void dispose() {
@@ -33,54 +49,273 @@ class _ShelfState extends State<Shelf> {
   void _hold(int now, double tall) {
     if (columns > 0 && (now != columns || (tall - row).abs() > .5) && scroll.hasClients && scroll.offset > 0) {
       final to = scroll.offset * (columns / now) * (row > 0 ? tall / row : 1);
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (scroll.hasClients) scroll.jumpTo(to.clamp(0, scroll.position.maxScrollExtent));
-      });
+      WidgetsBinding.instance.addPostFrameCallback((_) => _jump(to));
     }
     columns = now;
     row = tall;
   }
 
+  void _jump(double to) {
+    if (scroll.hasClients) scroll.jumpTo(to.clamp(0, scroll.position.maxScrollExtent));
+  }
+
+  /// Bring one to the top.
+  void _go(int item) {
+    if (!scroll.hasClients) return;
+    final line = item ~/ columns, turn = ++_going;
+    if (widget.tall != null) return _jump(widget.edge.top * (line == 0 ? 0 : 1) + line * (row + widget.gap) - (line == 0 ? 0 : widget.gap));
+    // Lines differ in height, so go near, look where that is, and close in.
+    void close(int tries) {
+      if (!mounted || turn != _going || _built.isEmpty) return;
+      double top(BuildContext c) => RenderAbstractViewport.of(c.findRenderObject()!).getOffsetToReveal(c.findRenderObject()!, 0).offset;
+      final there = _built[line];
+      if (there != null) return _jump(top(there));
+      final lines = _built.keys.toList()..sort();
+      final a = lines.first, b = lines.last, from = top(_built[a]!), to = top(_built[b]!);
+      final each = b > a ? (to - from) / (b - a) : 90.0;
+      _jump(from + (line - a) * each);
+      if (tries > 0) WidgetsBinding.instance.addPostFrameCallback((_) => close(tries - 1));
+      WidgetsBinding.instance.scheduleFrame();
+    }
+
+    close(8);
+  }
+
   @override
   Widget build(BuildContext context) {
-    final keep = AppScope.of(context).defaults['place'] == true;
+    final app = AppScope.of(context), keep = app.defaults['place'] == true;
+    final first = <String, int>{}; // each letter there is, and the first thing under it
+    if (widget.letter != null && widget.count > 20) {
+      for (var n = 0; n < widget.count; n++) {
+        first.putIfAbsent(widget.letter!(n), () => n);
+      }
+    }
+    final strip = first.length > 3;
     return LayoutBuilder(
       builder: (context, box) {
-        final space = box.maxWidth - widget.edge.horizontal, n = widget.columns(space);
+        final edge = widget.edge.copyWith(bottom: 34, right: strip ? LetterStrip.width : null);
+        final space = box.maxWidth - edge.horizontal, n = widget.columns(space);
         final each = (space - (n - 1) * widget.gap) / n, tall = widget.tall?.call(each) ?? 0.0;
         _hold(n, tall);
         final key = keep ? PageStorageKey('shelf ${widget.name}') : null;
-        final edge = widget.edge.copyWith(bottom: 34);
-        if (widget.tall != null) {
-          return GridView.builder(
-            key: key,
-            controller: scroll,
-            padding: edge,
-            gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
-              crossAxisCount: n,
-              crossAxisSpacing: widget.gap,
-              mainAxisSpacing: widget.gap,
-              mainAxisExtent: tall,
-            ),
-            itemCount: widget.count,
-            itemBuilder: (context, k) => widget.build(context, k, each),
-          );
+        final list = widget.tall != null
+            ? GridView.builder(
+                key: key,
+                controller: scroll,
+                padding: edge,
+                gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+                  crossAxisCount: n,
+                  crossAxisSpacing: widget.gap,
+                  mainAxisSpacing: widget.gap,
+                  mainAxisExtent: tall,
+                ),
+                itemCount: widget.count,
+                itemBuilder: (context, k) => widget.build(context, k, each),
+              )
+            : ListView.builder(
+                key: key,
+                controller: scroll,
+                padding: edge,
+                itemCount: (widget.count / n).ceil(),
+                itemBuilder: (context, r) => _Spot(
+                  r,
+                  _built,
+                  child: n == 1
+                      ? widget.build(context, r, each)
+                      : IntrinsicHeight(
+                          child: Row(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            children: [
+                              for (var k = r * n; k < (r + 1) * n; k++)
+                                Expanded(child: k < widget.count ? widget.build(context, k, each) : const SizedBox()),
+                            ],
+                          ),
+                        ),
+                ),
+              );
+        if (!strip) return list;
+        return Stack(
+          children: [
+            list,
+            Positioned(right: 0, top: 0, bottom: 0, width: LetterStrip.width + 90, child: LetterStrip(first, _go)),
+          ],
+        );
+      },
+    );
+  }
+}
+
+/// Says where line [n] is for as long as it is on screen or near it.
+class _Spot extends StatefulWidget {
+  const _Spot(this.n, this.built, {required this.child});
+  final int n;
+  final Map<int, BuildContext> built;
+  final Widget child;
+  @override
+  State<_Spot> createState() => _SpotState();
+}
+
+class _SpotState extends State<_Spot> {
+  @override
+  void initState() {
+    super.initState();
+    widget.built[widget.n] = context;
+  }
+
+  @override
+  void didUpdateWidget(_Spot old) {
+    super.didUpdateWidget(old);
+    if (identical(old.built[old.n], context)) old.built.remove(old.n);
+    widget.built[widget.n] = context;
+  }
+
+  @override
+  void dispose() {
+    if (identical(widget.built[widget.n], context)) widget.built.remove(widget.n);
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => widget.child;
+}
+
+/// Numbers, A to Z, then everything else, in fine print down the edge. Touch it or slide along it, and the letter
+/// under the finger pops out beside it.
+class LetterStrip extends StatefulWidget {
+  const LetterStrip(this.first, this.onGo, {super.key});
+  final Map<String, int> first;
+  final void Function(int n) onGo;
+  static const width = 20.0;
+  static const all = [
+    '#',
+    'A',
+    'B',
+    'C',
+    'D',
+    'E',
+    'F',
+    'G',
+    'H',
+    'I',
+    'J',
+    'K',
+    'L',
+    'M',
+    'N',
+    'O',
+    'P',
+    'Q',
+    'R',
+    'S',
+    'T',
+    'U',
+    'V',
+    'W',
+    'X',
+    'Y',
+    'Z',
+    '&',
+  ];
+  @override
+  State<LetterStrip> createState() => _LetterStripState();
+}
+
+class _LetterStripState extends State<LetterStrip> {
+  int? at;
+
+  @override
+  Widget build(BuildContext context) {
+    final look = Look.of(context);
+    return LayoutBuilder(
+      builder: (context, box) {
+        const all = LetterStrip.all;
+        final tall = ((box.maxHeight - 16) / all.length).clamp(0.0, 21.0), top = (box.maxHeight - tall * all.length) / 2;
+        // The nearest letter that has something, so a finger never lands on nothing.
+        void go(double y) {
+          final raw = ((y - top) / tall).floor().clamp(0, all.length - 1);
+          var best = -1;
+          for (var n = 0; n < all.length; n++) {
+            if (widget.first.containsKey(all[n]) && (best < 0 || (n - raw).abs() < (best - raw).abs())) best = n;
+          }
+          if (best == at) return;
+          HapticFeedback.selectionClick();
+          setState(() => at = best);
+          widget.onGo(widget.first[all[best]]!);
         }
-        return ListView.builder(
-          key: key,
-          controller: scroll,
-          padding: edge,
-          itemCount: (widget.count / n).ceil(),
-          itemBuilder: (context, r) => n == 1
-              ? widget.build(context, r, each)
-              : IntrinsicHeight(
-                  child: Row(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      for (var k = r * n; k < (r + 1) * n; k++) Expanded(child: k < widget.count ? widget.build(context, k, each) : const SizedBox()),
-                    ],
+
+        void done() => setState(() => at = null);
+        return Stack(
+          clipBehavior: Clip.none,
+          children: [
+            Positioned(
+              right: 0,
+              top: 0,
+              bottom: 0,
+              width: LetterStrip.width + 6,
+              child: Semantics(
+                label: 'Letters',
+                hint: 'Slide to a letter',
+                child: GestureDetector(
+                  behavior: HitTestBehavior.opaque,
+                  onVerticalDragDown: (d) => go(d.localPosition.dy),
+                  onVerticalDragUpdate: (d) => go(d.localPosition.dy),
+                  onVerticalDragEnd: (_) => done(),
+                  onVerticalDragCancel: done,
+                  child: ExcludeSemantics(
+                    child: Padding(
+                      padding: EdgeInsets.only(top: top, left: 6),
+                      child: Column(
+                        children: [
+                          for (final (n, l) in all.indexed)
+                            SizedBox(
+                              height: tall,
+                              child: Center(
+                                child: Text(
+                                  l,
+                                  textScaler: TextScaler.noScaling,
+                                  style: TextStyle(
+                                    fontSize: (tall * .72).clamp(7, 11.5),
+                                    height: 1,
+                                    fontWeight: n == at ? FontWeight.w800 : FontWeight.w600,
+                                    color: look.accent.withValues(alpha: widget.first.containsKey(l) ? 1 : .32),
+                                  ),
+                                ),
+                              ),
+                            ),
+                        ],
+                      ),
+                    ),
                   ),
                 ),
+              ),
+            ),
+            if (at case final n?)
+              Positioned(
+                right: LetterStrip.width + 14,
+                top: (top + tall * (n + .5) - 32).clamp(4, box.maxHeight - 68),
+                child: IgnorePointer(
+                  child: Container(
+                    height: 64,
+                    constraints: const BoxConstraints(minWidth: 64),
+                    alignment: Alignment.center,
+                    decoration: BoxDecoration(
+                      color: look.accent,
+                      borderRadius: BorderRadius.circular(16),
+                      boxShadow: const [BoxShadow(color: Colors.black38, blurRadius: 12, offset: Offset(0, 3))],
+                    ),
+                    child: Text(
+                      all[n] == '#' ? '0–9' : all[n],
+                      textScaler: TextScaler.noScaling,
+                      style: TextStyle(
+                        fontSize: all[n] == '#' ? 24 : 34,
+                        fontWeight: FontWeight.w700,
+                        color: look.dark ? Colors.black : Colors.white,
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+          ],
         );
       },
     );
@@ -92,7 +327,19 @@ int lineColumns(double width, [double size = 1]) => (width / (430 * (size < 1 ? 
 
 /// Covers and nothing else, but for a count or a note.
 class CoverShelf extends StatelessWidget {
-  const CoverShelf(this.name, this.count, this.item, this.onTap, {super.key, required this.size, this.badge, this.chosen, this.other, this.under});
+  const CoverShelf(
+    this.name,
+    this.count,
+    this.item,
+    this.onTap, {
+    super.key,
+    required this.size,
+    this.badge,
+    this.chosen,
+    this.other,
+    this.under,
+    this.letter,
+  });
   final String name;
   final int count;
   final Item? Function(int) item; // null for something that isn't here
@@ -102,6 +349,7 @@ class CoverShelf extends StatelessWidget {
   final bool Function(int)? chosen;
   final Widget Function(int, double width)? other;
   final Widget? Function(int)? under; // a line below each one
+  final String Function(int)? letter;
   @override
   Widget build(BuildContext context) {
     final app = AppScope.of(context), look = Look.of(context), ratio = app.library.coverRatio, line = under == null ? 0.0 : 20.0;
@@ -112,6 +360,7 @@ class CoverShelf extends StatelessWidget {
       tall: (w) => w * ratio + line,
       gap: 6,
       edge: const EdgeInsets.fromLTRB(8, 8, 8, 0),
+      letter: letter,
       (context, k, w) {
         final i = item(k);
         final Widget face = i == null

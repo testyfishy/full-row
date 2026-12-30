@@ -302,10 +302,19 @@ class _Results extends StatelessWidget {
   Widget build(BuildContext context) {
     final app = AppScope.of(context), size = app.sizeOf(shape), name = '${app.searching ? 'search' : app.library.id} $shape';
     if (list.isEmpty) return const _Nothing();
+    final letter = app.letter, under = letter == null ? null : (int k) => letter(list[k], list[k].isCard ? list[k].title : list[k].group);
     if (shape == 'covers') {
-      return CoverShelf(name, list.length, (k) => list[k], (k) => app.select(list[k].id), size: size, chosen: (k) => app.selectedId == list[k].id);
+      return CoverShelf(
+        name,
+        list.length,
+        (k) => list[k],
+        (k) => app.select(list[k].id),
+        size: size,
+        chosen: (k) => app.selectedId == list[k].id,
+        letter: under,
+      );
     }
-    return Shelf(name, list.length, columns: (w) => lineColumns(w, size), (context, k, _) {
+    return Shelf(name, list.length, columns: (w) => lineColumns(w, size), letter: under, (context, k, _) {
       final i = list[k];
       if (shape != 'compact') return ItemRow(i, detailed: shape == 'details', size: size);
       final facts = [if (i.isCard) i.number, i.platform, if (i.status != 'unread') app.library.status(i.status)];
@@ -365,6 +374,7 @@ class SeriesView extends StatelessWidget {
     }
 
     final name = '${app.library.id} series $shape';
+    final letter = app.letter, under = letter == null ? null : (int k) => letter(list[k].items.first, list[k].name);
     if (shape == 'covers') {
       return CoverShelf(
         name,
@@ -374,9 +384,10 @@ class SeriesView extends StatelessWidget {
         size: size,
         badge: (k) => '${list[k].items.length}',
         chosen: (k) => chosen(list[k]),
+        letter: under,
       );
     }
-    return Shelf(name, list.length, columns: (w) => lineColumns(w, size), (context, k, _) {
+    return Shelf(name, list.length, columns: (w) => lineColumns(w, size), letter: under, (context, k, _) {
       final s = list[k], lacking = app.lacking(s);
       if (shape == 'compact') {
         return LineRow(s.name, count(s), () => open(s), on: chosen(s), warn: lacking.isEmpty ? '' : '${lacking.length} missing');

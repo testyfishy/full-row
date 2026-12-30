@@ -16,6 +16,7 @@ import 'package:personal_library/reader.dart';
 import 'package:personal_library/series.dart';
 import 'package:personal_library/shelf.dart';
 import 'package:personal_library/state.dart';
+import 'package:personal_library/ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 Item vol(String series, int n, {String library = 'm', String status = 'unread', String code = ''}) => Item({
@@ -441,7 +442,8 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.text('Preview and navigation'));
     await tester.pumpAndSettle();
-    await tester.ensureVisible(find.text('Show the Progress tab'));
+    await tester.scrollUntilVisible(find.text('Show the Progress tab'), 100, scrollable: find.byType(Scrollable).last);
+    await tester.pumpAndSettle();
     await tester.tap(find.text('Show the Progress tab'));
     await tester.pumpAndSettle();
     expect(find.text('Progress'), findsOneWidget);
@@ -886,6 +888,64 @@ void main() {
       expect(find.byType(CoverEditor), findsNothing);
       expect(tester.takeException(), isNull);
     }
+  });
+
+  test('numbers come first, then letters whatever their accents, then the rest', () {
+    final names = ['.hack', 'Élan', 'Zelda', '86', 'apple', '5 Centimeters', 'Emma', '★ Star']..sort((a, b) => ordered(a).compareTo(ordered(b)));
+    expect(names, ['5 Centimeters', '86', 'apple', 'Élan', 'Emma', 'Zelda', '.hack', '★ Star']);
+    expect([for (final n in names) initial(n)].join(), '##AEEZ&&');
+  });
+
+  testWidgets('sliding along the letters goes to each one, in every view', (tester) async {
+    const starts = '5ABCDEFGHIJKLMNOPRSTUVWY.';
+    final app = state()
+      ..items = [
+        for (final c in starts.split(''))
+          for (var i = 0; i < 4; i++)
+            // Every third has a long name, so the lines differ in height.
+            vol('$c$i ${i % 3 == 0 ? 'A Very Long Name That Needs More Than One Line To Be Shown In Full Here' : 'Name'}', 1 + i % 2),
+      ];
+    await open(tester, with_: app, size: const Size(466, 678));
+    for (final shape in ['covers', 'cards', 'details', 'compact']) {
+      await app.show(shape: shape, grouped: true);
+      await tester.pumpAndSettle();
+      final strip = tester.getRect(find.byType(LetterStrip));
+      Offset at(String l) => tester.getCenter(find.descendant(of: find.byType(LetterStrip), matching: find.text(l)).first);
+      final finger = await tester.startGesture(at('B'));
+      await tester.pumpAndSettle();
+      for (final l in ['M', 'S', 'C', 'Y', '&', '#', 'K']) {
+        await finger.moveTo(at(l));
+        await tester.pumpAndSettle();
+        final big = l == '#' ? '0–9' : l;
+        expect(
+          find.descendant(of: find.byType(LetterStrip), matching: find.text(big)),
+          l == '#' ? findsOneWidget : findsNWidgets(2),
+          reason: '$shape $l',
+        );
+        final first = app.visibleSeries.firstWhere((s) => initial(s.name) == l).name;
+        final where = shape == 'covers'
+            ? find.byWidgetPredicate((w) => w is Cover && w.item.group == first)
+            : find.byWidgetPredicate((w) => w is CardRow && w.title == first || w is LineRow && w.name == first);
+        final y = tester.getTopLeft(where.first).dy - strip.top;
+        // At the top, unless the list ends before it can get there.
+        final pos = tester.state<ScrollableState>(find.descendant(of: find.byType(Shelf), matching: find.byType(Scrollable)).first).position;
+        expect(
+          pos.pixels >= pos.maxScrollExtent - 1 ? y : y.abs(),
+          pos.pixels >= pos.maxScrollExtent - 1 ? greaterThan(-1) : lessThan(12),
+          reason: '$shape $l',
+        );
+      }
+      await finger.up();
+      await tester.pumpAndSettle();
+      expect(find.descendant(of: find.byType(LetterStrip), matching: find.text('K')), findsOneWidget); // the large one is gone
+    }
+    app.go(() => app.sort = 'added'); // not by name, so letters mean nothing
+    await tester.pumpAndSettle();
+    expect(find.byType(LetterStrip), findsNothing);
+    app.go(() => app.sort = 'title');
+    await app.setDefault('letters', false);
+    await tester.pumpAndSettle();
+    expect(find.byType(LetterStrip), findsNothing);
   });
 }
 
