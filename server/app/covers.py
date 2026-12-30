@@ -53,9 +53,9 @@ def side_view(img: Image.Image) -> list[Point] | None:
     blank = lambda x, y: min(px[x, y]) >= 222 and max(px[x, y]) - min(px[x, y]) <= 14
     tops, bottoms = [], []
     for x in range(w):
-        tops.append(next((y for y in range(h) if not blank(x, y)), h))
-        bottoms.append(next((y for y in range(h - 1, -1, -1) if not blank(x, y)), 0))
-    inside = [x for x in range(w) if bottoms[x] - tops[x] > h * .5]
+        tops.append(next((y for y in range(2, h - 2) if not blank(x, y)), h))  # the outermost lines are often a frame
+        bottoms.append(next((y for y in range(h - 3, 1, -1) if not blank(x, y)), 0))
+    inside = [x for x in range(2, w - 2) if bottoms[x] - tops[x] > h * .5]
     if len(inside) < w * .5 or inside[-1] - inside[0] + 1 != len(inside):
         return None
     first, last = inside[0], inside[-1]
