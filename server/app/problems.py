@@ -1,5 +1,5 @@
 """What went wrong, kept for later. The phone sends what its camera read, what was corrected and any errors.
-The server adds its own errors. Off unless PROBLEM_LOG is on, never leaves this machine, and is gone after 30 days.
+The server adds its own errors, and what each barcode turned out to be. Off unless PROBLEM_LOG is on, never leaves this machine, and is gone after 30 days.
 
 Read it with: docker compose exec library python -m app.problems"""
 import hashlib
@@ -81,7 +81,7 @@ def triage() -> dict:
     with session() as con:
         groups = []
         for g in con.execute("SELECT e.key, kind, count(*) AS times, sum(coalesce(json_extract(detail,'$.times'),1)) AS total, min(e.at) AS first, max(e.at) AS last, h.at AS handled "
-                             "FROM events e LEFT JOIN handled h ON h.key=e.key WHERE kind<>'card' AND (h.at IS NULL OR e.at>h.at) GROUP BY e.key"):
+                             "FROM events e LEFT JOIN handled h ON h.key=e.key WHERE kind NOT IN ('card','scan') AND (h.at IS NULL OR e.at>h.at) GROUP BY e.key"):
             newest = con.execute("SELECT * FROM events WHERE key=? ORDER BY at DESC LIMIT 1", (g["key"],)).fetchone()
             detail = json.loads(newest["detail"])
             if scan := detail.get("scan"):  # what the camera saw when it got this one wrong
@@ -90,13 +90,15 @@ def triage() -> dict:
             groups.append(dict(key=g["key"], kind=g["kind"], means=KINDS.get(g["kind"], g["kind"]), about=newest["about"], times=g["total"],
                                first=g["first"], last=g["last"], back=bool(g["handled"]), version=newest["version"], detail=detail))
         reads = [json.loads(r[0]) for r in con.execute("SELECT detail FROM events WHERE kind='card'")]
+        barcodes = [{"at": r["at"]} | {k: v for k, v in json.loads(r["detail"]).items() if v not in ("", None, False, [])}
+                    for r in con.execute("SELECT at, detail FROM events WHERE kind='scan' ORDER BY at DESC, rowid DESC LIMIT 200")]
         asked, fixed, removed = (con.execute(f"SELECT count(DISTINCT coalesce(json_extract(detail,'$.scan'),id)) FROM events WHERE kind='{k}'").fetchone()[0]
                                  for k in ("asked", "fixed", "removed"))
     order = list(KINDS)
     groups.sort(key=lambda g: g["last"], reverse=True)
     groups.sort(key=lambda g: (order.index(g["kind"]) if g["kind"] in order else 99, -g["times"]))
     took = [r["ms"] for r in reads if isinstance(r.get("ms"), (int, float))]
-    return dict(problems=groups, scans=dict(named=len(reads), asked=asked, corrected=fixed, removed=removed, typical_ms=round(median(took)) if took else None))
+    return dict(problems=groups, barcodes=barcodes, scans=dict(named=len(reads), asked=asked, corrected=fixed, removed=removed, typical_ms=round(median(took)) if took else None))
 
 
 def handle(k: str) -> None:

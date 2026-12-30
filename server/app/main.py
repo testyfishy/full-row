@@ -525,6 +525,16 @@ def copy_delete(copy_id: str):
 
 @app.post("/api/scan")
 def scan(body: ScanIn):
+    began = time.monotonic()
+    r = look_up(body)
+    d = r.get("details") or r.get("item") or {}
+    problems.note("scan", f"{r['result']}: {body.code} {d.get('title', '')}".strip(), {
+        "result": r["result"], "code": r["code"], "title": d.get("title", ""), "volume": d.get("volume"), "source": d.get("source", ""), "mine": r.get("similar", ""),
+        "edition": r.get("edition", ""), "note": r.get("note", ""), "busy": r.get("busy", False), "adding": body.add, "asking": body.ask, "ms": round((time.monotonic() - began) * 1000)})
+    return r
+
+
+def look_up(body: ScanIn) -> dict:
     """result: added | owned | review (saved, needs a title) | found | not_found | not_a_product.
     Scanning the same thing twice never adds it twice, so the phone can safely resend."""
     code = codes.normalize(body.code)
@@ -612,6 +622,7 @@ def link_barcode(item_id: str, body: CodeIn):
         elif details:
             fill_blanks(con, item_id, details)
     save_cover(item_id)
+    problems.note("scan", f"matched: {code} {me['title']}", {"result": "matched", "code": code, "title": me["title"], "replaced": wrong})
     return item(item_id)
 
 

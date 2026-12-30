@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.7.1 (server only)
+
+- With the problem log on, each barcode scanned leaves a line saying what it was taken for
+
 ## 1.7.0
 
 - Scanning asks instead of guessing. If you own that volume under another barcode, tap Same one and the right barcode, publisher and cover replace the wrong ones

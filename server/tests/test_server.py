@@ -774,3 +774,11 @@ def test_the_audit_notes_a_number_that_belongs_to_another_book(api, monkeypatch)
     main.audit(0)
     main.audit(0)  # each number is looked up once
     assert len(noted) == 1 and "Naruto" in noted[0][1]
+
+
+def test_every_barcode_leaves_a_line_in_the_log(api, journal):
+    for code in (MANGA, MANGA, "9780316399159"):
+        api.post("/api/scan", json={"code": code, "ask": True})
+    r = problems.triage()
+    assert [b["result"] for b in r["barcodes"]] == ["review", "owned", "added"] and not r["problems"]
+    assert r["barcodes"][-1]["code"] == MANGA and "Demon Slayer" in r["barcodes"][-1]["title"]
