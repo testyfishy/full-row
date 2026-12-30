@@ -867,3 +867,20 @@ def test_a_missing_volume_number_is_filled_in_or_asked_about(api, monkeypatch):
         monkeypatch.setattr(lookup, "isbn_cover", lambda *a: "")
         d, _ = lookup.by_code(con, "9780316336093")
     assert (d["title"], d["volume"], d["source"]) == ("Barakamon, Vol. 10", 10, "Open Library")
+
+
+def test_a_book_as_google_describes_it_can_be_saved(api, monkeypatch):
+    """The answer of a source goes all the way into the database, with everything a source adds to it."""
+    import httpx
+    from xml.etree import ElementTree
+    monkeypatch.setattr(lookup, "_get", lambda *a, **k: ElementTree.fromstring(FEED))
+    d = lookup.google_feed(httpx.Client(), "x")[0]
+    monkeypatch.setattr(lookup, "by_code", lambda con, code, hint="": (dict(d, doubt=""), False))
+    r = api.post("/api/scan", json={"code": "9781959001331", "ask": True}).json()
+    assert r["result"] == "added" and r["item"]["title"] == "Unsouled"
+    bare = api.post("/api/items", json={"library_id": lib(api, "Books"), "title": "Bare", "code": "9780316399159"}).json()
+    main.enrich(pause=0)
+    assert api.get(f"/api/items/{bare['id']}").json()["creators"] == "Will Wight"
+    found = api.get("/api/search?q=unsouled").json()["results"][0]
+    r = api.post("/api/items", json={k: v for k, v in found.items() if k not in ("kind", "source")} | {"code": "9780553418026"})
+    assert r.status_code == 201 and r.json()["barcodes"] == ["9780553418026"]

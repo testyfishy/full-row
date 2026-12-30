@@ -165,7 +165,7 @@ class MoveIn(BaseModel):
     library_id: str
 
 
-ITEM_FIELDS = set(ItemIn.model_fields) - {"code", "acquired_on"}
+ITEM_FIELDS = set(ItemIn.model_fields) - {"code", "isbn", "acquired_on"}  # these belong to the barcode and the copy
 TEXTS = {k for k, f in ItemIn.model_fields.items() if f.annotation == str | None} - {"code"}
 TRUSTED = "UPCitemdb"  # shop pictures come from many hosts, so accept any from this source
 
