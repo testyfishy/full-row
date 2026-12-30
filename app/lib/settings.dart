@@ -1,3 +1,4 @@
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'journal.dart';
@@ -314,10 +315,10 @@ class _Sources extends StatelessWidget {
         _note(context, k.use),
       ],
       _head(context, 'No key needed'),
-      const _Row('Books', 'Open Library, openBD, Penguin Random House, Google'),
+      const _Row('Books', 'Google, Open Library, Library of Congress, openBD, Penguin Random House'),
       const _Row('Magic cards', 'Scryfall'),
       const _Row('Pokémon cards', 'TCGdex'),
-      const _Row('Game barcodes', 'UPCitemdb, 100 a day'),
+      const _Row('Games, and rare books', 'UPCitemdb, 100 a day'),
     ]);
   }
 }
@@ -405,20 +406,28 @@ class _About extends StatelessWidget {
 }
 
 /// A lookup service that takes the person's own key. The key goes to their server and stays there.
-typedef KeyService = ({String id, String name, String use, String where, Map<String, String> fields});
+typedef KeyService = ({String id, String name, String use, List<String> steps, Map<String, String> copy, Map<String, String> fields});
 const keyServices = <KeyService>[
   (
     id: 'google_books',
     name: 'Google Books',
-    use: 'Better matches for manga, light novels, art books and books.',
-    where: 'Get one at console.cloud.google.com. Turn on the Books API, then create an API key under Credentials.',
+    use: 'Optional. Books are found without it, and a key adds longer descriptions.',
+    steps: ['Sign in at the address below and make a project.', 'Turn on the Books API.', 'Under Credentials, create an API key.'],
+    copy: {'Address': 'https://console.cloud.google.com/apis/library/books.googleapis.com'},
     fields: {'GOOGLE_BOOKS_KEY': 'API key'},
   ),
   (
     id: 'igdb',
     name: 'IGDB',
     use: 'Covers and details for games, and searching games by title.',
-    where: 'IGDB uses a Twitch account. Register an application at dev.twitch.tv/console, then copy its client ID and secret.',
+    steps: [
+      'IGDB is part of Twitch. Sign in at the address below with a Twitch account that has two-factor sign-in on.',
+      'Pick any name that nobody has used.',
+      'For OAuth Redirect URLs, paste the one below. It is never used, but the form wants one.',
+      'Category: Application Integration. Client type: Confidential.',
+      'Create it, open Manage, and press New Secret. Copy the client ID and the secret into the boxes here.',
+    ],
+    copy: {'Address': 'https://dev.twitch.tv/console/apps/create', 'OAuth Redirect URL': 'http://localhost'},
     fields: {'IGDB_CLIENT_ID': 'Client ID', 'IGDB_CLIENT_SECRET': 'Client secret'},
   ),
 ];
@@ -472,7 +481,35 @@ class _KeyDialogState extends State<KeyDialog> {
             children: [
               Text(s.use, style: const TextStyle(fontSize: 15)),
               const SizedBox(height: 8),
-              SelectableText(s.where, style: TextStyle(fontSize: 14, color: look.dim)),
+              for (final (i, step) in s.steps.indexed)
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 4),
+                  child: Text('${i + 1}. $step', style: TextStyle(fontSize: 14, color: look.dim)),
+                ),
+              for (final MapEntry(:key, :value) in s.copy.entries)
+                InkWell(
+                  onTap: () async {
+                    await Clipboard.setData(ClipboardData(text: value));
+                    if (context.mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('$key copied')));
+                  },
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 8),
+                    child: Row(
+                      children: [
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(key, style: TextStyle(fontSize: 12, color: look.dim)),
+                              Text(value, style: const TextStyle(fontSize: 15)),
+                            ],
+                          ),
+                        ),
+                        Icon(Icons.copy, size: 20, color: look.accent),
+                      ],
+                    ),
+                  ),
+                ),
               for (final e in s.fields.entries)
                 TextField(
                   controller: boxes[e.key],

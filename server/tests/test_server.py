@@ -851,3 +851,19 @@ def test_a_wrong_book_can_be_matched_again(api, monkeypatch):
 def test_a_search_says_where_each_book_would_go(api, monkeypatch):
     monkeypatch.setattr(lookup, "by_title", lambda con, q, kind="": [lookup._book("Frieren 3", cats="Manga"), lookup._book("The Martian")])
     assert [r["library_id"] for r in api.get("/api/search?q=x").json()["results"]] == [lib(api, "Manga"), lib(api, "Books")]
+
+
+def test_a_missing_volume_number_is_filled_in_or_asked_about(api, monkeypatch):
+    assert lookup.split_volume("Initial D Omnibus", "2") == ("Initial D Omnibus", 2)
+    for n in (1, 2):
+        api.post("/api/items", json={"library_id": lib(api, "Manga"), "title": f"Barakamon {n}", "series": "Barakamon", "volume": n})
+    monkeypatch.setattr(lookup, "by_code", lambda con, code, hint="": (book("Barakamon"), False))
+    r = api.post("/api/scan", json={"code": "9780316399159", "ask": True}).json()
+    assert r["result"] == "check" and "volume" in r["note"]
+    monkeypatch.undo()
+    with db.session() as con:
+        monkeypatch.setattr(lookup, "google", lambda *a: [book("Barakamon", isbn="9780316336093")])
+        monkeypatch.setattr(lookup, "open_library", lambda *a: book("Barakamon, Vol. 10"))
+        monkeypatch.setattr(lookup, "isbn_cover", lambda *a: "")
+        d, _ = lookup.by_code(con, "9780316336093")
+    assert (d["title"], d["volume"], d["source"]) == ("Barakamon, Vol. 10", 10, "Open Library")

@@ -117,6 +117,22 @@ void main() {
     expect(server.sent.single, allOf(contains('/api/scan'), contains('2026-12-28')));
   });
 
+  test('a book scanned offline that nobody knows waits for an answer, and survives a restart', () async {
+    server.up = false;
+    app.scanned(await app.scan('9780316399159', on: DateTime(2026, 12, 28)));
+    expect(app.scans.single.result, 'queued');
+    server
+      ..up = true
+      ..hook = (r) async => r.url.path == '/api/scan' ? http.Response('{"result":"not_found","code":"9780316399159"}', 200) : null;
+    await app.sync();
+    expect(app.queue, isEmpty);
+    expect(app.scans.single.open, isTrue);
+    app = await launch();
+    expect((app.scans.single.code, app.scans.single.result), ('9780316399159', 'not_found'));
+    app.clearScans();
+    expect(app.scans, isEmpty);
+  });
+
   test('an edit to something deleted elsewhere does not block the rest', () async {
     app.queue.add({
       'method': 'PATCH',

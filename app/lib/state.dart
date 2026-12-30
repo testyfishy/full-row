@@ -28,12 +28,51 @@ class ApiError implements Exception {
 }
 
 class ScanResult {
-  ScanResult(this.code, this.result, {this.item, this.title = '', this.similar = '', this.edition = '', this.note = ''});
+  ScanResult(
+    this.code,
+    this.result, {
+    this.item,
+    this.title = '',
+    this.similar = '',
+    this.edition = '',
+    this.note = '',
+    this.adding = true,
+    this.busy = false,
+  });
+
+  /// What the server answered.
+  factory ScanResult.of(String code, Map r, {bool adding = true}) {
+    final j = r['item'] ?? r['details'];
+    return ScanResult(
+      code,
+      r['result'],
+      item: r['item'] == null ? null : Item(Map<String, dynamic>.from(r['item'])),
+      title: (r['details'] ?? j)?['title'] ?? '',
+      similar: r['similar'] ?? '',
+      edition: r['edition'] ?? '',
+      note: r['note'] ?? '',
+      adding: adding,
+      busy: r['busy'] == true,
+    );
+  }
   final String code;
-  final String result; // added, owned, review, found, not_found, queued, not_a_product, twin, check, linked, copied
+  final String result; // added, owned, review, found, not_found, queued, not_a_product, twin, check, linked, copied, corrected
   final Item? item;
   final String title;
   final String similar; // something already owned that may be the same thing
+  final bool adding, busy; // it was meant to be added; a source gave no answer
+  /// Waiting for the person to say what it is.
+  bool get open => adding && const ['not_found', 'twin', 'check'].contains(result);
+  Map<String, dynamic> toJson() => {
+    'code': code,
+    'result': result,
+    'details': {'title': title},
+    'similar': similar,
+    'edition': edition,
+    'note': note,
+    'busy': busy,
+    if (item != null) 'item': item!.json,
+  };
   final String edition, note; // the language, if not English, and what the sources disagree about
 }
 
@@ -64,6 +103,9 @@ class AppState extends ChangeNotifier {
 
   /// Cards scanned or pasted but not added yet. Kept on the phone, so closing the app loses none.
   List<TrayCard> tray = [];
+
+  /// Barcodes scanned, newest first. The ones still waiting for an answer are kept on the phone.
+  List<ScanResult> scans = [];
   String trayNote = ''; // why cards came back to the list
   String _epoch = '';
   int _rev = 0;
@@ -200,6 +242,7 @@ class AppState extends ChangeNotifier {
           : jsonDecode(work) as Map<String, dynamic>;
       queue = List<Map<String, dynamic>>.from(kept['queue']);
       tray = [for (final j in kept['tray']) TrayCard.from(j)];
+      scans = [for (final j in kept['asks'] ?? const []) ScanResult.of(j['code'], j)];
       try {
         final f = await _cacheFile();
         if (await f.exists()) {
@@ -926,7 +969,7 @@ class AppState extends ChangeNotifier {
   }
 
   Future<Item> create(Map<String, dynamic> body) async {
-    final j = await call('POST', '/api/items', body: body);
+    final j = await call('POST', '/api/items', body: body, seconds: 30);
     _take(j);
     return Item(Map<String, dynamic>.from(j));
   }
@@ -1016,29 +1059,67 @@ class AppState extends ChangeNotifier {
     final mine = owned(code);
     if (mine != null) return ScanResult(code, 'owned', item: mine);
     if (!isBarcode(code)) return ScanResult(code, 'not_a_product');
-    final body = {'code': code, 'library': library, 'on': isoDate(on), 'add': add};
+    final body = {'code': code, 'library': library, 'on': isoDate(on), 'add': add, 'ask': ask, 'english': defaults['english']};
     try {
-      final r = await call('POST', '/api/scan', body: {...body, 'ask': ask, 'english': defaults['english']}, seconds: 20);
+      final r = await call('POST', '/api/scan', body: body, seconds: 25);
       if (r['item'] != null) _take(r['item']);
-      final j = r['item'] ?? r['details'];
       if (r['result'] == 'review' || r['result'] == 'not_found' || r['result'] == 'not_a_product') {
         journal.note('not_found', '$code (${r['result']})', {'library': library, 'adding': add});
       }
-      return ScanResult(
-        code,
-        r['result'],
-        item: r['item'] == null ? null : Item(Map<String, dynamic>.from(r['item'])),
-        title: j == null ? '' : j['title'],
-        similar: r['similar'] ?? '',
-        edition: r['edition'] ?? '',
-        note: r['note'] ?? '',
-      );
+      return ScanResult.of(code, r, adding: add);
     } on ApiError catch (e) {
       if (!e.offline) rethrow;
       if (!add) return ScanResult(code, 'found'); // not in the copy on this phone
       await _enqueue('POST', '/api/scan', body);
       return ScanResult(code, 'queued');
     }
+  }
+
+  /// Put a line in the scan list, or in place of an older one.
+  void scanned(ScanResult r, {ScanResult? instead}) {
+    final at = instead == null ? -1 : scans.indexOf(instead);
+    at < 0 ? scans.insert(0, r) : scans[at] = r;
+    unawaited(_saveWork());
+    notifyListeners();
+  }
+
+  /// Clears what is done. Lines that still need an answer stay until they are all that is left.
+  void clearScans() {
+    scans = scans.every((r) => r.open)
+        ? []
+        : [
+            for (final r in scans)
+              if (r.open) r,
+          ];
+    unawaited(_saveWork());
+    notifyListeners();
+  }
+
+  static Map<String, dynamic> _details(Map<String, dynamic> f) => {
+    for (final k in const [
+      'title',
+      'subtitle',
+      'series',
+      'volume',
+      'creators',
+      'publisher',
+      'released',
+      'pages',
+      'description',
+      'cover_url',
+      'library_id',
+      'isbn',
+    ])
+      if (f[k] != null) k: f[k],
+  };
+  Future<Item> addFound(Map<String, dynamic> f, {required String code, required DateTime on}) =>
+      create({..._details(f), 'code': code, 'acquired_on': isoDate(on)});
+
+  /// It is really this one. Copies, dates, notes and its barcode stay.
+  Future<Item> rematch(String id, Map<String, dynamic> f) async {
+    final j = await call('POST', '/api/items/$id/match', body: _details(f), seconds: 30);
+    _take(j);
+    return Item(Map<String, dynamic>.from(j));
   }
 
   /// This barcode is on this item: it takes the place of a wrong one, or of an item saved without a title.
@@ -1052,7 +1133,19 @@ class AppState extends ChangeNotifier {
 
   /// The queue and the scan list are saved as one, so a card is always in exactly one of them.
   Future<void> _saveWork() async {
-    if (!preview) await (await SharedPreferences.getInstance()).setString('work', jsonEncode({'queue': queue, 'tray': tray}));
+    if (!preview) {
+      await (await SharedPreferences.getInstance()).setString(
+        'work',
+        jsonEncode({
+          'queue': queue,
+          'tray': tray,
+          'asks': [
+            for (final r in scans)
+              if (r.open) r,
+          ],
+        }),
+      );
+    }
   }
 
   Future<void> _enqueue(String method, String path, Map<String, dynamic> body) async {
@@ -1081,6 +1174,13 @@ class AppState extends ChangeNotifier {
       try {
         final r = await call(q['method'], q['path'], body: Map<String, dynamic>.from(q['body']), seconds: q['tray'] == null ? 25 : 60);
         final unknown = r is Map ? r['unknown'] ?? const [] : const [];
+        if (q['path'] == '/api/scan' && r is Map && r['result'] != null) {
+          if (r['item'] != null && r['result'] != 'twin') _take(r['item']);
+          // "Owned" means an earlier try got through, since the phone knows what was here before.
+          final now = ScanResult.of(q['body']['code'], {...r, if (r['result'] == 'owned') 'result': 'added'});
+          final row = scans.where((s) => s.result == 'queued' && s.code == now.code).firstOrNull;
+          if (row != null || now.open) scanned(now, instead: row);
+        }
         if (q['tray'] case final List cards) {
           _giveBack(cards.where((c) => unknown.contains(TrayCard.from(c).full)), 'Your server doesn’t have them in its card list yet.');
         }

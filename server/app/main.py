@@ -100,6 +100,7 @@ class ItemIn(BaseModel):
     finish: str | None = None
     cover_url: str | None = None
     code: str | None = None
+    isbn: str | None = None  # of the book it was matched with, which may differ from the barcode on it
     acquired_on: date | None = None
 
 
@@ -442,15 +443,16 @@ def create(body: ItemIn):
     data = check(body)
     if not data.get("title") or not data.get("library_id"):
         raise HTTPException(422, "title and library_id are required")
-    code = codes.normalize(data.pop("code", None) or "")
+    code, isbn = (codes.normalize(data.pop(k, None) or "") for k in ("code", "isbn"))
     on = data.pop("acquired_on", None)
     with db.session() as con:
         library(con, data["library_id"])
         if code and (hit := con.execute("SELECT item_id FROM barcodes WHERE code=?", (code,)).fetchone()):
             raise HTTPException(409, f"That barcode already belongs to an item ({hit['item_id']})")
         item_id = insert(con, {"source": "Manual", **data}, data["library_id"], code, on)
-    if codes.is_isbn(code) and not data.get("cover_url"):
-        cover_from(item_id, code)
+    for number in dict.fromkeys((code, isbn)):
+        if codes.is_isbn(number) and not data.get("cover_url") and not item(item_id)["cover_url"]:
+            cover_from(item_id, number)
     save_cover(item_id)
     return item(item_id)
 
@@ -491,6 +493,7 @@ def save_cover(item_id: str) -> None:
 def update(item_id: str, body: ItemIn):
     data = check(body)
     code = data.pop("code", None)
+    data.pop("isbn", None)
     data.pop("acquired_on", None)
     today = date.today().isoformat()
     with db.session() as con:
@@ -587,6 +590,10 @@ def look_up(body: ScanIn) -> dict:
         return {"result": "no_card", "code": code}  # a mistyped number, so there is nothing to keep
     near, edition = None, codes.edition(code)
     note = (details or {}).get("doubt", "")
+    if details and not note and details["volume"] is None and codes.is_isbn(code):
+        with db.session() as con:
+            if con.execute("SELECT count(*) FROM items WHERE volume IS NOT NULL AND family(series)=?", (db.family(details["title"]),)).fetchone()[0] > 1:
+                note = "The volume number is missing"
     if details and not codes.is_card(code):
         with db.session() as con:
             if match := same_without_barcode(con, details, home_id):
@@ -615,12 +622,8 @@ def look_up(body: ScanIn) -> dict:
     return more | {"result": "added" if details else "review", "item": item(item_id)}
 
 
-class MatchIn(ItemIn):
-    isbn: str = ""
-
-
 @app.post("/api/items/{item_id}/match")
-def match(item_id: str, body: MatchIn):
+def match(item_id: str, body: ItemIn):
     """The person says it is really this one. The details follow, and what they added themselves stays: copies, dates, notes and barcode."""
     isbn = codes.normalize(body.isbn or body.code or "")
     new = {k: v for k, v in check(body).items() if k in ("title", "subtitle", "series", "volume", "creators", "publisher", "released", "pages", "description", "cover_url", "library_id")}

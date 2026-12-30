@@ -6,6 +6,7 @@ import 'package:http/testing.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:local_auth_platform_interface/local_auth_platform_interface.dart';
 import 'package:personal_library/main.dart';
+import 'package:personal_library/match.dart';
 import 'package:personal_library/model.dart';
 import 'package:personal_library/reader.dart';
 import 'package:personal_library/state.dart';
@@ -439,6 +440,7 @@ void main() {
 
   for (final width in [393.0, 951.0]) {
     testWidgets('a doubtful barcode is asked about, not added, at $width', (tester) async {
+      SharedPreferences.setMockInitialValues({});
       tester.view.devicePixelRatio = 1;
       tester.view.physicalSize = Size(width, 852);
       addTearDown(tester.view.reset);
@@ -459,6 +461,21 @@ void main() {
           Object reply = {};
           if (r.url.path == '/api/items/Frieren2/barcodes') {
             reply = {...item('Frieren2', 'Frieren 2', code: body['code'])};
+          } else if (r.url.path == '/api/search') {
+            reply = {
+              'results': [
+                {
+                  'title': 'The Martian',
+                  'subtitle': 'Deluxe Edition',
+                  'creators': 'Andy Weir',
+                  'isbn': '9798217300556',
+                  'library_id': 'a',
+                  'platforms': null,
+                },
+              ],
+            };
+          } else if (r.url.path == '/api/items') {
+            reply = {...item('mars', body['title'], code: body['code']), 'library_id': body['library_id']};
           } else if (r.url.path == '/api/items/Frieren1/copies') {
             reply = {
               ...item('Frieren1', 'Frieren 1', code: '9781974725762'),
@@ -489,6 +506,7 @@ void main() {
                 'details': {'title': 'MAR 2'},
               },
               '9789875623606' => {'result': 'added', 'item': item('new', 'MAR 2', code: '9789875623606')},
+              '9780316399159' => {'result': 'not_found'},
               _ => {'result': 'review', 'item': item('odd', 'Unknown item', code: '0045496590420', review: 1)},
             };
           }
@@ -557,13 +575,57 @@ void main() {
       await settle();
       await tester.enterText(find.byType(TextField), 'frieren 2');
       await settle();
-      await tester.tap(find.byType(ListTile).last);
+      await tester.tap(find.descendant(of: find.byType(MatchDialog), matching: find.text('Frieren 2')).last);
       await settle();
       expect(app.items.any((i) => i.id == 'odd'), isFalse);
+
+      // One that nobody knows is not added until the person finds it by name and agrees.
+      final before = app.items.length;
+      await type('9780316399159');
+      expect(find.text('No match found. Nothing was added'), findsOneWidget);
+      expect(app.items.length, before);
+      await tester.tap(find.text('Match'));
+      await settle();
+      await tester.enterText(find.byType(TextField), 'the martian weir');
+      await settle();
+      await tester.tap(find.text('Search'));
+      await settle();
+      await tester.tap(find.text('The Martian: Deluxe Edition'));
+      await settle();
+      expect(find.text('Add this?'), findsOneWidget);
+      expect(app.items.length, before);
+      await tester.tap(find.text('Add it').last);
+      await settle();
+      expect(app.owned('9780316399159')?.title, 'The Martian');
+      expect(find.text('Added to Art Books'), findsOneWidget);
       expect(tester.takeException(), isNull);
       await tester.pumpWidget(const SizedBox());
     });
   }
+
+  testWidgets('the side tabs stay clear of the clock and camera, however tall those get', (tester) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.padding = const FakeViewPadding(right: 84, bottom: 34);
+    addTearDown(tester.view.reset);
+    final app = state()..defaults['progress'] = true;
+    addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+    for (final (size, scale) in const [
+      (Size(466, 678), 1.0),
+      (Size(678, 466), 1.0),
+      (Size(951, 669), 1.0),
+      (Size(466, 678), 1.6),
+      (Size(678, 466), 1.6),
+    ]) {
+      tester.platformDispatcher.textScaleFactorTestValue = scale;
+      tester.view.physicalSize = size;
+      await tester.pumpWidget(LibraryApp(app));
+      await tester.pump();
+      final tabs = find.descendant(of: find.byType(SideTabs), matching: find.byType(InkWell));
+      expect(tabs, findsNWidgets(4));
+      expect(tester.getTopLeft(tabs.first).dy, greaterThan(190), reason: '$size'); // the tallest seen ends at 183
+      expect(tester.getBottomLeft(tabs.last).dy, lessThanOrEqualTo(size.height - 14));
+    }
+  });
 }
 
 // The server's tests hold the same pairs, since both sides have to agree.

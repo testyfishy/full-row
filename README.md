@@ -6,7 +6,7 @@ Scan, browse and track a collection of manga, light novels, books, games, consol
 
 ## What it does
 
-- **Scan barcodes** on books and games, one after another. Volumes file themselves under their series. When a barcode is doubtful, such as an edition from abroad or a volume you own under another one, it asks first.
+- **Scan barcodes** on books and games, one after another. Volumes file themselves under their series. When a barcode is doubtful, such as an edition from abroad or a volume you own under another one, it asks first. A barcode nobody knows is not added until you find it by name.
 - **Answer "do I own this?"** in a shop. The phone keeps the whole catalog, so it works with no signal.
 - **Scan Magic: The Gathering and Pokémon cards** with the camera, one after another. The phone reads each card itself, with no signal needed, then adds the whole stack at once.
 - **Bring in lists** exported from other card apps.
@@ -52,13 +52,13 @@ There is no public download yet. [Build it yourself](docs/building.md) for iPhon
 
 | Source | Used for | Key |
 | --- | --- | --- |
-| [Open Library](https://openlibrary.org) | Books | None |
+| [Google Books](https://books.google.com), [Open Library](https://openlibrary.org) and the [Library of Congress](https://www.loc.gov) | Books, special editions included | None |
 | [openBD](https://openbd.jp) | Japanese books | None |
-| [UPCitemdb](https://www.upcitemdb.com) | Game barcodes, 100 a day | None |
+| [UPCitemdb](https://www.upcitemdb.com) | Game barcodes, and books nobody else knows, 100 a day | None |
 | [Scryfall](https://scryfall.com) | Magic cards | None |
 | [TCGdex](https://tcgdex.dev) | Pokémon cards | None |
 | [Penguin Random House](https://www.penguinrandomhouse.com) and Google | Book covers by ISBN | None |
-| [Google Books](https://developers.google.com/books) | Better matches for books and manga | Your own, free |
+| [Google Books](https://developers.google.com/books) | Longer descriptions. Books are found without it | Your own, free, optional |
 | [IGDB](https://www.igdb.com) | Game covers, details and title search | Your own, free |
 
 Add keys in the app's Settings or on the web page. They stay on your server in their own file and are not in the backups.

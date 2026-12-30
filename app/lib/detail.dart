@@ -1,6 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 
 import 'main.dart';
+import 'match.dart';
 import 'model.dart';
 import 'state.dart';
 import 'ui.dart';
@@ -46,6 +47,14 @@ class DetailScreen extends StatelessWidget {
               color: look.sheet,
               onSelected: (v) async {
                 if (v == 'copy') await addAnother(context, app, item);
+                if (v == 'match' && context.mounted) {
+                  final m = await showDialog<Match>(
+                    context: context,
+                    builder: (_) =>
+                        MatchDialog(app, item: item, library: library.isPrint ? '' : library.id, query: item.needsReview ? '' : item.json['title']),
+                  );
+                  if (m?.found != null && context.mounted) await attempt(context, () => app.rematch(item.id, m!.found!));
+                }
                 if (v == 'retry' && context.mounted) {
                   await attempt(context, () async {
                     await app.call('POST', '/api/items/${item.id}/retry');
@@ -72,6 +81,7 @@ class DetailScreen extends StatelessWidget {
                 }
               },
               itemBuilder: (_) => [
+                if (!library.isCard) const PopupMenuItem(value: 'match', child: Text('Wrong item? Find the right match')),
                 const PopupMenuItem(value: 'copy', child: Text('Add another copy')),
                 if (item.needsReview) const PopupMenuItem(value: 'retry', child: Text('Look up again')),
                 const PopupMenuItem(value: 'delete', child: Text('Delete')),

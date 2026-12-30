@@ -55,6 +55,8 @@ def split_volume(title: str, subtitle: str = "") -> tuple[str, float | None]:
         if m:
             series = title[: m.start()] if i == 0 else title
             return series.strip(" ,:-–(") or title, float(m.group(1))
+    if re.fullmatch(r"\d{1,3}", subtitle or ""):
+        return title, float(subtitle)
     m = TRAILING.search(title)
     if m:
         return title[: m.start()].strip(" ,:-–"), float(m.group(1))
@@ -112,6 +114,7 @@ def _get(client: httpx.Client, url: str, xml=False, **kw):
 
 def _book(title, subtitle="", creators="", publisher="", released="", pages=None, description="",
           cover_url="", language="", cats="", source="", hint=""):
+    publisher = "" if (publisher or "").strip().lower() in ("unknown", "n/a") else publisher
     title, subtitle = re.sub(r"\s*\(\d+x\d+[^()]*\)", "", _clean(title))[:300], _clean(subtitle)[:300]  # '(6x9 Trade Paperback)' is its size
     series, vol = split_volume(title, subtitle)
     kind = book_kind(f"{title} {subtitle}", cats, publisher, hint)
@@ -468,7 +471,9 @@ def by_code(con, code: str, hint="") -> tuple[dict | None, bool]:
                 found = got
             elif disagree(found, got):  # mixing the two would make a third book out of them
                 found["doubt"] = f"{got['source']} says this is “{got['title']}”"
-            else:  # a later source fills blanks the first one left
+            else:  # a later source fills blanks the first one left, and knows the volume when the first left it out
+                if found.get("volume") is None and got.get("volume") is not None:
+                    found |= {k: got[k] for k in ("title", "subtitle", "series", "volume")}
                 for k, v in got.items():
                     if v and not found.get(k):
                         found[k] = v

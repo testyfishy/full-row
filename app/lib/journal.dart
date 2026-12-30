@@ -11,7 +11,7 @@ class Journal {
   final Future<File> Function() file;
   final bool Function() wanted;
 
-  static const version = '1.7.1', most = 800;
+  static const version = '1.8.0', most = 800;
   static final session = DateTime.now().microsecondsSinceEpoch.toRadixString(36);
   List<Map<String, dynamic>> entries = [];
   int _count = 0;

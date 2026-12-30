@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'dart:ui' show PlatformDispatcher;
 
 import 'package:cupertino_ui/cupertino_ui.dart' show CupertinoIcons;
@@ -140,7 +142,7 @@ class Shell extends StatelessWidget {
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
                     Expanded(child: body),
-                    SideTabs(width: sideWidth, clear: wide ? 120 : 170),
+                    SideTabs(width: sideWidth),
                   ],
                 )
               : body,
@@ -162,7 +164,8 @@ Iterable<(int, IconData, String)> _shownTabs(BuildContext context) =>
     _tabs.where((t) => t.$1 != 1 || AppScope.of(context).defaults['progress'] == true);
 
 class _Tab extends StatelessWidget {
-  const _Tab(this.index, this.icon, this.label);
+  const _Tab(this.index, this.icon, this.label, {this.named = true});
+  final bool named;
   final int index;
   final IconData icon;
   final String label;
@@ -175,6 +178,7 @@ class _Tab extends StatelessWidget {
     final color = on ? look.accent : look.dim;
     return Semantics(
       button: true,
+      label: named ? null : label,
       selected: on,
       child: InkWell(
         onTap: () => app.go(() {
@@ -192,19 +196,24 @@ class _Tab extends StatelessWidget {
             mainAxisSize: MainAxisSize.min,
             children: [
               if (index == 3)
-                Container(
-                  width: 46,
-                  height: 40,
-                  decoration: BoxDecoration(color: look.accent, borderRadius: BorderRadius.circular(10)),
-                  child: Icon(icon, color: look.dark ? Colors.black : Colors.white, size: 24),
+                Badge(
+                  isLabelVisible: app.scans.any((r) => r.open) && !on,
+                  child: Container(
+                    width: 46,
+                    height: 40,
+                    decoration: BoxDecoration(color: look.accent, borderRadius: BorderRadius.circular(10)),
+                    child: Icon(icon, color: look.dark ? Colors.black : Colors.white, size: 24),
+                  ),
                 )
               else
                 Icon(icon, color: color, size: 26),
-              const SizedBox(height: 3),
-              Text(
-                label,
-                style: TextStyle(fontSize: 12, color: index == 3 ? look.accent : color, fontWeight: on ? FontWeight.w600 : FontWeight.w400),
-              ),
+              if (named) ...[
+                const SizedBox(height: 3),
+                Text(
+                  label,
+                  style: TextStyle(fontSize: 12, color: index == 3 ? look.accent : color, fontWeight: on ? FontWeight.w600 : FontWeight.w400),
+                ),
+              ],
             ],
           ),
         ),
@@ -213,23 +222,36 @@ class _Tab extends StatelessWidget {
   }
 }
 
+/// The clock, camera and Dynamic Island grow and shrink at the top of the strip, so the tabs sit at the bottom, as Apple's own do.
+/// They keep out of the top 200 points, and drop their labels where that leaves too little room.
 class SideTabs extends StatelessWidget {
-  const SideTabs({super.key, required this.width, required this.clear});
-  final double width, clear;
+  const SideTabs({super.key, required this.width});
+  final double width;
   @override
   Widget build(BuildContext context) {
-    final look = Look.of(context);
+    final look = Look.of(context), tabs = _shownTabs(context);
+    final bottom = math.max(MediaQuery.paddingOf(context).bottom, 14.0);
+    final each = (MediaQuery.sizeOf(context).height - 200 - bottom) / tabs.length;
+    final label = 46 + MediaQuery.textScalerOf(context).scale(17);
+    final named = each >= label;
     return Container(
       width: width,
       decoration: BoxDecoration(
         color: look.row,
         border: Border(left: BorderSide(color: look.line)),
       ),
-      padding: EdgeInsets.only(top: clear + 8),
+      alignment: Alignment.bottomCenter,
+      padding: EdgeInsets.only(bottom: bottom),
       child: SingleChildScrollView(
+        reverse: true,
         child: Column(
+          mainAxisSize: MainAxisSize.min,
           children: [
-            for (final (i, icon, label) in _shownTabs(context)) Padding(padding: const EdgeInsets.only(bottom: 20), child: _Tab(i, icon, label)),
+            for (final (i, icon, name) in tabs)
+              Padding(
+                padding: EdgeInsets.only(top: named ? (each - label).clamp(0, 20) : 16),
+                child: _Tab(i, icon, name, named: named),
+              ),
           ],
         ),
       ),

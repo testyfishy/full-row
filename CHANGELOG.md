@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.8.0
+
+- Books are found without an API key through Google Books, Open Library and the Library of Congress, so special editions and new releases turn up too
+- A barcode nobody knows is no longer added. Match it by name, check what it found, and only then does it go in
+- Scan something you own to open it. If it was taken for the wrong thing, find the right match from its menu. Copies, dates and notes stay
+- If a source leaves out the volume number, another fills it in, or the app asks
+- The scan list is still there when you come back from looking at an item. Scans made offline that need an answer wait in it, with a dot on Scan
+- On iPhone Duo, the tabs sit at the bottom of the side strip, clear of the clock and camera
+- The key screens list each step, with the addresses to copy, such as the redirect URL that Twitch asks for
+
 ## 1.7.1
 
 - A book goes to the library that holds the rest of its series, or nearly everything from its publisher, when the lookup only says "book"
