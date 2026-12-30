@@ -377,15 +377,24 @@ Future<bool> askWhy(BuildContext context, AppState app, Item item) async {
   return attempt(context, () => app.edit(item.id, {'duplicate': v}));
 }
 
-/// Add a second copy and note whether it was meant.
-Future<void> addAnother(BuildContext context, AppState app, Item item) async {
-  if (app.libraryOf(item).isCard) {
-    await attempt(context, () => app.addCopy(item.id, DateTime.now()));
-    return;
-  }
-  final v = await pick(context, 'Add another copy', const {'wanted': 'I wanted a second copy', 'accident': 'Bought by accident'}, item.duplicate);
-  if (v == null || !context.mounted) return;
-  await attempt(context, () async {
+/// Ask before adding a second copy, and note whether it was meant. Returns false if nothing was added.
+Future<bool> addAnother(BuildContext context, AppState app, Item item) async {
+  if (app.libraryOf(item).isCard) return attempt(context, () => app.addCopy(item.id, DateTime.now()));
+  final n = item.copyCount;
+  final v = await showDialog<String>(
+    context: context,
+    builder: (c) => AlertDialog(
+      title: const Text('You already own this', style: TextStyle(fontSize: 18)),
+      content: Text('${item.heading}\n\nYou have ${n == 1 ? '1 copy' : '$n copies'}. Add another one?', style: const TextStyle(fontSize: 16)),
+      actions: [
+        TextButton(onPressed: () => Navigator.pop(c), child: const Text('Don’t add')),
+        TextButton(onPressed: () => Navigator.pop(c, 'accident'), child: const Text('Add, by accident')),
+        TextButton(onPressed: () => Navigator.pop(c, 'wanted'), child: const Text('Add, on purpose')),
+      ],
+    ),
+  );
+  if (v == null || !context.mounted) return false;
+  return attempt(context, () async {
     await app.addCopy(item.id, DateTime.now());
     await app.edit(item.id, {'duplicate': v});
   });

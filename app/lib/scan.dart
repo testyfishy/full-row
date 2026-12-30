@@ -52,8 +52,8 @@ class _BarcodeScanState extends State<BarcodeScan> {
         );
   final results = <ScanResult>[];
   final busy = <String>{};
-  String last = '';
-  DateTime lastAt = DateTime(0), on = DateTime.now();
+  final seen = <String, DateTime>{}; // when the camera last had each barcode in view
+  DateTime on = DateTime.now();
   bool add = true;
 
   @override
@@ -80,15 +80,23 @@ class _BarcodeScanState extends State<BarcodeScan> {
     super.dispose();
   }
 
-  Future<void> handle(String code) async {
-    // The camera reports the same barcode many times a second.
-    if (code == last && DateTime.now().difference(lastAt).inSeconds < 4 || busy.contains(code)) return;
-    last = code;
-    lastAt = DateTime.now();
+  Future<void> handle(String code, {bool typed = false}) async {
+    // The camera reports the same barcode many times a second. It counts again only after it was out of view.
+    final now = DateTime.now(), before = seen[code];
+    seen[code] = now;
+    if (!typed && before != null && now.difference(before).inSeconds < 3 || busy.contains(code)) return;
     if (code.startsWith(RegExp('19[12]')) && code.length == 13) return; // price code on Japanese books
     HapticFeedback.mediumImpact();
-    setState(() => busy.add(code));
     final app = AppScope.of(context);
+    // One line for each barcode. What was added a moment ago is not "already owned".
+    final at = results.indexWhere((r) => AppState.ean(r.code) == AppState.ean(code));
+    if (at >= 0) {
+      final r = results[at];
+      final fresh = const ['added', 'linked', 'copied'].contains(r.result) && app.items.any((i) => i.id == r.item?.id);
+      setState(() => results.removeAt(at));
+      if (fresh || r.result == 'queued') return setState(() => results.insert(0, r));
+    }
+    setState(() => busy.add(code));
     try {
       final r = await app.scan(code, library: widget.library, on: on, add: add);
       if (r.result == 'owned') HapticFeedback.heavyImpact();
@@ -242,6 +250,11 @@ class _BarcodeScanState extends State<BarcodeScan> {
                       same: () => settle(r, () => app.link(r.code, r.item!.id)),
                       add: add || r.result == 'check' ? () => settle(r, () => app.scan(r.code, library: widget.library, on: on, ask: false)) : null,
                       match: () => match(r),
+                      copy: () async {
+                        if (await addAnother(context, app, r.item!) && mounted) {
+                          setState(() => results[results.indexOf(r)] = ScanResult(r.code, 'copied', item: app.owned(r.code) ?? r.item));
+                        }
+                      },
                     );
                   },
                 ),
@@ -304,14 +317,14 @@ class _BarcodeScanState extends State<BarcodeScan> {
         ],
       ),
     );
-    if (v != null && v.trim().isNotEmpty) await handle(v.trim());
+    if (v != null && v.trim().isNotEmpty) await handle(v.trim(), typed: true);
   }
 }
 
 class _ResultRow extends StatelessWidget {
-  const _ResultRow(this.r, {required this.same, required this.add, required this.match});
+  const _ResultRow(this.r, {required this.same, required this.add, required this.match, required this.copy});
   final ScanResult r;
-  final VoidCallback same, match;
+  final VoidCallback same, match, copy;
   final VoidCallback? add;
   @override
   Widget build(BuildContext context) {
@@ -319,12 +332,17 @@ class _ResultRow extends StatelessWidget {
     final look = Look.of(context);
     final warn = look.warn;
     final (icon, text, color) = switch (r.result) {
-      'added' => (Icons.check_circle, 'Added', look.dark ? const Color(0xFF6FCF97) : const Color(0xFF1E7F45)),
-      'owned' => (Icons.error, 'Already own this', warn),
+      'added' => (
+        Icons.check_circle,
+        'Added${r.item == null ? '' : ' to ${app.libraryOf(r.item!).name}'}',
+        look.dark ? const Color(0xFF6FCF97) : const Color(0xFF1E7F45),
+      ),
+      'owned' => (Icons.error, 'You already own this. Nothing was added', warn),
       'review' => (Icons.help, 'Saved. Needs a title', warn),
       'found' => (Icons.radio_button_unchecked, 'You don’t own this', look.accent),
       'twin' => (Icons.help, 'You own “${r.similar}” with another barcode. Is this it?', warn),
       'check' => (Icons.help, r.note.isNotEmpty ? 'Not sure. ${r.note}' : '${_edition(r.edition)}. Add it?', warn),
+      'copied' => (Icons.check_circle, 'Copy added. You have ${r.item!.copyCount}', look.dark ? const Color(0xFF6FCF97) : const Color(0xFF1E7F45)),
       'linked' => (Icons.check_circle, 'Matched. Barcode saved', look.dark ? const Color(0xFF6FCF97) : const Color(0xFF1E7F45)),
       'queued' => (Icons.schedule, 'Saved. Will add when online', look.dim),
       'not_found' => (Icons.help, 'You don’t own this. No match found', look.dim),
@@ -396,10 +414,7 @@ class _ResultRow extends StatelessWidget {
               ),
             ),
             if (r.result == 'owned' && item != null)
-              TextButton(
-                onPressed: () => addAnother(context, app, item),
-                child: Text('Add copy', style: TextStyle(color: look.accent, fontSize: 15)),
-              )
+              button('Add copy', copy)
             else if (r.result == 'check' && add != null)
               button('Add', add!)
             else if (r.result == 'review' || r.result == 'not_found')

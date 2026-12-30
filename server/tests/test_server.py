@@ -782,3 +782,19 @@ def test_every_barcode_leaves_a_line_in_the_log(api, journal):
     r = problems.triage()
     assert [b["result"] for b in r["barcodes"]] == ["review", "owned", "added"] and not r["problems"]
     assert r["barcodes"][-1]["code"] == MANGA and "Demon Slayer" in r["barcodes"][-1]["title"]
+
+
+def test_a_book_goes_where_the_rest_of_its_series_is(api, monkeypatch):
+    def plain(title, publisher):
+        return dict(lookup._book(title, publisher=publisher), source="Open Library")
+    manga, novels = lib(api, "Manga"), lib(api, "Light Novels")
+    for n in range(1, 7):
+        api.post("/api/items", json={"library_id": manga, "title": f"Initial D Omnibus {n}", "series": "Initial D Omnibus", "volume": n, "publisher": "Kodansha Comics"})
+    api.post("/api/items", json={"library_id": manga, "title": "Solo Leveling 1", "series": "Solo Leveling", "volume": 1, "publisher": "Yen Press"})
+    api.post("/api/items", json={"library_id": novels, "title": "Solo Leveling 1", "series": "Solo Leveling", "volume": 1, "publisher": "Yen On"})
+    where = {}
+    for code, d in (("9798888776049", plain("Initial D Omnibus 12", "Kodansha Comics")), ("9780316399159", plain("Solo Leveling, Vol. 2", "Yen On")),
+                    ("9781935429234", plain("Something New 1", "Kodansha Comics")), ("9781591169031", plain("A Memoir", "Knopf"))):
+        monkeypatch.setattr(lookup, "by_code", lambda con, c, hint="", d=d: (dict(d), False))
+        where[d["title"]] = api.post("/api/scan", json={"code": code, "ask": True}).json()["item"]["library_id"]
+    assert where == {"Initial D Omnibus 12": manga, "Solo Leveling, Vol. 2": novels, "Something New 1": manga, "A Memoir": lib(api, "Books")}

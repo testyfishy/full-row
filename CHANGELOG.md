@@ -1,7 +1,11 @@
 # Changelog
 
-## 1.7.1 (server only)
+## 1.7.1
 
+- A book goes to the library that holds the rest of its series, or nearly everything from its publisher, when the lookup only says "book"
+- Adding a copy of something you own asks first, and says how many you have
+- One line for each barcode in the scan list. Holding a book in view too long no longer lists it again as already owned
+- The scan list says which library something was added to
 - With the problem log on, each barcode scanned leaves a line saying what it was taken for
 
 ## 1.7.0

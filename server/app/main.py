@@ -204,6 +204,18 @@ def route(con, kind: str) -> dict:
         (x for x in libs if x["format"] == db.KINDS[kind]), libs[0])
 
 
+def home_for(con, d: dict) -> dict:
+    """The library this belongs in. A source often says only "book", and then the shelves here know better:
+    where the rest of the series is, else where nearly everything from that publisher is."""
+    if d["kind"] == "book":
+        for where, value in (("series<>'' AND family(series)=?", db.family(d["series"] or "")), ("publisher<>'' AND family(publisher)=?", db.family(d["publisher"] or ""))):
+            rows = con.execute(f"""SELECT library_id, count(*) AS n, sum(family(publisher)=?) AS same FROM items i JOIN libraries l ON l.id=i.library_id
+                                   WHERE l.format='print' AND {where} GROUP BY library_id ORDER BY same DESC, n DESC""", (db.family(d["publisher"] or ""), value)).fetchall() if value else []
+            if rows and (where.startswith("series") or rows[0]["n"] >= 5 and rows[0]["n"] >= .8 * sum(r["n"] for r in rows)):
+                return next(x for x in libraries(con) if x["id"] == rows[0]["library_id"])
+    return route(con, d["kind"])
+
+
 def hint(lib: dict | None) -> str:
     """What the lookup should expect when the person already picked a library."""
     if not lib:
@@ -551,8 +563,7 @@ def look_up(body: ScanIn) -> dict:
         # Picking a library beats guessing. If it was removed meanwhile, guess after all.
         chosen = next((x for x in libraries(con) if x["id"] == body.library), None)
         details, busy = lookup.by_code(con, code, hint(chosen))
-        kind = details["kind"] if details else guess(code)
-        home_id = (chosen or route(con, kind))["id"]
+        home_id = (chosen or (home_for(con, details) if details else route(con, guess(code))))["id"]
     if codes.is_card(code) and not details and not busy:
         return {"result": "no_card", "code": code}  # a mistyped number, so there is nothing to keep
     near, edition = None, codes.edition(code)
@@ -661,7 +672,7 @@ def fill(item_id: str) -> tuple[bool, bool]:
             cols |= {"needs_review": 0, "updated_at": db.now()}
             # It may have been put in a library by guesswork. If so, now it can go to the right one.
             if full(con, item_id)["library_id"] == route(con, guess(code["code"]))["id"]:
-                cols["library_id"] = route(con, details["kind"])["id"]
+                cols["library_id"] = home_for(con, details)["id"]
             con.execute(f"UPDATE items SET {','.join(f'{k}=?' for k in cols)} WHERE id=? AND needs_review=1", [*cols.values(), item_id])
     if details:
         save_cover(item_id)
@@ -928,7 +939,7 @@ def cards_add(body: CardsIn, later: BackgroundTasks):
                 if hit:
                     item_id = hit["item_id"]
                 else:
-                    item_id = insert(con, details, (chosen or route(con, details["kind"]))["id"], code, on, completeness=c.condition)
+                    item_id = insert(con, details, (chosen or home_for(con, details))["id"], code, on, completeness=c.condition)
                     new.append(code)
                     left -= 1
                 for _ in range(left):

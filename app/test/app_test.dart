@@ -459,6 +459,22 @@ void main() {
           Object reply = {};
           if (r.url.path == '/api/items/Frieren2/barcodes') {
             reply = {...item('Frieren2', 'Frieren 2', code: body['code'])};
+          } else if (r.url.path == '/api/items/Frieren1/copies') {
+            reply = {
+              ...item('Frieren1', 'Frieren 1', code: '9781974725762'),
+              'copies': [
+                {'id': 'x', 'acquired_on': ''},
+                {'id': 'y', 'acquired_on': ''},
+              ],
+            };
+          } else if (r.url.path == '/api/items/Frieren1') {
+            reply = {
+              ...item('Frieren1', 'Frieren 1', code: '9781974725762'),
+              'copies': [
+                {'id': 'x', 'acquired_on': ''},
+                {'id': 'y', 'acquired_on': ''},
+              ],
+            };
           } else if (r.url.path == '/api/scan') {
             reply = switch (body['code']) {
               '9781591169031' => {
@@ -514,8 +530,26 @@ void main() {
       expect(find.text('Spanish edition. Add it?'), findsOneWidget);
       await tester.tap(find.text('Add'));
       await settle();
-      expect(find.text('Added'), findsOneWidget);
+      expect(find.text('Added to Manga'), findsOneWidget);
+      await type('9789875623606'); // the same one again is still one line, and not "already owned"
+      expect(find.text('Added to Manga'), findsOneWidget);
+      expect(find.textContaining('You already own this'), findsNothing);
       expect(sent.last, '/api/scan 9789875623606 false');
+
+      await type('9781974725762');
+      expect(find.text('You already own this. Nothing was added'), findsOneWidget);
+      await tester.tap(find.text('Add copy'));
+      await settle();
+      expect(find.textContaining('You have 1 copy. Add another one?'), findsOneWidget);
+      await tester.tap(find.text('Don’t add'));
+      await settle();
+      expect(sent.any((s) => s.contains('/copies')), isFalse);
+      await tester.tap(find.text('Add copy'));
+      await settle();
+      await tester.tap(find.text('Add, on purpose'));
+      await settle();
+      expect(sent.any((s) => s.contains('/copies')), isTrue);
+      expect(find.text('Copy added. You have 2'), findsOneWidget);
 
       await type('045496590420');
       expect(app.items.any((i) => i.id == 'odd'), isTrue);

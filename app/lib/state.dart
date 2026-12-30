@@ -30,7 +30,7 @@ class ApiError implements Exception {
 class ScanResult {
   ScanResult(this.code, this.result, {this.item, this.title = '', this.similar = '', this.edition = '', this.note = ''});
   final String code;
-  final String result; // added, owned, review, found, not_found, queued, not_a_product, twin, check, linked
+  final String result; // added, owned, review, found, not_found, queued, not_a_product, twin, check, linked, copied
   final Item? item;
   final String title;
   final String similar; // something already owned that may be the same thing
