@@ -1,9 +1,12 @@
 import 'package:material_ui/material_ui.dart';
 
+import 'buy.dart';
 import 'main.dart';
+import 'many.dart';
 import 'model.dart';
 import 'series.dart';
 import 'shelf.dart';
+import 'shelves.dart';
 import 'arrange.dart';
 import 'state.dart';
 import 'ui.dart';
@@ -16,9 +19,19 @@ class LibraryScreen extends StatelessWidget {
     final app = AppScope.of(context);
     if (app.openSeries != null) return const SeriesScreen();
     if (app.showDuplicates) return const DuplicatesScreen();
+    if (app.extra.isNotEmpty) {
+      return switch (app.extra) {
+        'releases' => const ReleasesScreen(),
+        'shopping' => const ShoppingScreen(),
+        'shelves' => const ShelvesScreen(),
+        final shelf => PlaceScreen(shelf.substring(6)),
+      };
+    }
     return Column(
       children: [
-        if (app.searching)
+        if (app.picking)
+          PickBar(() => app.searching || !app.grouped ? app.visible : [for (final s in app.visibleSeries) ...s.items])
+        else if (app.searching)
           const _SearchBar()
         else if (app.inside)
           const _LibraryBar()
@@ -180,6 +193,27 @@ class LibrariesView extends StatelessWidget {
     final app = AppScope.of(context);
     final look = Look.of(context);
     final review = app.items.where((i) => i.needsReview).length;
+    Widget line(IconData icon, String name, int count, void Function() open) => InkWell(
+      onTap: () => app.go(open),
+      child: Container(
+        constraints: const BoxConstraints(minHeight: 52),
+        padding: const EdgeInsets.symmetric(horizontal: 16),
+        decoration: BoxDecoration(
+          color: look.row,
+          border: Border(bottom: BorderSide(color: look.line)),
+        ),
+        child: Row(
+          children: [
+            Icon(icon, color: look.dim, size: 26),
+            const SizedBox(width: 14),
+            Expanded(child: Text(name, style: const TextStyle(fontSize: 17))),
+            Text(count == 0 ? '' : '$count', style: TextStyle(fontSize: 17, color: look.dim)),
+            const SizedBox(width: 4),
+            Icon(Icons.chevron_right, color: look.dim, size: 22),
+          ],
+        ),
+      ),
+    );
     return ListView(
       padding: const EdgeInsets.only(bottom: 34),
       children: [
@@ -192,6 +226,7 @@ class LibrariesView extends StatelessWidget {
               app.query = 'unknown item';
             }),
           ),
+        if (app.libraries.isNotEmpty) const _Shortcuts(),
         for (final l in app.libraries)
           InkWell(
             onTap: () => app.openLibrary(l),
@@ -225,27 +260,7 @@ class LibrariesView extends StatelessWidget {
             ),
           ),
         if (app.defaults['duplicates'] == true && app.duplicates.isNotEmpty)
-          InkWell(
-            onTap: () => app.go(() => app.showDuplicates = true),
-            child: Container(
-              constraints: const BoxConstraints(minHeight: 56),
-              padding: const EdgeInsets.symmetric(horizontal: 16),
-              decoration: BoxDecoration(
-                color: look.row,
-                border: Border(bottom: BorderSide(color: look.line)),
-              ),
-              child: Row(
-                children: [
-                  Icon(Icons.copy_all_outlined, color: look.dim, size: 26),
-                  const SizedBox(width: 14),
-                  const Expanded(child: Text('Duplicates', style: TextStyle(fontSize: 17))),
-                  Text('${app.duplicates.length}', style: TextStyle(fontSize: 17, color: look.dim)),
-                  const SizedBox(width: 4),
-                  Icon(Icons.chevron_right, color: look.dim, size: 22),
-                ],
-              ),
-            ),
-          ),
+          line(Icons.copy_all_outlined, 'Duplicates', app.duplicates.length, () => app.showDuplicates = true),
         if (app.libraries.isEmpty)
           Padding(
             padding: const EdgeInsets.all(24),
@@ -267,6 +282,71 @@ class LibrariesView extends StatelessWidget {
     if (l.isHardware) return platforms;
     if (!l.isPrint) return '$platforms, $done';
     return l.view == 'series' ? '${app.seriesCount(l)} series, $done' : done;
+  }
+}
+
+/// Lists that go across the libraries, side by side so they take one line.
+class _Shortcuts extends StatelessWidget {
+  const _Shortcuts();
+  @override
+  Widget build(BuildContext context) {
+    final app = AppScope.of(context), look = Look.of(context), d = app.defaults, books = app.libraries.any((l) => l.isPrint);
+    final all = [
+      if (books && d['releasesLine'] == true) (Icons.calendar_month_outlined, 'Releases', 'releases', app.releases.coming.length),
+      if (books && d['shoppingLine'] == true) (Icons.shopping_cart_outlined, 'Shopping list', 'shopping', app.wants.length),
+      if (d['shelvesLine'] == true) (Icons.shelves, 'Shelves', 'shelves', app.places.length),
+    ];
+    if (all.isEmpty) return const SizedBox();
+    return Container(
+      color: look.row,
+      padding: const EdgeInsets.fromLTRB(8, 8, 8, 8),
+      child: Row(
+        children: [
+          for (final (icon, name, to, count) in all)
+            Expanded(
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 4),
+                child: Semantics(
+                  button: true,
+                  child: InkWell(
+                    borderRadius: BorderRadius.circular(10),
+                    onTap: () => app.go(() => app.extra = to),
+                    child: Ink(
+                      padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 6),
+                      decoration: BoxDecoration(
+                        border: Border.all(color: look.line),
+                        borderRadius: BorderRadius.circular(10),
+                      ),
+                      child: Column(
+                        children: [
+                          Row(
+                            mainAxisAlignment: MainAxisAlignment.center,
+                            children: [
+                              Icon(icon, color: look.accent, size: 22),
+                              if (count > 0)
+                                Padding(
+                                  padding: const EdgeInsets.only(left: 6),
+                                  child: Text('$count', style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600)),
+                                ),
+                            ],
+                          ),
+                          const SizedBox(height: 2),
+                          Text(
+                            name,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(fontSize: 13, color: look.dim),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+        ],
+      ),
+    );
   }
 }
 
@@ -308,7 +388,9 @@ class _Results extends StatelessWidget {
         name,
         list.length,
         (k) => list[k],
-        (k) => app.select(list[k].id),
+        (k) => app.picking ? app.pick([list[k]]) : app.select(list[k].id),
+        onHold: (k) => app.pick([list[k]]),
+        ticked: (k) => app.picking ? app.picked.contains(list[k].id) : null,
         size: size,
         chosen: (k) => app.selectedId == list[k].id,
         letter: under,
@@ -318,7 +400,14 @@ class _Results extends StatelessWidget {
       final i = list[k];
       if (shape != 'compact') return ItemRow(i, detailed: shape == 'details', size: size);
       final facts = [if (i.isCard) i.number, i.platform, if (i.status != 'unread') app.library.status(i.status)];
-      return LineRow(i.heading, facts.where((f) => f.isNotEmpty).join(', '), () => app.select(i.id), on: app.selectedId == i.id);
+      return LineRow(
+        i.heading,
+        facts.where((f) => f.isNotEmpty).join(', '),
+        () => app.picking ? app.pick([i]) : app.select(i.id),
+        onHold: () => app.pick([i]),
+        ticked: app.picking ? app.picked.contains(i.id) : null,
+        on: app.selectedId == i.id,
+      );
     });
   }
 }
@@ -355,7 +444,9 @@ class SeriesView extends StatelessWidget {
     final looking = app.paneAlways && Pane.of(context);
     bool chosen(Series s) => looking && app.selectedId == null && app.previewed == s.name;
     void open(Series s) {
-      if (looking && !chosen(s)) {
+      if (app.picking) {
+        app.pick(s.items);
+      } else if (looking && !chosen(s)) {
         app.go(() {
           app.previewed = s.name;
           app.selectedId = app.detail = null;
@@ -365,6 +456,7 @@ class SeriesView extends StatelessWidget {
       }
     }
 
+    bool? ticked(Series s) => app.picking ? s.items.every((i) => app.picked.contains(i.id)) : null;
     String count(Series s) {
       final set = app.library.isCard ? app.progress(s) : null;
       return set == null ? plural(s.items.length, app.library.noun) : '${set.have} of ${set.of}';
@@ -378,18 +470,28 @@ class SeriesView extends StatelessWidget {
         list.length,
         (k) => list[k].face,
         (k) => open(list[k]),
+        onHold: (k) => app.pick(list[k].items),
+        ticked: (k) => ticked(list[k]),
         size: size,
         grouped: true,
         badge: app.defaults['counts'] == true ? (k) => '${list[k].items.length}' : null,
-        lacks: app.defaults['lacks'] == true && app.library.isPrint ? (k) => app.lacking(list[k]).length : null,
+        lacks: app.defaults['lacks'] == true && app.library.isPrint ? (k) => app.toBuy(list[k]).length : null,
         chosen: (k) => chosen(list[k]),
         letter: under,
       );
     }
     return Shelf(name, list.length, columns: (w) => lineColumns(w, size), letter: under, (context, k, _) {
-      final s = list[k], lacking = app.lacking(s);
+      final s = list[k], lacking = app.toBuy(s);
       if (shape == 'compact') {
-        return LineRow(s.name, count(s), () => open(s), on: chosen(s), warn: lacking.isEmpty ? '' : '${lacking.length} missing');
+        return LineRow(
+          s.name,
+          count(s),
+          () => open(s),
+          onHold: () => app.pick(s.items),
+          ticked: ticked(s),
+          on: chosen(s),
+          warn: lacking.isEmpty ? '' : '${lacking.length} missing',
+        );
       }
       final set = app.library.isCard ? app.progress(s) : null, first = s.items.first;
       final due = app.newer(s).where((l) => !l.out).firstOrNull;
@@ -399,6 +501,8 @@ class SeriesView extends StatelessWidget {
         oneLine: shape == 'details',
         on: chosen(s),
         onTap: () => open(s),
+        onHold: () => app.pick(s.items),
+        ticked: ticked(s),
         lines: [
           if (!app.library.isCard)
             fact(context, shape == 'details' ? [first.creators, first.publisher].where((t) => t.isNotEmpty).join(', ') : first.creators, size: 14),

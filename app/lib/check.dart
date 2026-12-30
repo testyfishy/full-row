@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:material_ui/material_ui.dart';
 
+import 'box.dart';
 import 'cover.dart';
 import 'detail.dart';
 import 'main.dart';
@@ -140,6 +141,7 @@ class _CheckPageState extends State<CheckPage> {
               ),
               for (final (key, icon, text) in [
                 if (!l.isCard) ('cover', Icons.image_outlined, 'Change the cover'),
+                if (l.isPrint && !item.inBox) ('box', Icons.inventory_2_outlined, 'It is a box set'),
                 if (!l.isCard) ('match', Icons.search, 'Find the right match'),
                 ('edit', Icons.edit_outlined, 'Edit details'),
                 if (!fixed) ('fine', Icons.check, 'It is right as it is'),
@@ -160,6 +162,9 @@ class _CheckPageState extends State<CheckPage> {
         await settle(() => state.call('POST', '/api/items/${item.id}/fine'));
       case 'cover':
         await changeCover(context, state, item);
+        if (mounted) await ask();
+      case 'box':
+        await askInside(context, state, item);
         if (mounted) await ask();
       case 'edit':
         await showDialog<void>(context: context, builder: (_) => EditDialog(state, item));

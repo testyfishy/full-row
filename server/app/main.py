@@ -16,6 +16,7 @@ from datetime import date, datetime, timezone
 from io import BytesIO
 from itertools import repeat
 from pathlib import Path
+from typing import Literal
 
 import httpx
 from fastapi import BackgroundTasks, FastAPI, HTTPException, Request, Response
@@ -25,7 +26,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from PIL import Image, ImageOps
 from pydantic import BaseModel, Field
 
-from . import backup, cards, codes, covers, db, keys, lookup, problems, signin
+from . import backup, cards, codes, covers, db, keys, lookup, problems, sheet, signin
 from .gate import Gate
 
 TOKEN = os.environ.get("API_TOKEN", "")
@@ -100,6 +101,7 @@ class ItemIn(BaseModel):
     duplicate: str | None = None
     number: str | None = None
     finish: str | None = None
+    labels: str | None = Field(None, max_length=600)
     cover_url: str | None = None
     code: str | None = None
     isbn: str | None = None  # of the book it was matched with, which may differ from the barcode on it
@@ -172,6 +174,10 @@ TEXTS = {k for k, f in ItemIn.model_fields.items() if f.annotation == str | None
 TRUSTED = "UPCitemdb"  # shop pictures come from many hosts, so accept any from this source
 
 
+def tagged(text: str | None) -> list[str]:
+    return list(dict.fromkeys(t for p in (text or "").split(",") if (t := " ".join(p.split()))))
+
+
 def check(body) -> dict:
     data = body.model_dump(exclude_unset=True, mode="json")
     for key, allowed in (("format", db.FORMATS), ("view", db.VIEWS), ("status", db.STATUSES), ("completeness", db.COMPLETENESS), ("duplicate", db.DUPLICATE)):
@@ -182,6 +188,8 @@ def check(body) -> dict:
             raise HTTPException(422, f"{key} cannot be empty")
     for key in TEXTS & data.keys():
         data[key] = data[key] or ""  # an empty text is stored as one, so searches still see the item
+    if "labels" in data:
+        data["labels"] = ", ".join(tagged(data["labels"]))
     return data
 
 
@@ -257,6 +265,10 @@ def insert(con, details: dict, library_id: str, code="", on=None, **copy) -> str
     con.execute(f"INSERT INTO items({','.join(cols)}) VALUES({','.join('?' * len(cols))})", list(cols.values()))
     if code:
         con.execute("INSERT INTO barcodes VALUES(?,?)", (code, item_id))
+    if cols.get("series") and not copy.get("location"):  # where the rest of the series is, if that is one place
+        there = con.execute("SELECT DISTINCT location FROM copies c JOIN items i ON i.id=c.item_id WHERE i.library_id=? AND i.series=? AND i.id<>?",
+                            (library_id, cols["series"], item_id)).fetchall()
+        copy["location"] = there[0]["location"] if len(there) == 1 else None
     add_copy(con, item_id, on or date.today().isoformat(), **copy)
     return item_id
 
@@ -388,17 +400,20 @@ def summary():
         for r in con.execute("SELECT code, body FROM lookup_cache WHERE code LIKE 'newer:%' AND body<>'[]'"):
             _, home, name = r["code"].split(":", 2)
             later.setdefault(home, {})[name] = json.loads(r["body"])
+        wants = wanted(con)
+        spots = places(con)
         look: dict[str, int] = {}
         for r in con.execute(CHECKED):
             if doubts(r):
                 look[r["library_id"]] = look.get(r["library_id"], 0) + 1
-    return dict(libraries=[{**x, "count": counts.get(x["id"], 0)} for x in libs], needs_review=review, duplicates=twice, newer=later, look=look,
+    return dict(libraries=[{**x, "count": counts.get(x["id"], 0)} for x in libs], needs_review=review, duplicates=twice, newer=later, look=look, wants=wants, places=spots,
                 keys=keys.status(), backup=backup.state(), log=problems.ON,
                 backups=[dict(name=f.name, bytes=f.stat().st_size) for f in backup.files()[:10]])
 
 
 ROW = """id,library_id,title,subtitle,series,volume,creators,publisher,platform,released,pages,cover,needs_review,
-            status,rating,started_on,finished_on,tags,duplicate,number,finish,created_at,updated_at,
+            status,rating,started_on,finished_on,tags,duplicate,number,finish,labels,box,holds,created_at,updated_at,
+            (SELECT group_concat(DISTINCT location) FROM copies c WHERE c.item_id=items.id AND location<>'') places,
             (SELECT group_concat(code,' ') FROM barcodes b WHERE b.item_id=items.id) barcodes,
             (SELECT count(*) FROM copies c WHERE c.item_id=items.id) copies,
             (SELECT max(acquired_on) FROM copies c WHERE c.item_id=items.id) acquired_on,
@@ -465,10 +480,12 @@ def create(body: ItemIn):
         if code and (hit := con.execute("SELECT item_id FROM barcodes WHERE code=?", (code,)).fetchone()):
             raise HTTPException(409, f"That barcode already belongs to an item ({hit['item_id']})")
         item_id = insert(con, {"source": "Manual", **data}, data["library_id"], code, on)
+        inside = unpack(con, item_id)
     for number in dict.fromkeys((code, isbn)):
         if codes.is_isbn(number) and not data.get("cover_url") and not item(item_id)["cover_url"]:
             cover_from(item_id, number)
     save_cover(item_id)
+    dress(inside)
     return item(item_id)
 
 
@@ -592,24 +609,27 @@ def set_cover(item_id: str, body: CoverIn):
     return item(item_id)
 
 
+def change(con, item_id: str, data: dict) -> None:
+    """Marking something as reading or finished fills in the date unless one was given."""
+    cur, today = full(con, item_id), date.today().isoformat()
+    if data.get("status") == "in_progress" and not cur["started_on"]:
+        data.setdefault("started_on", today)
+    if data.get("status") == "done" and cur["status"] != "done":
+        data.setdefault("finished_on", today)
+    data["updated_at"] = db.now()
+    con.execute(f"UPDATE items SET {','.join(f'{k}=?' for k in data)} WHERE id=?", [*data.values(), item_id])
+
+
 @app.patch("/api/items/{item_id}")
 def update(item_id: str, body: ItemIn):
     data = check(body)
     code = data.pop("code", None)
     data.pop("isbn", None)
     data.pop("acquired_on", None)
-    today = date.today().isoformat()
     with db.session() as con:
-        cur = full(con, item_id)
         if "library_id" in data:
             library(con, data["library_id"])
-        # Marking something as reading or finished fills in the date unless one was given.
-        if data.get("status") == "in_progress" and not cur["started_on"]:
-            data.setdefault("started_on", today)
-        if data.get("status") == "done" and cur["status"] != "done":
-            data.setdefault("finished_on", today)
-        data["updated_at"] = db.now()
-        con.execute(f"UPDATE items SET {','.join(f'{k}=?' for k in data)} WHERE id=?", [*data.values(), item_id])
+        change(con, item_id, data)
         if code and (code := codes.normalize(code)):
             con.execute("INSERT OR IGNORE INTO barcodes VALUES(?,?)", (code, item_id))
     if data.get("cover_url"):
@@ -620,11 +640,18 @@ def update(item_id: str, body: ItemIn):
 @app.delete("/api/items/{item_id}", status_code=204)
 def delete(item_id: str):
     with db.session() as con:
-        cover = full(con, item_id)["cover"]
-        con.execute("DELETE FROM items WHERE id=?", (item_id,))
-        shared = con.execute("SELECT 1 FROM items WHERE cover=?", (cover,)).fetchone()
-    if cover and not shared:
-        (db.COVERS / cover).unlink(missing_ok=True)
+        full(con, item_id)
+        erase(con, with_boxes(con, [item_id]))
+
+
+def erase(con, ids: list[str]) -> None:
+    """Items, and the covers nothing else uses."""
+    old = {r[0] for i in ids if (r := con.execute("SELECT cover FROM items WHERE id=? AND cover<>''", (i,)).fetchone())}
+    con.executemany("DELETE FROM items WHERE id=?", [(i,) for i in ids])
+    con.commit()
+    for c in old:
+        if not con.execute("SELECT 1 FROM items WHERE cover=?", (c,)).fetchone():
+            (db.COVERS / c).unlink(missing_ok=True)
 
 
 @app.post("/api/items/{item_id}/copies", status_code=201)
@@ -721,7 +748,9 @@ def look_up(body: ScanIn) -> dict:
         if hit := owned(con):
             return hit
         item_id = insert(con, details or dict(title=f"Unknown item {code}", needs_review=1, source=""), home_id, code, on)
+        inside = unpack(con, item_id)
     save_cover(item_id)
+    dress(inside)
     return more | {"result": "added" if details else "review", "item": item(item_id)}
 
 
@@ -794,7 +823,7 @@ def link_barcode(item_id: str, body: CodeIn):
 
 # Matches: is every item what it says it is, with its details and its own cover? ------------------------------------------------
 
-CHECKED = """SELECT i.id, i.library_id, i.title, i.volume, i.cover, i.needs_review, l.format, c.at, c.about, c.saw, c.cover AS seen, c.fault, c.did, c.fine,
+CHECKED = """SELECT i.id, i.library_id, i.title, i.volume, i.cover, i.needs_review, i.box, i.holds, l.format, c.at, c.about, c.saw, c.cover AS seen, c.fault, c.did, c.fine,
              (SELECT group_concat(code,' ') FROM barcodes b WHERE b.item_id=i.id) AS codes
              FROM items i JOIN libraries l ON l.id=i.library_id LEFT JOIN checks c ON c.item_id=i.id"""
 FAULTS = {"page": "The cover looks like a page from inside", "small": "The cover is small and blurry"}
@@ -810,12 +839,14 @@ def doubts(r) -> dict[str, str]:
     out = {}
     if r["needs_review"]:
         out["title:"] = "It has no title yet"
-    if r["format"] == "print" and not r["codes"]:
+    if r["format"] == "print" and BOX.search(r["title"]) and not r["holds"] and not r["box"]:
+        out["box:"] = "It looks like a box set. Say which volumes are inside"
+    if r["format"] == "print" and not r["codes"] and not r["box"]:
         out["code:"] = "It has no barcode, so it was never matched"
     if r["at"] and r["about"] == about(r) and r["format"] == "print" and not r["needs_review"]:
         if r["saw"]:
             out[f"saw:{r['saw']}"] = f"Its barcode belongs to “{r['saw']}”"
-        elif r["saw"] is None and r["codes"]:
+        elif r["saw"] is None and r["codes"] and not r["box"]:
             out[f"unknown:{r['codes']}"] = "No source knows its barcode"
     if not r["cover"]:
         out["cover:"] = "It has no cover"
@@ -1379,8 +1410,206 @@ def move(body: MoveIn):
     with db.session() as con:
         library(con, body.library_id)
         con.executemany("UPDATE items SET library_id=?, updated_at=? WHERE id=?",
-                        [(body.library_id, db.now(), i) for i in body.ids])
+                        [(body.library_id, db.now(), i) for i in with_boxes(con, body.ids)])
     return {"moved": len(body.ids)}
+
+
+# Box sets: one barcode, several volumes. Each volume is an item of its own that knows its box, so counting, reading and missing volumes just work.
+
+BOX = re.compile(r"\bbox(?:ed)? set\b|\bbox$", re.I)
+INSIDE = re.compile(r"\bvol(?:ume)?s?\b\.?\s*(\d{1,3})\s*(?:-|–|—|to|through)\s*(\d{1,3})\b", re.I)
+
+
+def boxed_series(title: str) -> str:
+    """'Solo Leveling, Vol. 1 - 5 B&N Exclusive Comic Box Set' is a box of Solo Leveling."""
+    return re.split(r"[\s,:(–-]*(?:\bvol(?:ume)?s?\b|\b(?:the )?(?:complete|official)?\s*(?:manga|comic|light novel|series)?\s*box(?:ed)? set\b)", title, maxsplit=1, flags=re.I)[0].strip() or title
+
+
+def unpack(con, item_id: str, first=0, last=0, series="") -> list[str]:
+    """Fill a box with its volumes, by what the title says unless told. Returns the new ones. Run again, it only changes what differs."""
+    me = full(con, item_id)
+    if not last:
+        said = INSIDE.search(me["title"])
+        if me["box"] or library(con, me["library_id"])["format"] != "print" or not BOX.search(me["title"]) or not said:
+            return []
+        first, last = int(said[1]), int(said[2])
+    if not 0 < first <= last or last - first >= 200:
+        raise HTTPException(422, "Give the first and the last volume")
+    series = spelled(con, me["library_id"], series.strip() or me["series"] or boxed_series(me["title"]))
+    have = {r["volume"]: r["id"] for r in con.execute("SELECT id, volume FROM items WHERE box=?", (item_id,))}
+    con.execute("UPDATE items SET holds=?, series=?, volume=NULL, needs_review=0, updated_at=? WHERE id=?", (f"{first}-{last}", series, db.now(), item_id))
+    con.executemany("DELETE FROM items WHERE id=?", [(i,) for v, i in have.items() if not first <= (v or 0) <= last])
+    con.execute("UPDATE items SET series=?, title=? || CAST(volume AS INTEGER), updated_at=? WHERE box=? AND series<>?", (series, f"{series}, Vol. ", db.now(), item_id, series))
+    new, copy = [], me["copies"][0] if me["copies"] else {}
+    for n in range(first, last + 1):
+        if n not in have:
+            new.append(insert(con, {k: me[k] for k in ("creators", "publisher", "language")} | dict(title=f"{series}, Vol. {n}", series=series, volume=n, source="Box set"),
+                              me["library_id"], "", copy.get("acquired_on"), location=copy.get("location")))
+    con.executemany("UPDATE items SET box=? WHERE id=?", [(item_id, i) for i in new])
+    return new
+
+
+def dress(ids: list[str]) -> None:
+    """Covers for the volumes of a box: each its own where there is one, else the box's. Goes on by itself."""
+    def work():
+        tend_all(ids)
+        with db.session() as con:
+            for i in ids:
+                con.execute("UPDATE items SET cover=(SELECT cover FROM items p WHERE p.id=items.box), updated_at=? WHERE id=? AND cover='' AND box IN (SELECT id FROM items WHERE cover<>'')", (db.now(), i))
+    if ids:
+        threading.Thread(target=work, daemon=True, name="box").start()
+
+
+def with_boxes(con, ids: list[str]) -> list[str]:
+    """A box goes where its volumes go, once all of them do, and the other way round."""
+    ids = set(ids)
+    for r in con.execute("SELECT box, group_concat(id,' ') AS inside FROM items WHERE box<>'' GROUP BY box").fetchall():
+        inside = set(r["inside"].split())
+        if r["box"] in ids:
+            ids |= inside
+        elif inside <= ids:
+            ids.add(r["box"])
+    return list(ids)
+
+
+class BoxIn(BaseModel):
+    first: int = 0
+    last: int = 0  # 0: it isn't a box set after all
+    series: str = Field("", max_length=300)
+
+
+@app.post("/api/items/{item_id}/box")
+def box(item_id: str, body: BoxIn):
+    with db.session() as con:
+        if full(con, item_id)["box"]:
+            raise HTTPException(422, "This is a volume from a box set, not the box")
+        if body.last:
+            new = unpack(con, item_id, body.first, body.last, body.series)
+        else:
+            new = []
+            con.execute("DELETE FROM items WHERE box=?", (item_id,))
+            con.execute("UPDATE items SET holds='', updated_at=? WHERE id=?", (db.now(), item_id))
+    dress(new)
+    return item(item_id)
+
+
+# Volumes to buy --------------------------------------------------------------------------------------------------------------
+
+class WantIn(BaseModel):
+    library_id: str
+    series: str = Field(min_length=1, max_length=300)
+    volume: int = Field(gt=0, lt=10000)
+    state: Literal["", "want", "ordered"]
+
+
+@app.put("/api/wants")
+def want(body: WantIn):
+    """On the list, ordered, or neither. Sending it twice changes nothing, so the phone can do this with no signal."""
+    with db.session() as con:
+        library(con, body.library_id)
+        key = (body.library_id, db.family(body.series), body.volume)
+        con.execute("DELETE FROM wants WHERE library_id=? AND family=? AND volume=?", key)
+        if body.state:
+            con.execute("INSERT INTO wants(library_id, family, volume, series, state, at) VALUES(?,?,?,?,?,?)", (*key, body.series, body.state, db.now()))
+        return {"wants": wanted(con)}
+
+
+def wanted(con) -> list[dict]:
+    """What is still wanted. Whatever has come in since is taken off."""
+    rows = [dict(r) for r in con.execute("SELECT library_id, family, volume, series, state FROM wants ORDER BY series COLLATE NOCASE, volume")]
+    if not rows:
+        return []
+    here = {(r["library_id"], db.family(r["name"]), int(r["volume"]))
+            for r in con.execute("SELECT library_id, coalesce(nullif(series,''),title) AS name, volume FROM items WHERE volume IS NOT NULL")}
+    in_ = [r for r in rows if (r["library_id"], r["family"], r["volume"]) in here]
+    con.executemany("DELETE FROM wants WHERE library_id=? AND family=? AND volume=?", [(r["library_id"], r["family"], r["volume"]) for r in in_])
+    return [r for r in rows if r not in in_]
+
+
+# Shelves ---------------------------------------------------------------------------------------------------------------------
+
+class PlaceIn(BaseModel):
+    name: str = Field(min_length=1, max_length=80)
+    to: str = Field("", max_length=80)  # its new name
+
+
+def spot(name: str) -> str:
+    return re.sub(r"[\s,]+", " ", name).strip()  # a comma tells two shelves apart
+
+
+def places(con) -> list[str]:
+    names = {r[0] for r in con.execute("SELECT name FROM places UNION SELECT location FROM copies WHERE location<>''")}
+    return sorted(names, key=lambda n: [int(p) if p.isdigit() else p.casefold() for p in re.split(r"(\d+)", n)])  # Shelf 2 before Shelf 10
+
+
+@app.post("/api/places")
+def place_save(body: PlaceIn):
+    """Add one, or give it another name wherever it is used."""
+    name, to = spot(body.name), spot(body.to)
+    with db.session() as con:
+        if not name:
+            raise HTTPException(422, "Give it a name")
+        if to:
+            con.execute("DELETE FROM places WHERE name=?", (name,))
+            con.execute("UPDATE copies SET location=? WHERE location=?", (to, name))
+        con.execute("INSERT OR IGNORE INTO places VALUES(?)", (to or name,))
+        return {"places": places(con)}
+
+
+@app.delete("/api/places")
+def place_remove(name: str):
+    """The things on it stay in the library, on no shelf."""
+    with db.session() as con:
+        con.execute("DELETE FROM places WHERE name=?", (name,))
+        con.execute("UPDATE copies SET location='' WHERE location=?", (name,))
+        return {"places": places(con)}
+
+
+# Several at once -------------------------------------------------------------------------------------------------------------
+
+class ManyIn(BaseModel):
+    ids: list[str] = Field(min_length=1, max_length=5000)
+    library_id: str | None = None
+    series: str | None = Field(None, max_length=300)
+    creators: str | None = Field(None, max_length=300)
+    publisher: str | None = Field(None, max_length=300)
+    status: str | None = None
+    location: str | None = Field(None, max_length=80)
+    tag: list[str] = []
+    untag: list[str] = []
+    delete: bool = False
+
+
+@app.post("/api/items/many")
+def many(body: ManyIn):
+    """The same change to each of them. Only what was filled in changes."""
+    data = check(ItemIn(**body.model_dump(exclude_none=True, include={"library_id", "series", "creators", "publisher", "status"})))
+    with db.session() as con:
+        con.execute("BEGIN IMMEDIATE")
+        if "library_id" in data:
+            library(con, data["library_id"])
+        whole = body.delete or "library_id" in data or body.location is not None
+        ids = [i for i in (with_boxes(con, body.ids) if whole else body.ids) if con.execute("SELECT 1 FROM items WHERE id=?", (i,)).fetchone()]
+        if body.delete:
+            erase(con, ids)
+        else:
+            for i in ids:
+                change(con, i, dict(data))
+                if body.tag or body.untag:
+                    has = tagged(full(con, i)["labels"])
+                    drop = {t.casefold() for x in (body.untag, body.tag) for w in x for t in tagged(w)}
+                    keep = [t for t in has if t.casefold() not in drop] + [t for w in body.tag for t in tagged(w)]
+                    con.execute("UPDATE items SET labels=? WHERE id=?", (", ".join(keep), i))
+            if body.location is not None:
+                con.executemany("UPDATE copies SET location=? WHERE item_id=?", [(spot(body.location), i) for i in ids])
+    return {"changed": len(ids)}
+
+
+@app.get("/api/export.csv")
+def export(library: str = ""):
+    with db.session() as con:
+        text = sheet.write(con, library)
+    return Response(text, media_type="text/csv; charset=utf-8", headers={"Content-Disposition": f'attachment; filename="collection-{date.today()}.csv"'})
 
 
 def store_library(con, library_id: str, data: dict) -> None:

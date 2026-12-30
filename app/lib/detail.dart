@@ -1,9 +1,12 @@
 import 'package:material_ui/material_ui.dart';
 
+import 'box.dart';
 import 'cover.dart';
 import 'main.dart';
+import 'many.dart';
 import 'match.dart';
 import 'model.dart';
+import 'shelves.dart';
 import 'state.dart';
 import 'ui.dart';
 
@@ -48,6 +51,7 @@ class DetailScreen extends StatelessWidget {
               color: look.sheet,
               onSelected: (v) async {
                 if (v == 'copy') await addAnother(context, app, item);
+                if (v == 'box' && context.mounted) await askInside(context, app, item);
                 if (v == 'cover' && context.mounted) await changeCover(context, app, item);
                 if (v == 'match' && context.mounted) {
                   final m = await showDialog<Match>(
@@ -69,7 +73,9 @@ class DetailScreen extends StatelessWidget {
                     context: context,
                     builder: (c) => AlertDialog(
                       title: Text('Delete ${item.heading}?'),
-                      content: const Text('Its dates, notes and copies go too.'),
+                      content: Text(
+                        item.isBox ? 'Volumes ${item.holds} inside it go too, with their dates and notes.' : 'Its dates, notes and copies go too.',
+                      ),
                       actions: [
                         TextButton(onPressed: () => Navigator.pop(c), child: const Text('Keep')),
                         TextButton(
@@ -85,6 +91,7 @@ class DetailScreen extends StatelessWidget {
               itemBuilder: (_) => [
                 if (!library.isCard) const PopupMenuItem(value: 'match', child: Text('Wrong item? Find the right match')),
                 if (!library.isCard) const PopupMenuItem(value: 'cover', child: Text('Change the cover')),
+                if (library.isPrint && !item.inBox && !item.isBox) const PopupMenuItem(value: 'box', child: Text('It is a box set')),
                 const PopupMenuItem(value: 'copy', child: Text('Add another copy')),
                 if (item.needsReview) const PopupMenuItem(value: 'retry', child: Text('Look up again')),
                 const PopupMenuItem(value: 'delete', child: Text('Delete')),
@@ -141,7 +148,10 @@ class DetailScreen extends StatelessWidget {
                   ],
                 ),
               ),
-              if (!library.isHardware && !library.isCard) ...[
+              if (item.isBox) _Row('Volumes inside', item.holds, onTap: () => askInside(context, app, item)),
+              if (item.inBox)
+                if (app.items.where((i) => i.id == item.box).firstOrNull case final box?) BoxLine(box),
+              if (!library.isHardware && !library.isCard && !item.isBox) ...[
                 Container(
                   color: look.row,
                   padding: const EdgeInsets.fromLTRB(16, 0, 16, 14),
@@ -173,22 +183,36 @@ class DetailScreen extends StatelessWidget {
                           },
                   ),
                 _Row(
-                  'Location',
+                  'Shelf',
                   copy?['location'] ?? '',
                   onTap: copy == null
                       ? null
-                      : () => _ask(
-                          context,
-                          'Location',
-                          copy['location'] ?? '',
-                          (v) => attempt(context, () => app.editCopy(copy['id'], {'location': v})),
-                        ),
+                      : () async {
+                          final to = await pickPlace(context, copy['location'] ?? '');
+                          if (to == null || !context.mounted) return;
+                          await attempt(context, () async {
+                            await app.editCopy(copy['id'], {'location': to});
+                            if (to.isNotEmpty && !app.places.contains(to)) await app.savePlace(to);
+                          });
+                        },
                 ),
                 if ((copy?['note'] ?? '') != '') _Row('Note', copy!['note']),
                 if (item.copies.length > 1)
                   _Row('Sold or gave it away?', 'Remove this copy', onTap: () => attempt(context, () => app.removeCopy(copy!['id']))),
               ],
               const _Head('More'),
+              _Row(
+                'Tags',
+                item.labels.join(', '),
+                onTap: () async {
+                  final change = await showDialog<Map<String, dynamic>>(context: context, builder: (_) => LabelDialog(app, [item]));
+                  if (change == null) return;
+                  final off = change['untag'] as List;
+                  save({
+                    'labels': [...item.labels.where((t) => !off.contains(t)), ...change['tag']].join(', '),
+                  });
+                },
+              ),
               _Row('Notes', item.notes, onTap: () => _ask(context, 'Notes', item.notes, (v) => save({'notes': v}), lines: 5)),
               const _Head('Details'),
               if (library.isCard && item.series.isNotEmpty) _Row('Set', item.series),
@@ -240,20 +264,25 @@ class _Row extends StatelessWidget {
           color: look.row,
           border: Border(bottom: BorderSide(color: look.line)),
         ),
-        child: Row(
-          children: [
-            Text(label, style: const TextStyle(fontSize: 16)),
-            const SizedBox(width: 20),
-            Expanded(
-              child: Text(
-                value.isEmpty && onTap != null ? 'Add' : value,
-                textAlign: TextAlign.right,
-                maxLines: 4,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(fontSize: 16, color: value.isEmpty ? look.accent : look.dim),
+        child: LayoutBuilder(
+          builder: (context, room) => Row(
+            children: [
+              ConstrainedBox(
+                constraints: BoxConstraints(maxWidth: room.maxWidth * .6),
+                child: Text(label, style: const TextStyle(fontSize: 16)),
               ),
-            ),
-          ],
+              const SizedBox(width: 20),
+              Expanded(
+                child: Text(
+                  value.isEmpty && onTap != null ? 'Add' : value,
+                  textAlign: TextAlign.right,
+                  maxLines: 4,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(fontSize: 16, color: value.isEmpty ? look.accent : look.dim),
+                ),
+              ),
+            ],
+          ),
         ),
       ),
     );

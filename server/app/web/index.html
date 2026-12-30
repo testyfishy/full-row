@@ -146,12 +146,13 @@ const KEYS={google_books:['Google Books','Better matches for books and manga',{G
 function server(){const b=S.backup||{};
   $('section').innerHTML=`<h1>Server and backups</h1><h2>Backups</h2>
   <table><tbody><tr><td>Last backup</td><td>${b.at?new Date(b.at).toLocaleString('en-US',{dateStyle:'medium',timeStyle:'short'})+`, ${b.items} items`:'None yet'}</td></tr>${b.ok===false?`<tr><td>Problem</td><td class="w">${esc(b.error)}</td></tr>`:''}${b.at&&Date.now()-new Date(b.at)>2*864e5?'<tr><td>Warning</td><td class="w">The last backup is more than two days old</td></tr>':''}<tr><td>Kept</td><td>Every day for 2 weeks, then weekly, then monthly for a year</td></tr></tbody></table>
-  <p><button class="btn" id="bk">Back up now</button> <span class="w" id="bm" role="status"></span></p>
+  <p><button class="btn" id="bk">Back up now</button> <button class="btn plain" id="csv">Download as a spreadsheet</button> <span class="w" id="bm" role="status"></span></p>
   ${S.backups.length?`<table><thead><tr><th>File</th><th class="num">Size</th></tr></thead><tbody>${S.backups.map(f=>`<tr><td>${esc(f.name)}</td><td class="num">${mb(f.bytes)}</td></tr>`).join('')}</tbody></table>`:''}
   <div id="dev"></div><h2>API keys</h2>${Object.entries(KEYS).map(([id,[n,use,f]])=>`<form class="key" data-id="${id}"><b>${n}</b><span class="d">${use}. ${S.keys[id].on?'On, ends in '+esc(S.keys[id].hint):'Not set'}</span>${Object.entries(f).map(([k,l])=>`<input name="${k}" placeholder="${l}" aria-label="${n} ${l}" autocomplete="off" ${k.endsWith('SECRET')?'type="password"':''}>`).join('')}<button class="btn">Check and save</button><span role="status" class="w"></span></form>`).join('')}
   <p class="d">Open Library, openBD, UPCitemdb, Scryfall and TCGdex work without a key.</p>
   <p class="d">Personal Library is free software. Get the <a href="https://github.com/testyfishy/personal-library">source code</a>.</p>`;
   people().catch(x=>{if(x)$('#dev').textContent=x.message});
+  $('#csv').onclick=async()=>{const r=await fetch('/api/export.csv',{headers:{Authorization:'Bearer '+key}});if(!r.ok)return $('#bm').textContent='That didn’t work. Try again.';const a=document.createElement('a');a.href=URL.createObjectURL(await r.blob());a.download='collection.csv';a.click()};
   $('#bk').onclick=async()=>{$('#bk').disabled=true;try{await api('POST','/api/backup');S=await api('GET','/api/summary');server()}catch(x){$('#bm').textContent=x.message;$('#bk').disabled=false}};
   document.querySelectorAll('.key').forEach(f=>f.onsubmit=async e=>{e.preventDefault();const m=f.querySelector('[role=status]');m.textContent='Checking';
     try{S.keys=(await api('PUT','/api/keys/'+f.dataset.id,Object.fromEntries(new FormData(f)))).keys;server()}catch(x){m.textContent=x.message}})}

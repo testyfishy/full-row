@@ -240,6 +240,16 @@ class Item {
   List<Map<String, dynamic>> get copies => json['copies'] is List ? List<Map<String, dynamic>>.from(json['copies']) : const [];
   int get copyCount => json['copies'] is List ? copies.length : (json['copies'] as int? ?? 1);
 
+  /// The person's own labels, such as signed or for sale.
+  List<String> get labels => _s('labels').split(', ').where((t) => t.isNotEmpty).toList();
+  List<String> get places => _s('places').split(',').where((t) => t.isNotEmpty).toList();
+
+  /// A box set has one barcode and [holds] its volumes, as 1-5. Each volume is an item too, and knows its [box].
+  String get box => _s('box');
+  String get holds => _s('holds').replaceAll('-', '–');
+  bool get isBox => holds.isNotEmpty;
+  bool get inBox => box.isNotEmpty;
+
   String get number => _s('number');
   String get finish => _s('finish');
   String get rarity {
@@ -260,7 +270,9 @@ class Item {
   String get sameAs => '$libraryId|${volume == null ? plain(title) : family(group)}|$volume|$platform';
   String get group => series.isEmpty ? title : series;
   String get heading => volume != null && series.isNotEmpty ? '$series, Vol. ${volumeText(volume!)}' : title;
-  String get searchText => '$title $subtitle $series $creators $platform $number $finish $publisher ${_s('tags')} ${_s('barcodes')}'.toLowerCase();
+  String get searchText =>
+      '$title $subtitle $series $creators $platform $number $finish $publisher ${_s('tags')} ${_s('labels')} ${_s('places')} ${_s('barcodes')}'
+          .toLowerCase();
 }
 
 class Series {
@@ -305,10 +317,29 @@ class Later {
     return !day.isAfter(now);
   }
 
+  /// The day, when it is known to the day.
+  DateTime? get day => RegExp(r'^\d{4}-\d\d-\d\d$').hasMatch(released) ? DateTime.tryParse(released) : null;
+
   String get when => switch (released.split('-')) {
     [final y, final m] => '${_months[(int.tryParse(m) ?? 1) - 1]} $y',
     _ => prettyDate(released),
   };
+}
+
+/// A volume to come, or out since the last one here, with the series it belongs to.
+typedef Release = ({Library library, Series series, Later later, String state});
+
+/// Where volumes are bought. The name of the book goes in place of %s.
+const stores = {
+  'amazon': (name: 'Amazon', search: 'https://www.amazon.com/s?k=%s&i=stripbooks'),
+  'bn': (name: 'Barnes & Noble', search: 'https://www.barnesandnoble.com/search?q=%s'),
+};
+
+/// What to search a store for. A novel and its manga share a name, so it says which.
+String shopFor(Library l, String series, int volume) {
+  final name = series.replaceAll(RegExp(r'\s*\((?:light novel|novel|manga|comic|manhwa)\)', caseSensitive: false), '').trim();
+  final kind = l.sorts.contains('light_novel') ? ' light novel' : (l.sorts.contains('manga') ? ' manga' : '');
+  return '$name Vol $volume$kind';
 }
 
 /// "3, 5-7" reads better than a long list of numbers.

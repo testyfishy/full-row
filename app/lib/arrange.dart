@@ -179,6 +179,10 @@ class _Arrange extends StatelessWidget {
               const SizedBox(height: 8),
               choices({for (final p in platforms) p: p}, app.onPlatforms.contains, (k) => flip(app.onPlatforms, k)),
             ],
+            if ({for (final i in app.inLibrary(l)) ...i.labels}.toList()..sort() case final tags when tags.isNotEmpty) ...[
+              head('Tags'),
+              choices({for (final t in tags) t: t}, app.onLabels.contains, (k) => flip(app.onLabels, k)),
+            ],
           ],
           Padding(
             padding: const EdgeInsets.fromLTRB(8, 10, 8, 0),

@@ -349,7 +349,7 @@ class _ResultRow extends StatelessWidget {
     final (icon, text, color) = switch (r.result) {
       'added' => (
         Icons.check_circle,
-        'Added${r.item == null ? '' : ' to ${app.libraryOf(r.item!).name}'}',
+        '${r.item?.isBox ?? false ? 'Box set, volumes ${r.item!.holds}. ' : ''}Added${r.item == null ? '' : ' to ${app.libraryOf(r.item!).name}'}',
         look.dark ? const Color(0xFF6FCF97) : const Color(0xFF1E7F45),
       ),
       'owned' => (Icons.error, 'You already own this. Nothing was added', warn),

@@ -8,6 +8,7 @@ import 'package:material_ui/material_ui.dart';
 
 import 'detail.dart';
 import 'library.dart';
+import 'remind.dart';
 import 'scan.dart';
 import 'series.dart';
 import 'settings.dart';
@@ -18,6 +19,7 @@ import 'ui.dart';
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
   final app = AppState();
+  if (Reminders.possible && !preview) app.reminders = Reminders();
   FlutterError.onError = (d) {
     FlutterError.presentError(d);
     app.journal.error(d.exception, d.stack, '${d.context ?? ''}');
@@ -198,6 +200,8 @@ class _Tab extends StatelessWidget {
           if (on) {
             app.selectedId = app.detail = app.openSeries = null;
             app.showDuplicates = app.searching = app.inside = false;
+            app.extra = '';
+            app.picked.clear();
             app.query = '';
           }
           app.page = '';

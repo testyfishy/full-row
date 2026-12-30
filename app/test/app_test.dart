@@ -6,13 +6,16 @@ import 'package:http/http.dart' show Response;
 import 'package:http/testing.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:local_auth_platform_interface/local_auth_platform_interface.dart';
+import 'package:personal_library/box.dart';
 import 'package:personal_library/cover.dart';
 import 'package:personal_library/detail.dart';
 import 'package:personal_library/library.dart';
 import 'package:personal_library/main.dart';
+import 'package:personal_library/many.dart';
 import 'package:personal_library/match.dart';
 import 'package:personal_library/model.dart';
 import 'package:personal_library/reader.dart';
+import 'package:personal_library/remind.dart';
 import 'package:personal_library/series.dart';
 import 'package:personal_library/shelf.dart';
 import 'package:personal_library/state.dart';
@@ -60,6 +63,38 @@ const magic = '''
 
 Library lib(String id, String name, String format, String view) =>
     Library({'id': id, 'name': name, 'format': format, 'view': view, 'icon': '', 'sorts': []});
+
+/// A box set of two volumes, some things on a shelf, and a shopping list.
+AppState withBox(AppState app) {
+  app.items.addAll([
+    Item({
+      'id': 'box',
+      'library_id': 'm',
+      'title': 'Boxed, Vol. 1-2 Collector Box Set',
+      'series': 'Boxed',
+      'holds': '1-2',
+      'barcodes': '9781975349899',
+    }),
+    for (final n in [1, 2])
+      Item({
+        'id': 'Boxed$n',
+        'library_id': 'm',
+        'title': 'Boxed, Vol. $n',
+        'series': 'Boxed',
+        'volume': n,
+        'box': 'box',
+        'status': 'unread',
+        'labels': 'signed, for sale',
+        'places': 'Shelf 2',
+      }),
+  ]);
+  app.summary['places'] = ['Shelf 2', 'A Rather Long Name For A Box In The Closet'];
+  app.summary['wants'] = [
+    {'library_id': 'm', 'series': 'Frieren', 'family': 'frieren', 'volume': 3, 'state': 'want'},
+    {'library_id': 'm', 'series': 'Frieren', 'family': 'frieren', 'volume': 7, 'state': 'ordered'},
+  ];
+  return app;
+}
 
 AppState state() => AppState()
   ..ready = true
@@ -166,7 +201,7 @@ void main() {
         tester.view.padding = tall ? const FakeViewPadding(top: 59, bottom: 34) : const FakeViewPadding(right: 84, bottom: 34);
         addTearDown(tester.view.reset);
         addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
-        final app = state();
+        final app = withBox(state());
         await tester.pumpWidget(LibraryApp(app));
         for (final go in <void Function()>[
           () => app.openLibrary(app.libraries[0]),
@@ -203,6 +238,22 @@ void main() {
           () => app.selectedId = app.detail = null,
           () => app.showDuplicates = true,
           () => app.showDuplicates = false,
+          () => app.inside = false,
+          for (final e in ['releases', 'shopping', 'shelves', 'shelf:Shelf 2', '']) () => app.extra = e,
+          () => app.defaults['releases'] = 'month',
+          () => app.extra = 'releases',
+          () => app.extra = '',
+          () => app.openLibrary(app.libraries[0]),
+          () => app.picked.addAll(['Frieren1', 'Frieren2']),
+          () => app.views['m'] = 'series covers',
+          () => app.openSeries = 'Frieren',
+          for (final shape in ['covers', 'details', 'compact', 'cards']) () => app.views['m/in'] = shape,
+          () => app.picked.clear(),
+          () => app.enterSeries('Boxed'),
+          for (final shape in ['covers', 'details', 'compact', 'cards']) () => app.views['m/in'] = shape,
+          () => app.select('box'),
+          () => app.select('Boxed1'),
+          () => app.leaveSeries(),
           () => app.tab = 1,
           () => app.tab = 2,
           for (final p in [
@@ -218,6 +269,7 @@ void main() {
             'about',
             'libraries',
             'matches',
+            'buying',
             'match:m',
             'match:c',
           ])
@@ -914,6 +966,204 @@ void main() {
     expect(app.page, 'matches');
   });
 
+  AppState served(AppState app, List<String> sent, {bool online = true}) {
+    final live =
+        AppState(
+            client: MockClient((r) async {
+              if (!online) throw Exception('no signal');
+              if (r.method != 'GET') sent.add('${r.method} ${r.url.path} ${r.body}');
+              return Response(
+                r.url.path == '/api/summary' ? jsonEncode(app.summary) : '{"ok":true}',
+                r.method == 'GET' && r.url.path != '/api/summary' ? 404 : 200,
+              );
+            }),
+          )
+          ..ready = true
+          ..server = app.server
+          ..token = 't'
+          ..libraries = app.libraries
+          ..items = app.items
+          ..summary = app.summary;
+    return live;
+  }
+
+  testWidgets('a missing volume can go on the shopping list, be ordered, and leaves the list when it is here', (tester) async {
+    final sent = <String>[];
+    final app = await open(tester, with_: served(state(), sent));
+    app.enterSeries('Frieren');
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Frieren, Vol. 3'));
+    await tester.pumpAndSettle();
+    expect(find.text('Find it at Amazon'), findsOneWidget);
+    expect(find.text('Find it at Barnes & Noble'), findsOneWidget);
+    await tester.tap(find.text('On my shopping list'));
+    await tester.pumpAndSettle();
+    expect(app.wantState(app.library, 'Frieren', 3), 'want');
+    expect(jsonDecode(sent.single.split('/api/wants ').last), {'library_id': 'm', 'series': 'Frieren', 'volume': 3, 'state': 'want'});
+    await tester.tap(find.text('Ordered'));
+    await tester.pumpAndSettle();
+    await tester.tapAt(const Offset(20, 20)); // away from the sheet
+    await tester.pumpAndSettle();
+    final frieren = app.visibleSeries.firstWhere((s) => s.name == 'Frieren');
+    expect(app.toBuy(frieren), [4, 6]); // what is ordered isn't missing any more
+    expect(find.textContaining('Ordered 3'), findsOneWidget);
+    await tester.tap(find.byTooltip('Put all missing volumes on my shopping list'));
+    await tester.pumpAndSettle();
+    expect([for (final w in app.wants) '${w['volume']} ${w['state']}'], ['3 ordered', '4 want', '6 want']);
+    app.items.add(vol('Frieren', 4));
+    expect(app.wants.map((w) => w['volume']), [3, 6]);
+    app.go(() {
+      app.leaveSeries();
+      app.extra = 'shopping';
+    });
+    await tester.pumpAndSettle();
+    expect(find.text('To buy, 1'), findsOneWidget);
+    expect(find.text('Ordered, 1'), findsOneWidget);
+  });
+
+  testWidgets('the shopping list works with no signal', (tester) async {
+    final app = await open(tester, with_: served(state(), [], online: false));
+    await app.want(app.library, 'Frieren', [3], 'want');
+    expect((app.wants.single['volume'], app.queue.single['path']), (3, '/api/wants'));
+  });
+
+  test('stores are asked for the right book', () {
+    Library l(List<String> sorts) => Library({'id': 'x', 'name': 'x', 'format': 'print', 'view': 'series', 'icon': '', 'sorts': sorts});
+    expect(shopFor(l(['manga']), 'Dandadan', 23), 'Dandadan Vol 23 manga');
+    expect(shopFor(l(['light_novel']), 'The Apothecary Diaries (Light Novel)', 12), 'The Apothecary Diaries Vol 12 light novel');
+    final app = state();
+    expect(app.shops, ['amazon', 'bn']);
+    app.defaults['stores'] = ['bn'];
+    expect(app.shops, ['bn']);
+  });
+
+  testWidgets('releases show as a list or a month', (tester) async {
+    final app = await open(tester, with_: state());
+    final now = DateTime.now(), next = DateTime(now.year, now.month + 1, 12);
+    (app.summary['newer'] as Map)['m'] = {
+      'frieren': [
+        {'volume': 6, 'released': isoDate(now.subtract(const Duration(days: 20))), 'title': '', 'isbn': ''},
+        {'volume': 7, 'released': isoDate(next), 'title': '', 'isbn': ''},
+        {'volume': 8, 'released': '2999-03', 'title': '', 'isbn': ''},
+      ],
+    };
+    final (:coming, :lately) = app.releases;
+    expect([...coming, ...lately].map((r) => r.later.volume), [7, 8, 6]);
+    app.go(() => app.extra = 'releases');
+    await tester.pumpAndSettle();
+    expect(find.text('March 2999'), findsOneWidget);
+    expect(find.text('Frieren, Vol. 6'), findsOneWidget);
+    await tester.tap(find.byTooltip('Show as a month'));
+    await tester.pumpAndSettle();
+    expect(find.text('Frieren, Vol. 7'), findsOneWidget); // it opens on the first month with something in it
+    expect(find.text('Frieren, Vol. 8'), findsNothing);
+    await tester.tap(find.text('12'));
+    await tester.pumpAndSettle();
+    expect(find.text('Frieren, Vol. 7'), findsOneWidget);
+    await tester.tap(find.byTooltip('Next month'));
+    await tester.pumpAndSettle();
+    expect(find.text('Nothing this month'), findsOneWidget);
+  });
+
+  test('reminders are off until asked for, and only for days that are known', () async {
+    SharedPreferences.setMockInitialValues({});
+    final phone = _FakeReminders(), app = state()..reminders = phone;
+    (app.summary['newer'] as Map)['m'] = {
+      'frieren': [
+        {'volume': 7, 'released': '2999-03-09', 'title': '', 'isbn': ''},
+        {'volume': 8, 'released': '2999-05', 'title': '', 'isbn': ''},
+      ],
+    };
+    await app.planReminders();
+    expect(phone.days, isNull);
+    phone.yes = false;
+    expect((await app.remind(true), app.defaults['remind']), (false, false));
+    phone.yes = true;
+    expect((await app.remind(true), app.defaults['remind']), (true, true));
+    expect(phone.days, {
+      DateTime(2999, 3, 9): ['Frieren, Vol. 7'],
+    });
+    await app.setDefault('remindListed', true);
+    await app.planReminders();
+    expect(phone.days, isEmpty);
+    await app.remind(false);
+    expect((phone.stopped, app.defaults['remind']), (true, false));
+  });
+
+  testWidgets('a box set shows as its volumes, and says so', (tester) async {
+    final app = await open(tester, with_: withBox(state()));
+    expect(app.visibleSeries.firstWhere((s) => s.name == 'Boxed').items.map((i) => i.id), ['Boxed1', 'Boxed2']);
+    expect(app.inLibrary(app.library).any((i) => i.isBox), isFalse);
+    app.enterSeries('Boxed');
+    await tester.pumpAndSettle();
+    expect(find.text('Vol. 1–2 came as one box set'), findsOneWidget);
+    expect(find.text('From a box set'), findsNWidgets(2));
+    await app.showInside('covers');
+    await tester.pumpAndSettle();
+    expect(find.byType(BoxBand), findsNWidgets(2));
+    await tester.tap(find.text('Vol. 1–2 came as one box set'));
+    await tester.pumpAndSettle();
+    expect(app.selectedId, 'box');
+    expect(find.text('Volumes inside'), findsOneWidget);
+    expect(find.text('9781975349899'), findsOneWidget);
+    expect((await app.scan('9781975349899', on: DateTime(2026))).result, 'owned'); // the barcode is the box's
+  });
+
+  testWidgets('several can be ticked and changed together', (tester) async {
+    final sent = <String>[];
+    final app = await open(tester, with_: served(withBox(state()), sent));
+    await tester.longPress(find.text('Frieren').last);
+    await tester.pumpAndSettle();
+    expect((app.picked.length, app.openSeries), (3, null));
+    expect(find.text('3 selected'), findsOneWidget);
+    await tester.tap(find.text('Boxed').last); // a tap ticks now
+    await tester.pumpAndSettle();
+    expect(app.picked.length, 5);
+    await tester.tap(find.byTooltip('Put on a shelf'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Shelf 2').last);
+    await tester.pumpAndSettle();
+    final body = jsonDecode(sent.single.split('/api/items/many ').last);
+    expect((body['location'], (body['ids'] as List).length), ('Shelf 2', 5));
+    expect(app.picking, isFalse);
+    await tester.longPress(find.text('Boxed').last);
+    await tester.pumpAndSettle();
+    app.back!(); // stops ticking, and leaves the library open
+    await tester.pumpAndSettle();
+    expect((app.picking, app.inside), (false, true));
+  });
+
+  testWidgets('tags can be put on, taken off and filtered by', (tester) async {
+    final app = await open(tester, with_: withBox(state()));
+    final some = app.items.where((i) => i.series == 'Boxed' && !i.isBox).toList();
+    Map<String, dynamic>? change;
+    await tester.pumpWidget(
+      AppScope(
+        state: app,
+        child: MaterialApp(
+          home: Builder(
+            builder: (context) => TextButton(
+              onPressed: () async => change = await showDialog(context: context, builder: (_) => LabelDialog(app, some)),
+              child: const Text('go'),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.text('go'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('signed'));
+    await tester.enterText(find.byType(TextField), 'favorite');
+    await tester.tap(find.text('Save'));
+    await tester.pumpAndSettle();
+    expect(change, {
+      'tag': ['favorite'],
+      'untag': ['signed'],
+    });
+    app.go(() => app.onLabels = {'for sale'});
+    expect((app.visibleSeries.single.name, app.filtered), ('Boxed', 'for sale'));
+  });
+
   test('a count can be read on any cover', () {
     double contrast(Color a, Color b) {
       final x = a.computeLuminance() + .05, y = b.computeLuminance() + .05;
@@ -1104,6 +1354,17 @@ const otherSeries = [
   ('Rosario+Vampire', 'Rosario+Vampire: Season II'),
   ('進撃の巨人', '鋼の錬金術師'),
 ];
+
+class _FakeReminders extends Reminders {
+  bool yes = true, stopped = false;
+  Map<DateTime, List<String>>? days;
+  @override
+  Future<bool> ask() async => yes;
+  @override
+  Future<void> off() async => stopped = true;
+  @override
+  Future<void> plan(Map<DateTime, List<String>> days) async => this.days = days;
+}
 
 class _FakeLock extends LocalAuthPlatform {
   _FakeLock(this.yes);

@@ -9,6 +9,9 @@ Scan, browse and track a collection of manga, light novels, books, games, consol
 - **Scan barcodes** on books and games, one after another. Volumes file themselves under their series. When a barcode is doubtful, such as an edition from abroad or a volume you own under another one, it asks first. A barcode nobody knows is not added until you find it by name.
 - **Answer "do I own this?"** in a shop. The phone keeps the whole catalog, so it works with no signal.
 - **See what is missing.** Gaps in a series, volumes that came out since your last one, and announced ones with their dates.
+- **Buy what is missing.** A shopping list that works in the store, links to the shops you choose, and a calendar of what is coming out, with reminders if you want them.
+- **Box sets** count as the volumes inside them.
+- **Tags, named shelves, and changing many things at once.**
 - **Covers that match.** A book photographed from the side is turned to face the front. Any cover can be swapped, photographed or straightened by hand.
 - **A check for each library.** Your server compares every book and game with the sources, puts right what is certain, and lists the rest for you.
 - **Scan Magic: The Gathering and Pokémon cards** with the camera, one after another. The phone reads each card itself, with no signal needed, then adds the whole stack at once.

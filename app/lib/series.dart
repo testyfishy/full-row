@@ -1,8 +1,11 @@
 import 'package:material_ui/material_ui.dart';
 
 import 'arrange.dart';
+import 'box.dart';
+import 'buy.dart';
 import 'cards.dart';
 import 'main.dart';
+import 'many.dart';
 import 'model.dart';
 import 'reader.dart';
 import 'shelf.dart';
@@ -25,7 +28,7 @@ class SeriesScreen extends StatelessWidget {
     final app = AppScope.of(context), look = Look.of(context);
     final s = app.seriesOf(app.library).where((s) => family(s.name) == family(app.openSeries!)).firstOrNull ?? Series(app.openSeries!, []);
     final set = app.library.isCard && s.items.isNotEmpty ? app.progress(s) : null;
-    final later = app.newer(s), lacking = app.lacking(s), shape = app.inShape, size = app.sizeOf(shape, inside: true);
+    final later = app.newer(s), lacking = app.toBuy(s), l = app.library, shape = app.inShape, size = app.sizeOf(shape, inside: true);
     final cells = <(num, Object)>[
       for (final i in s.items) (i.place, i),
       if (app.defaults['missing'] == true)
@@ -35,7 +38,23 @@ class SeriesScreen extends StatelessWidget {
         for (final p in set?.missing ?? const <Print>[]) (p.digits, p),
     ]..sort((a, b) => a.$1.compareTo(b.$1));
     if (app.defaults['inOrder'] == 'down') cells.setAll(0, cells.reversed.toList());
-    String why(Object c) => c is Later && !c.out ? c.when : 'Missing';
+    String state(num volume) => app.wantState(l, s.name, volume.toInt());
+    String why(num volume, Object c) => wantMark(state(volume))?.$2 ?? (c is Later && !c.out ? c.when : 'Missing');
+    void show(num volume, Object c) {
+      if (app.picking) return;
+      c is Print
+          ? showDialog<void>(context: context, builder: (_) => CardGapDialog(c))
+          : showVolume(context, l, s.name, volume.toInt(), later: c is Later ? c : app.laterOf(l, s, volume.toInt()));
+    }
+
+    final sent = [
+      for (final v in lacking)
+        if (state(v).isEmpty) v,
+    ]; // missing, and not on the list yet
+    final onWay = [
+      for (final v in app.lacking(s))
+        if (state(v) == 'ordered') v,
+    ];
 
     Widget body;
     if (shape == 'covers') {
@@ -43,18 +62,24 @@ class SeriesScreen extends StatelessWidget {
         '${app.library.id} ${s.name} covers',
         cells.length,
         (k) => cells[k].$2 is Item ? cells[k].$2 as Item : null,
-        (k) => app.select((cells[k].$2 as Item).id),
+        (k) => app.picking ? app.pick([cells[k].$2 as Item]) : app.select((cells[k].$2 as Item).id),
+        onHold: (k) => app.pick([cells[k].$2 as Item]),
+        ticked: (k) => app.picking && cells[k].$2 is Item ? app.picked.contains((cells[k].$2 as Item).id) : null,
         size: size * .82,
         chosen: (k) => cells[k].$2 is Item && app.selectedId == (cells[k].$2 as Item).id,
         other: (k, w) => switch (cells[k].$2) {
           final Print p => CardGap(p, w),
-          final c => VolumeGap(cells[k].$1.toInt(), w, faint: c is Later && !c.out),
+          final c => GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onTap: () => show(cells[k].$1, c),
+            child: VolumeGap(cells[k].$1.toInt(), w, faint: c is Later && !c.out, state: state(cells[k].$1)),
+          ),
         },
         under: (k) => switch (cells[k].$2) {
           final Item i when i.isCard => _under(context, i.number.split(' ').last),
           final Item i => i.status == 'unread' ? null : Icon(i.status == 'done' ? Icons.check : Icons.bookmark, size: 15, color: look.accent),
           final Print p => _under(context, p.number),
-          final c => _under(context, why(c), warn: why(c) == 'Missing'),
+          final c => _under(context, why(cells[k].$1, c), warn: why(cells[k].$1, c) == 'Missing'),
         },
       );
     } else {
@@ -64,21 +89,34 @@ class SeriesScreen extends StatelessWidget {
           return LineRow(
             c.heading,
             c.isCard ? c.number : (c.status == 'unread' ? '' : app.library.status(c.status)),
-            () => app.select(c.id),
+            () => app.picking ? app.pick([c]) : app.select(c.id),
+            onHold: () => app.pick([c]),
+            ticked: app.picking ? app.picked.contains(c.id) : null,
             on: app.selectedId == c.id,
           );
         }
         if (c is Item) return ItemRow(c, detailed: shape == 'details', size: size);
         final name = c is Print ? c.name : '${s.name}, Vol. ${n.toInt()}', out = c is! Later || c.out;
-        void show() => showDialog<void>(context: context, builder: (_) => c is Print ? CardGapDialog(c) : _GapDialog(name, c is Later ? c : null));
-        if (shape == 'compact') return LineRow(name, out ? '' : why(c), show, warn: out ? 'Missing' : '', faint: true);
+        final mark = c is Print ? null : wantMark(state(n));
+        if (shape == 'compact') {
+          return LineRow(name, out && mark == null ? '' : why(n, c), () => show(n, c), warn: out && mark == null ? 'Missing' : '', faint: true);
+        }
         final w = 48 * size;
         return CardRow(
-          picture: c is Print ? SizedBox(width: w, height: w * app.library.coverRatio, child: CardGap(c, w)) : VolumeGap(n.toInt(), w, faint: !out),
+          picture: c is Print
+              ? SizedBox(width: w, height: w * app.library.coverRatio, child: CardGap(c, w))
+              : VolumeGap(n.toInt(), w, faint: !out, state: state(n)),
           title: name,
-          onTap: show,
+          onTap: () => show(n, c),
           lines: [
-            fact(context, out ? 'Missing' : 'Due ${why(c)}', size: 14, warn: out),
+            if (mark != null)
+              Text(
+                mark.$2,
+                style: TextStyle(fontSize: 14, height: 1.38, fontWeight: FontWeight.w600, color: look.accent),
+              )
+            else
+              fact(context, out ? 'Missing' : 'Due ${why(n, c)}', size: 14, warn: out),
+            if (mark != null && c is Later && !c.out) fact(context, 'Due ${c.when}'),
             if (c is Later && out && c.when.isNotEmpty) fact(context, 'Out since ${c.when}'),
             if (c is Print) fact(context, c.label),
           ],
@@ -89,18 +127,21 @@ class SeriesScreen extends StatelessWidget {
     final due = later.where((l) => !l.out).firstOrNull;
     return Column(
       children: [
-        TitleBar(
-          s.name,
-          leading: BackTo(app.library.name, app.leaveSeries),
-          actions: [
-            BarButton(Icons.tune, 'View', () => arrange(context, inside: true)),
-            BarButton(Icons.drive_file_move_outline, 'Move to another library', () async {
-              final to = await pick(context, 'Move to', {for (final l in app.libraries) l.id: l.name}, app.library.id);
-              if (to == null || to == app.library.id || !context.mounted) return;
-              if (await attempt(context, () => app.move(s.items, to))) app.leaveSeries();
-            }),
-          ],
-        ),
+        if (app.picking)
+          PickBar(() => s.items)
+        else
+          TitleBar(
+            s.name,
+            leading: BackTo(app.library.name, app.leaveSeries),
+            actions: [
+              BarButton(Icons.tune, 'View', () => arrange(context, inside: true)),
+              BarButton(Icons.drive_file_move_outline, 'Move to another library', () async {
+                final to = await pick(context, 'Move to', {for (final l in app.libraries) l.id: l.name}, app.library.id);
+                if (to == null || to == app.library.id || !context.mounted) return;
+                if (await attempt(context, () => app.move(s.items, to))) app.leaveSeries();
+              }),
+            ],
+          ),
         Container(
           width: double.infinity,
           color: look.row,
@@ -125,15 +166,30 @@ class SeriesScreen extends StatelessWidget {
                       ),
                   ],
                 )
-              : Text(
-                  [
-                    '${plural(s.items.length, app.library.noun)} owned${app.library.isCard ? '' : ', ${s.read} ${app.library.status('done').toLowerCase()}'}',
-                    if (lacking.isNotEmpty) 'Missing ${ranges(lacking)}',
-                    if (due != null) 'Vol. ${due.volume} due ${due.when}',
-                  ].join('. '),
-                  style: TextStyle(fontSize: 15, color: look.dim),
+              : Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        [
+                          '${plural(s.items.length, app.library.noun)} owned${app.library.isCard ? '' : ', ${s.read} ${app.library.status('done').toLowerCase()}'}',
+                          if (lacking.isNotEmpty) 'Missing ${ranges(lacking)}',
+                          if (onWay.isNotEmpty) 'Ordered ${ranges(onWay)}',
+                          if (due != null) 'Vol. ${due.volume} due ${due.when}',
+                        ].join('. '),
+                        style: TextStyle(fontSize: 15, color: look.dim),
+                      ),
+                    ),
+                    if (sent.isNotEmpty)
+                      IconButton(
+                        tooltip: 'Put all missing volumes on my shopping list',
+                        visualDensity: VisualDensity.compact,
+                        icon: Icon(Icons.add_shopping_cart, color: look.accent, size: 22),
+                        onPressed: () => attempt(context, () => app.want(l, s.name, sent, 'want')),
+                      ),
+                  ],
                 ),
         ),
+        for (final b in s.items.isEmpty ? const <Item>[] : app.boxesOf(s)) BoxLine(b),
         Expanded(child: body),
       ],
     );
@@ -150,45 +206,37 @@ Widget _under(BuildContext context, String text, {bool warn = false}) => Text(
 
 /// The place of a volume that isn't here.
 class VolumeGap extends StatelessWidget {
-  const VolumeGap(this.volume, this.width, {super.key, this.faint = false});
+  const VolumeGap(this.volume, this.width, {super.key, this.faint = false, this.state = ''});
   final int volume;
   final double width;
   final bool faint; // not out yet
+  final String state; // on the shopping list, or ordered
   @override
   Widget build(BuildContext context) {
-    final look = Look.of(context);
+    final look = Look.of(context), mark = wantMark(state), faint = this.faint && mark == null;
+    final color = mark != null ? look.accent : look.warn;
     return Container(
       width: width,
       height: width * AppScope.of(context).library.coverRatio,
       alignment: Alignment.center,
       decoration: BoxDecoration(
-        color: faint ? null : Look.missing.withValues(alpha: look.dark ? .1 : .25),
-        border: Border.all(color: faint ? look.dim.withValues(alpha: .3) : look.warn),
+        color: faint ? null : (mark != null ? look.accent : Look.missing).withValues(alpha: look.dark || mark != null ? .1 : .25),
+        border: Border.all(color: faint ? look.dim.withValues(alpha: .3) : color),
         borderRadius: BorderRadius.circular(3),
       ),
-      child: Text(
-        '$volume',
-        textScaler: TextScaler.noScaling,
-        style: TextStyle(fontSize: width * .32, color: faint ? look.dim.withValues(alpha: .5) : look.warn),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Text(
+            '$volume',
+            textScaler: TextScaler.noScaling,
+            style: TextStyle(fontSize: width * .32, height: 1.2, color: faint ? look.dim.withValues(alpha: .5) : color),
+          ),
+          if (mark != null) Icon(mark.$1, size: width * .24, color: color),
+        ],
       ),
     );
   }
-}
-
-class _GapDialog extends StatelessWidget {
-  const _GapDialog(this.name, this.later);
-  final String name;
-  final Later? later;
-  @override
-  Widget build(BuildContext context) => AlertDialog(
-    title: Text(name, style: const TextStyle(fontSize: 18)),
-    content: Text(switch (later) {
-      null => 'You have the volumes around it, but not this one.',
-      final l when l.out => '${l.when.isEmpty ? 'It is out' : 'Out since ${l.when}'}. You don’t have it yet.',
-      final l => 'Announced for ${l.when}.',
-    }, style: const TextStyle(fontSize: 16)),
-    actions: [TextButton(onPressed: () => Navigator.pop(context), child: const Text('OK'))],
-  );
 }
 
 /// A summary of one series, beside the list.
@@ -248,7 +296,10 @@ class _SeriesPaneState extends State<SeriesPane> {
         ],
       ),
     );
-    final gaps = app.defaults['missing'] == true ? s.missing : const <int>[], out = later.where((l) => l.out), due = later.where((l) => !l.out);
+    bool ordered(int v) => app.wantState(app.library, s.name, v) == 'ordered';
+    final gaps = app.defaults['missing'] == true ? s.missing.where((v) => !ordered(v)).toList() : const <int>[],
+        out = later.where((l) => l.out),
+        due = later.where((l) => !l.out);
     return Column(
       children: [
         TitleBar(app.library.name, leading: app.paneAlways ? null : BarButton(Icons.close, 'Close preview', () => app.go(() => app.paneShut = true))),

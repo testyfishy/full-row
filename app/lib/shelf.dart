@@ -2,7 +2,9 @@ import 'package:flutter/rendering.dart' show RenderAbstractViewport;
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
+import 'box.dart';
 import 'main.dart';
+import 'many.dart';
 import 'model.dart';
 import 'ui.dart';
 
@@ -333,6 +335,8 @@ class CoverShelf extends StatelessWidget {
     this.item,
     this.onTap, {
     super.key,
+    this.onHold,
+    this.ticked,
     required this.size,
     this.badge,
     this.lacks,
@@ -346,6 +350,8 @@ class CoverShelf extends StatelessWidget {
   final int count;
   final Item? Function(int) item; // null for something that isn't here
   final void Function(int) onTap;
+  final void Function(int)? onHold;
+  final bool? Function(int)? ticked; // null while nothing is being ticked
   final double size;
   final String Function(int)? badge;
   final int Function(int)? lacks; // how many are missing
@@ -374,6 +380,7 @@ class CoverShelf extends StatelessWidget {
                 label: grouped ? i.group : i.heading,
                 child: GestureDetector(
                   onTap: () => onTap(k),
+                  onLongPress: onHold == null ? null : () => onHold!(k),
                   child: Stack(
                     children: [
                       Container(
@@ -383,8 +390,9 @@ class CoverShelf extends StatelessWidget {
                                 borderRadius: BorderRadius.circular(3),
                               )
                             : null,
-                        child: Cover(i, width: w),
+                        child: Ticked(ticked?.call(k), child: Cover(i, width: w)),
                       ),
+                      if (i.inBox && !grouped) Positioned(left: 0, right: 0, bottom: 0, child: BoxBand(w)),
                       if (badge != null) Positioned(right: w * .04, bottom: w * .04, child: CountBadge(i, badge!(k), w)),
                       if (lacks?.call(k) case final n? when n > 0) Positioned(right: w * .04, top: w * .04, child: MissingBadge(n, w)),
                     ],
@@ -472,15 +480,17 @@ class _Pill extends StatelessWidget {
 
 /// One line with no picture.
 class LineRow extends StatelessWidget {
-  const LineRow(this.name, this.end, this.onTap, {super.key, this.on = false, this.warn = '', this.faint = false});
+  const LineRow(this.name, this.end, this.onTap, {super.key, this.onHold, this.ticked, this.on = false, this.warn = '', this.faint = false});
   final String name, end, warn;
   final bool on, faint;
-  final VoidCallback? onTap;
+  final bool? ticked;
+  final VoidCallback? onTap, onHold;
   @override
   Widget build(BuildContext context) {
     final look = Look.of(context);
     return InkWell(
       onTap: onTap,
+      onLongPress: onHold,
       child: Container(
         constraints: const BoxConstraints(minHeight: 44),
         padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
@@ -490,6 +500,10 @@ class LineRow extends StatelessWidget {
         ),
         child: Row(
           children: [
+            if (ticked != null) ...[
+              Icon(ticked! ? Icons.check_circle : Icons.circle_outlined, size: 22, color: ticked! ? look.accent : look.dim),
+              const SizedBox(width: 12),
+            ],
             Expanded(
               flex: 5,
               child: Text(
@@ -535,6 +549,8 @@ class CardRow extends StatelessWidget {
     required this.lines,
     this.end,
     this.onTap,
+    this.onHold,
+    this.ticked,
     this.on = false,
     this.oneLine = false,
   });
@@ -542,13 +558,15 @@ class CardRow extends StatelessWidget {
   final String title;
   final List<Widget> lines;
   final Widget? end;
-  final VoidCallback? onTap;
+  final VoidCallback? onTap, onHold;
+  final bool? ticked;
   final bool on, oneLine;
   @override
   Widget build(BuildContext context) {
     final look = Look.of(context), tight = MediaQuery.textScalerOf(context).scale(10) > 12; // large text has to share
     return InkWell(
       onTap: onTap,
+      onLongPress: onHold,
       child: Container(
         padding: const EdgeInsets.fromLTRB(12, 9, 10, 9),
         decoration: BoxDecoration(
@@ -558,7 +576,7 @@ class CardRow extends StatelessWidget {
         child: Row(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            picture,
+            Ticked(ticked, child: picture),
             const SizedBox(width: 12),
             Expanded(
               flex: 5,
@@ -605,24 +623,47 @@ class ItemRow extends StatelessWidget {
     final pages = item.pages == null ? '' : '${item.pages} pages', copies = item.copyCount > 1 ? '${item.copyCount} copies' : '';
     final under = item.isCard ? item.series : item.creators;
     final code = item.barcodes.where((b) => !b.contains(':')).firstOrNull ?? '';
+    final where = item.places.join(', '), tags = item.labels.join(', ');
     final added = item.acquiredOn.isEmpty ? '' : 'Added ${prettyDate(item.acquiredOn)}';
     final lines = detailed
         ? [
             say([under, item.publisher]),
             say([...what, if (item.released.isNotEmpty) prettyDate(item.released), pages, copies]),
             say([added, if (item.json['finished_on'] case final String d when d.isNotEmpty) 'finished ${prettyDate(d)}', if (added.isEmpty) code]),
+            say([where, tags]),
           ]
         : [
             under,
             say([...what, pages, copies]),
+            tags,
           ];
     return CardRow(
       picture: Cover(item, width: 48 * size),
       title: item.heading,
       oneLine: detailed,
       on: app.selectedId == item.id,
-      onTap: () => app.select(item.id),
+      onTap: () => app.picking ? app.pick([item]) : app.select(item.id),
+      onHold: () => app.pick([item]),
+      ticked: app.picking ? app.picked.contains(item.id) : null,
       lines: [
+        if (item.inBox)
+          Padding(
+            padding: const EdgeInsets.only(top: 2),
+            child: Row(
+              children: [
+                Icon(Icons.inventory_2_outlined, size: 14, color: Look.of(context).accent),
+                const SizedBox(width: 5),
+                Flexible(
+                  child: Text(
+                    'From a box set',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(fontSize: 13, height: 1.3, fontWeight: FontWeight.w600, color: Look.of(context).accent),
+                  ),
+                ),
+              ],
+            ),
+          ),
         for (final (n, l) in lines.indexed)
           if (l.isNotEmpty) fact(context, l, size: n == 0 && !detailed ? 14 : 13),
       ],

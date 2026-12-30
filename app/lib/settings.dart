@@ -1,5 +1,6 @@
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:share_plus/share_plus.dart';
 
 import 'arrange.dart';
 import 'check.dart';
@@ -30,6 +31,7 @@ class SettingsScreen extends StatelessWidget {
       'inside' => const _Inside(),
       'sources' => const _Sources(),
       'scanning' => const _Scanning(),
+      'buying' => const _Buying(),
       'security' => const _Security(),
       'server' => const _Server(),
       'backups' => const _Backups(),
@@ -99,6 +101,7 @@ class _Topics extends StatelessWidget {
       topic('libraries', Icons.menu_book, 'Libraries', '${app.libraries.length}'),
       topic('matches', Icons.fact_check_outlined, 'Matches', unsure == 0 ? '' : '$unsure to look at'),
       topic('scanning', Icons.qr_code_scanner, 'Scanning'),
+      topic('buying', Icons.shopping_cart_outlined, 'Releases and shopping', app.defaults['remind'] == true ? 'Reminders on' : ''),
       topic('sources', Icons.travel_explore, 'Covers and details', on == 0 ? 'Add keys' : '$on of ${keyServices.length} keys'),
       _head(context, 'Your server'),
       topic('security', Icons.lock_outline, 'Sign-in and security'),
@@ -274,7 +277,11 @@ class _Browsing extends StatelessWidget {
       _Switch('Series with missing volumes', d['gaps'], (on) => app.setDefault('gaps', on)),
       _note(context, 'With all of these off, a library opens showing everything.'),
       _head(context, 'Also list'),
-      _Switch('Duplicates, below the libraries', d['duplicates'], (on) => app.setDefault('duplicates', on)),
+      _Switch('Releases', d['releasesLine'], (on) => app.setDefault('releasesLine', on)),
+      _Switch('Shopping list', d['shoppingLine'], (on) => app.setDefault('shoppingLine', on)),
+      _Switch('Shelves', d['shelvesLine'], (on) => app.setDefault('shelvesLine', on)),
+      _Switch('Duplicates', d['duplicates'], (on) => app.setDefault('duplicates', on)),
+      _note(context, 'Beside the libraries, in the Library tab.'),
     ]);
   }
 }
@@ -355,6 +362,39 @@ class _Scanning extends StatelessWidget {
       const SizedBox(height: 14),
       _Switch('My books are in English', app.defaults['english'], (on) => app.setDefault('english', on)),
       _note(context, 'A book’s barcode says where it was published. With this on, the app asks before it adds one from abroad.'),
+    ]);
+  }
+}
+
+class _Buying extends StatelessWidget {
+  const _Buying();
+  @override
+  Widget build(BuildContext context) {
+    final app = AppScope.of(context), d = app.defaults, on = List<String>.from(d['stores']);
+    return _Page('Releases and shopping', [
+      _head(context, 'Find missing volumes at'),
+      for (final MapEntry(:key, :value) in stores.entries)
+        _Switch(value.name, on.contains(key), (yes) => app.setDefault('stores', [...on.where((s) => s != key), if (yes) key])),
+      _note(context, 'Touch a missing volume to see it there. With more than one on, you pick each time.'),
+      _head(context, 'Show releases as'),
+      _oneOf(context, const {'list': 'A list', 'month': 'A month'}, d['releases'], (v) => app.setDefault('releases', v)),
+      if (app.reminders != null) ...[
+        _head(context, 'Reminders'),
+        _Switch('Notify me the day a volume comes out', d['remind'], (yes) async {
+          final messenger = ScaffoldMessenger.of(context);
+          if (!await app.remind(yes)) {
+            messenger.showSnackBar(
+              const SnackBar(content: Text('Your phone doesn’t allow it. Turn on notifications for Library in the phone’s settings.')),
+            );
+          }
+        }),
+        if (d['remind'] == true)
+          _Switch('Only for volumes on my list or ordered', d['remindListed'], (yes) async {
+            await app.setDefault('remindListed', yes);
+            await app.planReminders();
+          }),
+        _note(context, 'At 9 in the morning, for series you have.'),
+      ],
     ]);
   }
 }
@@ -445,8 +485,31 @@ class _Backups extends StatelessWidget {
         }),
       ),
       _note(context, 'Your server makes one every night. It keeps daily ones for two weeks, then weekly and monthly ones for a year.'),
+      _head(context, 'Spreadsheet'),
+      _Row('Export as a spreadsheet', '', onTap: () => _export(context)),
+      _note(
+        context,
+        'A CSV file with everything you own, which opens in Excel, Numbers and Google Sheets. Your server also keeps a fresh one with each backup.',
+      ),
     ]);
   }
+}
+
+/// Make the file, then let the phone ask where it should go.
+Future<void> _export(BuildContext context) async {
+  final app = AppScope.of(context), box = context.findRenderObject() as RenderBox?;
+  final from = box == null ? null : box.localToGlobal(Offset.zero) & Size(box.size.width, 100);
+  final id = await pick<String>(context, 'Export', {'': 'Everything', for (final l in app.libraries) l.id: l.name}, '');
+  if (id == null || !context.mounted) return;
+  await attempt(context, () async {
+    final path = await app.sheet(app.libraries.where((l) => l.id == id).firstOrNull);
+    await SharePlus.instance.share(
+      ShareParams(
+        files: [XFile(path, mimeType: 'text/csv')],
+        sharePositionOrigin: from,
+      ),
+    );
+  });
 }
 
 class _About extends StatelessWidget {

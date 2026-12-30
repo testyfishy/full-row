@@ -9,6 +9,12 @@
 - On a phone that folds, covers and cards have a size for the outer screen and another for the inner one
 - A series with one volume opens like any other
 - A series without a cover for its first volume shows the first cover it has
+- Shopping list: touch a missing or upcoming volume to put it on a list, mark it as ordered, or find it at Amazon or Barnes & Noble. Works with no signal, and scanning the book takes it off
+- Releases: every announced volume of your series, as a list or a month. If you want, the phone reminds you the day one comes out
+- Box sets: one barcode, and each volume inside shows in its series, marked as part of the box
+- Hold something to select it, tick more, then edit, move, tag, shelve or delete them together
+- Tags of your own, to filter by, and shelves with names, to see what is where. A new volume goes to the shelf its series is on
+- The whole collection as a spreadsheet, from the app, the web page, and with each backup
 
 ## 1.9.0
 

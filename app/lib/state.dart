@@ -15,6 +15,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'journal.dart';
 import 'model.dart';
 import 'reader.dart';
+import 'remind.dart';
 
 const preview = bool.fromEnvironment('PREVIEW');
 const _key = FlutterSecureStorage();
@@ -120,6 +121,9 @@ class AppState extends ChangeNotifier {
 
   /// The settings page that [page] was opened from. Empty for the first one.
   String get pageAbove => page == 'devices' ? 'security' : (page.startsWith('match:') ? 'matches' : '');
+
+  /// Another list in the Library tab: 'releases', 'shopping', 'shelves', or 'shelf:' and its name.
+  String extra = '';
   bool searching = false, showDuplicates = false, showGaps = false;
   int why = 0; // which duplicates: all, not decided, on purpose, by accident
   /// How the person wants the app to start out. Changed in Settings, kept on the phone.
@@ -145,6 +149,13 @@ class AppState extends ChangeNotifier {
     'outerInSize': null,
     'outerInRowSize': null,
     'folds': false, // this phone has shown the app on two screens
+    'stores': <String>['amazon', 'bn'], // where to look for a missing volume
+    'releases': 'list', // the calendar as a list, or as a month
+    'remind': false, // a notification the day a volume comes out
+    'remindListed': false, // only for volumes on the shopping list or ordered
+    'releasesLine': true, // lines under the libraries
+    'shoppingLine': true,
+    'shelvesLine': true,
     'counts': true, // on each cover in a library: how many volumes there are, and how many are missing
     'lacks': true,
     'home': '', // all libraries, 'scan', or the id of one library
@@ -170,7 +181,7 @@ class AppState extends ChangeNotifier {
 
   /// How each library is shown, where the person changed it: grouped into series or not, then cards, covers or compact.
   final Map<String, String> views = {};
-  Set<String> statuses = {}, onPlatforms = {}; // filters, for the open library only
+  Set<String> statuses = {}, onPlatforms = {}, onLabels = {}; // filters, for the open library only
   bool onlyGaps = false;
   String? selectedId, openSeries;
   Item? detail;
@@ -242,9 +253,11 @@ class AppState extends ChangeNotifier {
   void leaveSeries() => go(() => openSeries = selectedId = detail = null);
 
   /// Volumes after the last one owned, out or announced, if the person wants to see them.
-  List<Later> newer(Series s) {
-    if (defaults['newer'] != true || !library.isPrint) return const [];
-    final found = summary['newer']?[library.id]?[family(s.name)];
+  List<Later> newer(Series s) => defaults['newer'] == true ? _later(library, s) : const [];
+
+  List<Later> _later(Library l, Series s) {
+    if (!l.isPrint) return const [];
+    final found = summary['newer']?[l.id]?[family(s.name)];
     if (found is! List) return const [];
     final top = s.items.fold(0.0, (t, i) => i.volume != null && i.volume! > t ? i.volume! : t);
     return [
@@ -261,12 +274,184 @@ class AppState extends ChangeNotifier {
     _ => null,
   };
 
-  /// Every volume there is to buy: gaps, and what came out since.
+  /// What is lacking and not ordered yet.
+  List<int> toBuy(Series s) => [
+    for (final v in lacking(s))
+      if (wantState(library, s.name, v) != 'ordered') v,
+  ];
+
+  /// Every volume that isn't here: gaps, and what came out since.
   List<int> lacking(Series s) => [
     if (defaults['missing'] == true) ...s.missing,
     for (final l in newer(s))
       if (l.out) l.volume,
   ];
+
+  /// Every volume to come, soonest first, and what came out in the last three months and isn't here. Only for series in the library.
+  ({List<Release> coming, List<Release> lately}) get releases {
+    final all = <Release>[
+      for (final l in libraries)
+        if (l.isPrint && summary['newer']?[l.id] != null)
+          for (final s in seriesOf(l))
+            for (final v in _later(l, s)) (library: l, series: s, later: v, state: wantState(l, s.name, v.volume)),
+    ]..sort((a, b) => a.later.released.compareTo(b.later.released));
+    final since = isoDate(DateTime.now().subtract(const Duration(days: 92)));
+    return (
+      coming: [...all.where((r) => !r.later.out)],
+      lately: [...all.where((r) => r.later.out && r.later.released.compareTo(since) >= 0).toList().reversed],
+    );
+  }
+
+  // Shopping list -----------------------------------------------------------
+
+  /// Volumes to buy ('want') and those bought but not here yet ('ordered'), without any that came in since.
+  List<Map<String, dynamic>> get wants {
+    final all = List<Map<String, dynamic>>.from(summary['wants'] ?? const []);
+    if (all.isEmpty) return all;
+    final here = {
+      for (final i in items)
+        if (i.volume != null) '${i.libraryId}|${family(i.group)}|${i.volume!.floor()}',
+    };
+    return all.where((w) => !here.contains('${w['library_id']}|${w['family']}|${w['volume']}')).toList();
+  }
+
+  /// The stores to look in, as set by the person.
+  List<String> get shops => [
+    for (final id in stores.keys)
+      if ((defaults['stores'] as List).contains(id)) id,
+  ];
+
+  /// What is known about one volume that isn't here.
+  Later? laterOf(Library l, Series s, int volume) => _later(l, s).where((v) => v.volume == volume).firstOrNull;
+
+  String wantState(Library l, String series, int volume) {
+    final f = family(series);
+    for (final w in summary['wants'] ?? const []) {
+      if (w['library_id'] == l.id && w['volume'] == volume && w['family'] == f) return w['state'];
+    }
+    return '';
+  }
+
+  /// Put a volume on the list, mark it as ordered, or take it off. In a shop there may be no signal, so this can wait.
+  Future<void> want(Library l, String series, List<int> volumes, String state) async {
+    final f = family(series);
+    go(
+      () => summary['wants'] = [
+        for (final w in summary['wants'] ?? const [])
+          if (w['library_id'] != l.id || w['family'] != f || !volumes.contains(w['volume'])) w,
+        if (state.isNotEmpty)
+          for (final v in volumes) {'library_id': l.id, 'series': series, 'family': f, 'volume': v, 'state': state},
+      ],
+    );
+    for (final v in volumes) {
+      await _enqueue('PUT', '/api/wants', {'library_id': l.id, 'series': series, 'volume': v, 'state': state});
+    }
+    unawaited(_saveCatalog());
+    try {
+      await _sendQueue();
+    } on ApiError catch (e) {
+      if (!e.offline) rethrow;
+    }
+    unawaited(planReminders());
+  }
+
+  Reminders? reminders; // where the phone can show notifications
+
+  /// Turn them on, once the phone allows it, or off. False if the phone says no.
+  Future<bool> remind(bool on) async {
+    if (on && !(await reminders?.ask() ?? false)) return false;
+    await setDefault('remind', on);
+    on ? await planReminders() : await reminders?.off();
+    return true;
+  }
+
+  Future<void> planReminders() async {
+    if (defaults['remind'] != true || reminders == null) return;
+    final days = <DateTime, List<String>>{};
+    for (final r in releases.coming) {
+      if (r.later.day case final day? when defaults['remindListed'] != true || r.state.isNotEmpty) {
+        (days[day] ??= []).add('${r.series.name}, Vol. ${r.later.volume}');
+      }
+    }
+    try {
+      await reminders!.plan(days);
+    } on Exception catch (e, stack) {
+      journal.error(e, stack); // a phone that can't notify is no reason for the app to stop
+    }
+  }
+
+  // Several at once ---------------------------------------------------------
+
+  /// The items ticked, while picking several.
+  final Set<String> picked = {};
+  bool get picking => picked.isNotEmpty;
+  void pick(Iterable<Item> some) => go(() {
+    final ids = [for (final i in some) i.id];
+    picked.containsAll(ids) ? picked.removeAll(ids) : picked.addAll(ids);
+  });
+  void stopPicking() => go(picked.clear);
+
+  /// The same change to everything ticked.
+  Future<void> many(Map<String, dynamic> change, {Iterable<String>? ids}) async {
+    await call(
+      'POST',
+      '/api/items/many',
+      body: {
+        'ids': [...(ids ?? picked)],
+        ...change,
+      },
+      seconds: 60,
+    );
+    if (ids == null) picked.clear();
+    await sync();
+    if (selectedId case final id? when items.every((i) => i.id != id)) {
+      go(() => selectedId = detail = null);
+    } else if (selectedId != null) {
+      await select(selectedId);
+    }
+  }
+
+  /// Every label in use, and every shelf.
+  List<String> get labels => ({for (final i in items) ...i.labels}.toList()..sort((a, b) => a.toLowerCase().compareTo(b.toLowerCase())));
+  List<String> get places => List<String>.from(summary['places'] ?? const []);
+  List<Item> onPlace(String name) => items.where((i) => !i.isBox && i.places.contains(name)).toList()
+    ..sort((a, b) {
+      final c = _sortName(a).compareTo(_sortName(b));
+      return c != 0 ? c : a.place.compareTo(b.place);
+    });
+  Future<void> savePlace(String name, [String to = '']) async {
+    final r = await call('POST', '/api/places', body: {'name': name, 'to': to});
+    go(() => summary['places'] = r['places']);
+    if (to.isNotEmpty) await sync();
+  }
+
+  Future<void> removePlace(String name) async {
+    await call('DELETE', '/api/places?name=${Uri.encodeQueryComponent(name)}');
+    await sync();
+  }
+
+  // Box sets ----------------------------------------------------------------
+
+  List<Item> boxesOf(Series s) =>
+      items.where((i) => i.isBox && i.libraryId == s.items.firstOrNull?.libraryId && family(i.group) == family(s.name)).toList();
+
+  /// Say which volumes a box set holds. 0 for one that isn't a box set after all.
+  Future<void> unpack(String id, int first, int last, String series) async {
+    _take(await call('POST', '/api/items/$id/box', body: {'first': first, 'last': last, 'series': series}));
+    await sync();
+  }
+
+  /// The collection as a spreadsheet, saved where it can be shared from.
+  Future<String> sheet(Library? l) async {
+    final r = await _http.get(Uri.parse('$server/api/export.csv?library=${l?.id ?? ''}'), headers: headers).timeout(const Duration(seconds: 40));
+    if (r.statusCode != 200) throw ApiError('Your server couldn’t make the spreadsheet. It may need an update.');
+    final f = File(
+      '${(await getTemporaryDirectory()).path}/${(l?.name ?? 'Collection').replaceAll(RegExp(r'[^\w ]+'), '')} ${isoDate(DateTime.now())}.csv',
+    );
+    await f.writeAsBytes(r.bodyBytes);
+    return f.path;
+  }
+
   Future<void> show({bool? grouped, String? shape}) async {
     final g = grouped ?? this.grouped, s = shape ?? this.shape;
     go(() => views[library.id] = g ? 'series $s' : s);
@@ -278,6 +463,7 @@ class AppState extends ChangeNotifier {
     for (final s in const ['unread', 'in_progress', 'done', 'paused', 'dropped'])
       if (statuses.contains(s)) library.status(s),
     ...onPlatforms,
+    ...onLabels,
     if (onlyGaps) 'Missing volumes',
   ].join(', ');
 
@@ -292,6 +478,7 @@ class AppState extends ChangeNotifier {
   void resetFilters() {
     statuses = {};
     onPlatforms = {};
+    onLabels = {};
     onlyGaps = false;
   }
 
@@ -322,6 +509,7 @@ class AppState extends ChangeNotifier {
       page = p['page'] ?? '';
       openSeries = p['series'];
       showDuplicates = p['duplicates'] == '1';
+      extra = p['extra'] ?? '';
       await sync();
       libraryId = libraries.where((l) => l.name == p['library']).firstOrNull?.id ?? library.id;
       if (p['view'] != null) views[libraryId] = p['view']!;
@@ -379,9 +567,11 @@ class AppState extends ChangeNotifier {
 
   /// What the back gesture closes next, innermost first. Null at the top, where it leaves the app.
   void Function()? get back {
+    if (picking && tab == 0) return stopPicking;
     if (selectedId != null && tab < 2) return () => select(null);
     if (tab == 0 && openSeries != null) return leaveSeries;
     if (tab == 0 && showDuplicates) return () => go(() => showDuplicates = false);
+    if (tab == 0 && extra.isNotEmpty) return leaveExtra;
     if (tab == 0 && searching) {
       return () => go(() {
         searching = false;
@@ -394,7 +584,11 @@ class AppState extends ChangeNotifier {
     return null;
   }
 
+  void leaveExtra() => go(() => extra = extra.startsWith('shelf:') ? 'shelves' : '');
+
   void openLibrary(Library l) => go(() {
+    picked.clear();
+    extra = '';
     libraryId = l.id;
     startFilters();
     openSeries = selectedId = detail = null;
@@ -694,6 +888,7 @@ class AppState extends ChangeNotifier {
       notifyListeners();
     }
     if (online) unawaited(_sendJournal());
+    unawaited(planReminders());
   }
 
   Future<void> _saveCatalog() async {
@@ -714,7 +909,8 @@ class AppState extends ChangeNotifier {
 
   // Lists -------------------------------------------------------------------
 
-  Iterable<Item> inLibrary(Library l) => items.where((i) => i.libraryId == l.id);
+  /// What is on the shelf. A box set stands there as its volumes.
+  Iterable<Item> inLibrary(Library l) => items.where((i) => i.libraryId == l.id && !i.isBox);
   int seriesCount(Library l) => {for (final i in inLibrary(l)) family(i.group)}.length;
   List<String> platforms(Library l) => ({
     for (final i in inLibrary(l))
@@ -735,6 +931,7 @@ class AppState extends ChangeNotifier {
           (i) =>
               (statuses.isEmpty || statuses.contains(i.status)) &&
               (onPlatforms.isEmpty || onPlatforms.contains(i.platform)) &&
+              (onLabels.isEmpty || i.labels.any(onLabels.contains)) &&
               (!onlyGaps || gaps.contains(family(i.group))),
         )
         .toList();
@@ -842,11 +1039,13 @@ class AppState extends ChangeNotifier {
       'barcodes': full.barcodes.join(' '),
       'acquired_on': full.copies.isEmpty ? '' : full.copies.last['acquired_on'],
       'completeness': full.copies.isEmpty ? '' : full.copies.first['completeness'],
+      'places': {for (final c in full.copies) '${c['location'] ?? ''}'}.where((p) => p.isNotEmpty).join(','),
     });
     final at = items.indexWhere((i) => i.id == full.id);
     at < 0 ? items.add(row) : items[at] = row;
     _owned = null;
     notifyListeners();
+    if (full.isBox && !syncing) scheduleMicrotask(sync); // its volumes come with it
   }
 
   Future<void> edit(String id, Map<String, dynamic> change) async {

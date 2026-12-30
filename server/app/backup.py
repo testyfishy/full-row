@@ -12,7 +12,7 @@ import zipfile
 from datetime import datetime
 from pathlib import Path
 
-from . import db
+from . import db, sheet
 
 DEST = Path(os.environ.get("BACKUP_DIR", "/backups"))
 HOUR = min(max(int(os.environ.get("BACKUP_HOUR") or 3), 0), 23)
@@ -75,6 +75,7 @@ def run() -> dict:
                     shutil.copyfile(c, covers / f".{c.name}.partial")
                     (covers / f".{c.name}.partial").replace(covers / c.name)
             prune()
+            sheet_beside()
             result = dict(ok=True, at=db.now(), file=out.name, bytes=out.stat().st_size, items=items)
         except Exception as e:  # recorded and shown in the app instead of failing silently
             result = dict(state(), ok=False, failed_at=db.now(), error=str(e))
@@ -84,6 +85,17 @@ def run() -> dict:
         except OSError as e:
             log.error("could not note the backup result: %s", e)
         return result
+
+
+def sheet_beside() -> None:
+    """The collection as a spreadsheet too, for a day when there is nothing to open the backup with."""
+    con = db.connect()
+    try:
+        part = DEST / ".collection.csv.partial"
+        part.write_text(sheet.write(con), encoding="utf-8", newline="")
+        part.replace(DEST / "collection.csv")
+    finally:
+        con.close()
 
 
 def prune(today: datetime | None = None) -> None:

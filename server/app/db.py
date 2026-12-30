@@ -39,7 +39,8 @@ CREATE TABLE IF NOT EXISTS items(
   description TEXT DEFAULT '', cover TEXT DEFAULT '', cover_url TEXT DEFAULT '', source TEXT DEFAULT '',
   needs_review INTEGER DEFAULT 0, status TEXT DEFAULT 'unread', rating INTEGER,
   started_on TEXT, finished_on TEXT, notes TEXT DEFAULT '', tags TEXT DEFAULT '', duplicate TEXT DEFAULT '',
-  number TEXT DEFAULT '', finish TEXT DEFAULT '',
+  number TEXT DEFAULT '', finish TEXT DEFAULT '', labels TEXT DEFAULT '',
+  box TEXT DEFAULT '', holds TEXT DEFAULT '',  -- the box set a volume came in, and for a box set the volumes inside, as 1-5
   created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS copies(
   id TEXT PRIMARY KEY, item_id TEXT NOT NULL REFERENCES items(id) ON DELETE CASCADE,
@@ -51,6 +52,10 @@ CREATE TABLE IF NOT EXISTS lookup_cache(code TEXT PRIMARY KEY, body TEXT NOT NUL
 CREATE TABLE IF NOT EXISTS checks(
   item_id TEXT PRIMARY KEY REFERENCES items(id) ON DELETE CASCADE, at TEXT DEFAULT '', about TEXT DEFAULT '', saw TEXT,
   cover TEXT DEFAULT '', fault TEXT DEFAULT '', did TEXT DEFAULT '', fine TEXT DEFAULT '');
+CREATE TABLE IF NOT EXISTS wants(  -- volumes to buy, or ordered already
+  library_id TEXT NOT NULL REFERENCES libraries(id) ON DELETE CASCADE, family TEXT NOT NULL, volume INTEGER NOT NULL,
+  series TEXT NOT NULL, state TEXT NOT NULL, at TEXT NOT NULL, PRIMARY KEY(library_id, family, volume));
+CREATE TABLE IF NOT EXISTS places(name TEXT PRIMARY KEY);
 CREATE TABLE IF NOT EXISTS changes(item_id TEXT PRIMARY KEY, rev INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS ix_changes_rev ON changes(rev);
@@ -66,6 +71,10 @@ for _table, _id in (("items", "id"), ("copies", "item_id"), ("barcodes", "item_i
           INSERT INTO changes VALUES({_row}.{_id}, (SELECT coalesce(max(rev),0)+1 FROM changes))
           ON CONFLICT(item_id) DO UPDATE SET rev=excluded.rev; END;
 """
+
+
+# Without its box, there is nothing left of what was in it. Made last, since a library from before has no such columns until they are added.
+BOXES = "CREATE TRIGGER IF NOT EXISTS empty_box AFTER DELETE ON items WHEN OLD.holds<>'' BEGIN DELETE FROM items WHERE box=OLD.id; END"
 
 
 def now() -> str:
@@ -108,9 +117,10 @@ def init() -> None:
         upgrade(con)
         con.executescript(SCHEMA)
         have = {r["name"] for r in con.execute("PRAGMA table_info(items)")}
-        for column in ("duplicate", "number", "finish"):  # added since the first version
+        for column in ("duplicate", "number", "finish", "labels", "box", "holds"):  # added since the first version
             if column not in have:
                 con.execute(f"ALTER TABLE items ADD COLUMN {column} TEXT DEFAULT ''")
+        con.execute(BOXES)
         con.execute("INSERT OR IGNORE INTO meta VALUES('epoch',?)", (new_id(),))
         if not con.execute("SELECT 1 FROM libraries").fetchone():
             con.executemany("INSERT INTO libraries VALUES(?,?,?,?,?,?,?)",

@@ -1119,3 +1119,122 @@ def test_a_card_saying_there_is_no_picture_is_not_a_cover(api, monkeypatch):
         assert "zoom=0" in lookup.isbn_cover(client, "9781975376017")
         assert "zoom=1" in lookup.isbn_cover(client, "9780316399159")
     lookup._no_cover.clear()
+
+
+def quiet(monkeypatch):
+    monkeypatch.setattr(main, "dress", lambda ids: None)
+
+
+def rows(api, **where):
+    return [i for i in api.get("/api/sync").json()["items"] if all(i[k] == v for k, v in where.items())]
+
+
+def test_a_box_set_is_its_volumes(api, monkeypatch):
+    quiet(monkeypatch)
+    manga = lib(api, "Manga")
+    box = api.post("/api/items", json=dict(library_id=manga, title="Solo Leveling, Vol. 1 - 5 B&N Exclusive Comic Box Set", code="9781975349899", creators="Chugong", acquired_on="2025-03-04")).json()
+    assert (box["holds"], box["series"], box["volume"]) == ("1-5", "Solo Leveling", None)
+    inside = sorted(rows(api, box=box["id"]), key=lambda i: i["volume"])
+    assert [(i["title"], i["creators"], i["acquired_on"]) for i in inside] == [(f"Solo Leveling, Vol. {n}", "Chugong", "2025-03-04") for n in range(1, 6)]
+    assert api.get(f"/api/libraries/{manga}/check").json()["left"] == [{"id": box["id"], "why": ["It has no cover"], "saw": ""}] + [
+        {"id": i["id"], "why": ["It has no cover"], "saw": ""} for i in inside]  # no barcode of their own is as it should be
+    # The volume count can be put right, and what was read stays read.
+    api.patch(f"/api/items/{inside[1]['id']}", json={"status": "done"})
+    api.post(f"/api/items/{box['id']}/box", json={"first": 1, "last": 3, "series": "Solo Leveling Deluxe"})
+    now = sorted(rows(api, box=box["id"]), key=lambda i: i["volume"])
+    assert [(i["title"], i["status"]) for i in now] == [("Solo Leveling Deluxe, Vol. 1", "unread"), ("Solo Leveling Deluxe, Vol. 2", "done"), ("Solo Leveling Deluxe, Vol. 3", "unread")]
+    assert api.post(f"/api/items/{now[0]['id']}/box", json={"first": 1, "last": 2}).status_code == 422
+    api.delete(f"/api/items/{box['id']}")
+    assert rows(api) == []
+
+
+def test_a_box_that_doesnt_say_what_is_inside_is_asked_about(api, monkeypatch):
+    quiet(monkeypatch)
+    manga = lib(api, "Manga")
+    box = api.post("/api/items", json=dict(library_id=manga, title="Wotakoi Complete Manga Box Set", code="9781646516360")).json()["id"]
+    assert "Say which volumes are inside" in api.get(f"/api/libraries/{manga}/check").json()["left"][0]["why"][0]
+    api.post(f"/api/items/{box}/box", json={"first": 1, "last": 6})
+    assert len(rows(api, series="Wotakoi")) == 7
+    api.post(f"/api/items/{box}/box", json={})  # it wasn't one after all
+    assert len(rows(api)) == 1 and rows(api)[0]["holds"] == ""
+    assert main.boxed_series("The Promised Neverland Complete Box Set") == "The Promised Neverland"
+    assert main.boxed_series("Death Note Box Set (Vol.s 1-13)") == "Death Note"
+
+
+def test_a_box_goes_where_its_volumes_go(api, monkeypatch):
+    quiet(monkeypatch)
+    manga, books = lib(api, "Manga"), lib(api, "Books")
+    api.post("/api/items", json=dict(library_id=manga, title="Fox Box Set, Vol. 1-2"))
+    two = [i["id"] for i in rows(api) if i["box"]]
+    api.post("/api/items/move", json={"library_id": books, "ids": two[:1]})
+    assert len(rows(api, library_id=books)) == 1
+    api.post("/api/items/move", json={"library_id": books, "ids": two})
+    assert len(rows(api, library_id=books)) == 3
+    api.post("/api/items/many", json={"ids": two, "delete": True})
+    assert rows(api) == []
+
+
+def test_wanted_volumes_leave_the_list_when_they_come_in(api, monkeypatch):
+    manga = lib(api, "Manga")
+    put = lambda volume, state, series="Demon Slayer": api.put("/api/wants", json=dict(library_id=manga, series=series, volume=volume, state=state))
+    put(1, "want")
+    put(2, "want")
+    assert [(w["volume"], w["state"]) for w in put(2, "ordered").json()["wants"]] == [(1, "want"), (2, "ordered")]
+    assert put(3, "stolen").status_code == 422
+    api.post("/api/scan", json={"code": MANGA})  # volume 1
+    assert [w["volume"] for w in api.get("/api/summary").json()["wants"]] == [2]
+    assert put(2, "", series="The Demon Slayer").json()["wants"] == []
+
+
+def test_shelves(api):
+    manga = lib(api, "Manga")
+    add = lambda n: api.post("/api/items", json=dict(library_id=manga, title=f"Bleach {n}", series="Bleach", volume=n)).json()
+    one, two = add(1)["id"], add(2)["id"]
+    for name in ("Shelf 10", "Shelf 2,  top"):
+        api.post("/api/places", json={"name": name})
+    assert api.get("/api/summary").json()["places"] == ["Shelf 2 top", "Shelf 10"]
+    api.post("/api/items/many", json={"ids": [one, two], "location": "Shelf 10"})
+    assert add(3)["copies"][0]["location"] == "Shelf 10"  # a new volume goes beside the others
+    api.post("/api/places", json={"name": "Shelf 10", "to": "Bedroom"})
+    assert {i["places"] for i in rows(api)} == {"Bedroom"}
+    assert api.delete("/api/places?name=Bedroom").json()["places"] == ["Shelf 2 top"] and len(rows(api)) == 3
+
+
+def test_several_things_change_at_once(api):
+    manga = lib(api, "Manga")
+    ids = [api.post("/api/items", json=dict(library_id=manga, title=f"Bleach {n}", labels="signed,  signed , old")).json()["id"] for n in (1, 2, 3)]
+    assert rows(api)[0]["labels"] == "signed, old"
+    r = api.post("/api/items/many", json={"ids": ids[:2] + ["gone"], "series": "Bleach", "status": "done", "tag": ["for sale", "Signed"], "untag": ["old"]})
+    assert r.json() == {"changed": 2}
+    first, last = api.get(f"/api/items/{ids[0]}").json(), api.get(f"/api/items/{ids[2]}").json()
+    assert (first["series"], first["labels"], bool(first["finished_on"])) == ("Bleach", "for sale, Signed", True)
+    assert (last["series"], last["labels"], last["status"]) == ("", "signed, old", "unread")
+    assert api.post("/api/items/many", json={"ids": ids, "status": "eaten"}).status_code == 422
+    api.post("/api/items/many", json={"ids": ids[:2], "delete": True})
+    assert [i["id"] for i in rows(api)] == ids[2:]
+
+
+def test_the_collection_opens_as_a_spreadsheet(api):
+    import csv
+    import io
+    api.post("/api/scan", json={"code": MANGA})
+    api.post("/api/items", json=dict(library_id=lib(api, "Manga"), title="=HYPERLINK(1)", creators="Ōtomo, Katsuhiro", volume=2.5))
+    r = api.get("/api/export.csv")
+    assert "attachment" in r.headers["content-disposition"] and r.text.startswith("\ufeff")
+    table = list(csv.DictReader(io.StringIO(r.text[1:])))
+    slayer, other = next(x for x in table if x["Title"] == "Demon Slayer"), next(x for x in table if x["Title"] != "Demon Slayer")
+    assert (slayer["Barcode"], slayer["Volume"], slayer["Copies"]) == (f'="{MANGA}"', "1", "1")
+    assert (other["Title"], other["Author or developer"], other["Volume"]) == ("'=HYPERLINK(1)", "Ōtomo, Katsuhiro", "2.5")
+    assert "price" not in r.text.lower()
+    assert len(api.get("/api/export.csv", params={"library": lib(api, "Books")}).text.splitlines()) == 1
+    assert backup.run()["ok"] and MANGA in (TMP / "backups" / "collection.csv").read_text(encoding="utf-8")
+
+
+def test_a_library_from_before_box_sets_opens(api):
+    with db.session() as con:
+        con.execute("DROP TRIGGER empty_box")
+        for c in ("labels", "box", "holds"):
+            con.execute(f"ALTER TABLE items DROP COLUMN {c}")
+        con.execute("DROP TABLE wants")
+    db.init()
+    assert api.post("/api/scan", json={"code": MANGA}).json()["item"]["labels"] == ""
