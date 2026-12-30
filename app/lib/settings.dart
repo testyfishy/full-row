@@ -1,6 +1,7 @@
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
+import 'arrange.dart';
 import 'journal.dart';
 import 'libraries.dart';
 import 'main.dart';
@@ -19,7 +20,8 @@ class SettingsScreen extends StatelessWidget {
       'libraries' => const LibrariesPage(),
       'devices' => const DevicesPage(),
       'browsing' => const _Browsing(),
-      'tabs' => const _Tabs(),
+      'moving' => const _Moving(),
+      'inside' => const _Inside(),
       'sources' => const _Sources(),
       'scanning' => const _Scanning(),
       'security' => const _Security(),
@@ -81,15 +83,16 @@ class _Topics extends StatelessWidget {
       ),
     );
     return _Page('Settings', [
-      const SizedBox(height: 14),
+      _head(context, 'How it looks'),
       topic('appearance', Icons.contrast, 'Appearance', _looks[app.look]!),
-      topic('browsing', Icons.tune, 'Sorting and view'),
-      topic('tabs', Icons.space_dashboard_outlined, 'Tabs and start screen'),
-      const SizedBox(height: 22),
+      topic('browsing', Icons.grid_view, 'Library view', shapes[app.defaults['shape']] ?? ''),
+      topic('inside', Icons.collections_bookmark_outlined, 'Inside a series', shapes[app.defaults['inShape']] ?? ''),
+      topic('moving', Icons.space_dashboard_outlined, 'Preview and navigation'),
+      _head(context, 'Your collection'),
       topic('libraries', Icons.menu_book, 'Libraries', '${app.libraries.length}'),
       topic('scanning', Icons.qr_code_scanner, 'Scanning'),
       topic('sources', Icons.travel_explore, 'Covers and details', on == 0 ? 'Add keys' : '$on of ${keyServices.length} keys'),
-      const SizedBox(height: 22),
+      _head(context, 'Your server'),
       topic('security', Icons.lock_outline, 'Sign-in and security'),
       topic('server', Icons.dns_outlined, 'Server', app.online ? 'Connected' : 'Offline', !app.online),
       topic('backups', Icons.cloud_done_outlined, 'Backups', trouble ? 'Problem' : '', trouble),
@@ -240,8 +243,11 @@ class _Browsing extends StatelessWidget {
     final app = AppScope.of(context), d = app.defaults;
     final statuses = List<String>.from(d['statuses']);
     void flip(String s, bool on) => app.setDefault('statuses', [...statuses.where((x) => x != s), if (on) s]);
-    return _Page('Sorting and view', [
+    return _Page('Library view', [
       _note(context, 'How every library starts out. You can still change it in a library, with the button at the top left.'),
+      _head(context, 'Show as'),
+      _oneOf(context, const {'': 'As set for each library', ...shapes}, d['shape'], (v) => app.setDefault('shape', v)),
+      _sizes(context, false),
       _head(context, 'Sort by'),
       _oneOf(
         context,
@@ -249,34 +255,73 @@ class _Browsing extends StatelessWidget {
         d['sort'],
         (v) => app.setDefault('sort', v),
       ),
-      _head(context, 'Show as'),
-      _oneOf(
-        context,
-        const {'': 'As set for each library', 'cards': 'Cards', 'covers': 'Covers only', 'compact': 'Compact, no pictures'},
-        d['shape'],
-        (v) => app.setDefault('shape', v),
-      ),
       _head(context, 'Start with only'),
       _Switch('Not read or played', statuses.contains('unread'), (on) => flip('unread', on)),
       _Switch('Reading or playing', statuses.contains('in_progress'), (on) => flip('in_progress', on)),
       _Switch('Read or beaten', statuses.contains('done'), (on) => flip('done', on)),
       _Switch('Series with missing volumes', d['gaps'], (on) => app.setDefault('gaps', on)),
       _note(context, 'With all of these off, a library opens showing everything.'),
-      _head(context, 'Point out'),
-      _Switch('Missing volumes', d['missing'], (on) => app.setDefault('missing', on)),
-      _Switch('Duplicates', d['duplicates'], (on) => app.setDefault('duplicates', on)),
+      _head(context, 'Also list'),
+      _Switch('Duplicates, below the libraries', d['duplicates'], (on) => app.setDefault('duplicates', on)),
     ]);
   }
 }
 
-class _Tabs extends StatelessWidget {
-  const _Tabs();
+/// The two size sliders, for covers and for cards.
+Widget _sizes(BuildContext context, bool inside) => Column(
+  crossAxisAlignment: CrossAxisAlignment.start,
+  children: [
+    for (final (shape, name) in const [('covers', 'Size of covers'), ('cards', 'Size of cards')]) ...[
+      _head(context, name),
+      Material(
+        color: Look.of(context).row,
+        child: SizeSlider(shape, inside: inside),
+      ),
+    ],
+  ],
+);
+
+class _Inside extends StatelessWidget {
+  const _Inside();
+  @override
+  Widget build(BuildContext context) {
+    final app = AppScope.of(context), d = app.defaults;
+    return _Page('Inside a series', [
+      _head(context, 'Show as'),
+      _oneOf(context, shapes, d['inShape'], (v) => app.setDefault('inShape', v)),
+      _sizes(context, true),
+      _head(context, 'Order'),
+      _oneOf(context, const {'up': 'First volume first', 'down': 'Last volume first'}, d['inOrder'], (v) => app.setDefault('inOrder', v)),
+      _head(context, 'Point out'),
+      _Switch('Missing volumes', d['missing'], (on) => app.setDefault('missing', on)),
+      _note(context, 'Gaps between the volumes you have.'),
+      _Switch('New and upcoming volumes', d['newer'], (on) => app.setDefault('newer', on)),
+      _note(context, 'What came out after your last volume, and what is announced. Your server checks each series once a week.'),
+    ]);
+  }
+}
+
+class _Moving extends StatelessWidget {
+  const _Moving();
   @override
   Widget build(BuildContext context) {
     final app = AppScope.of(context), d = app.defaults;
     final homes = {'': 'All libraries', 'scan': 'Scan', for (final l in app.libraries) l.id: l.name};
-    return _Page('Tabs and start screen', [
+    return _Page('Preview and navigation', [
+      _head(context, 'Preview at the side, on a large screen'),
+      _oneOf(
+        context,
+        const {'series': 'When a series or item is open', 'always': 'Always', 'never': 'Never'},
+        d['pane'],
+        (v) => app.setDefault('pane', v),
+      ),
+      _note(context, switch (d['pane']) {
+        'always' => 'One tap shows a series in the preview. Tap it again to open it.',
+        'never' => 'An item opens on its own page.',
+        _ => 'The library fills the screen. Open a series and its summary shows beside it, then the book you touch. Leave the series and it closes.',
+      }),
       const SizedBox(height: 14),
+      _Switch('Come back to the same spot in a list', d['place'], (on) => app.setDefault('place', on)),
       _Switch('Show the Progress tab', d['progress'], (on) => app.setDefault('progress', on)),
       _note(context, 'What you are reading or playing now, and what you have finished.'),
       _head(context, 'Open the app to'),

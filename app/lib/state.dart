@@ -2,10 +2,11 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
+import 'dart:ui' as ui;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
-import 'package:flutter/widgets.dart' show AppLifecycleListener, AppLifecycleState, WidgetsBinding;
+import 'package:flutter/widgets.dart' show AppLifecycleListener, AppLifecycleState, Color, WidgetsBinding;
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:http/http.dart' as http;
 import 'package:path_provider/path_provider.dart';
@@ -125,6 +126,15 @@ class AppState extends ChangeNotifier {
     'statuses': <String>[],
     'gaps': false, // only series with missing volumes
     'progress': false, // the Progress tab
+    'pane': 'series', // the preview beside the list: with a series open, always, or never
+    'place': true, // come back to the same spot in a list
+    'inShape': 'cards', // how the inside of a series looks
+    'inOrder': 'up', // first volume first, or last
+    'newer': true, // point out volumes that came out after the last one owned, and announced ones
+    'size': 1.0, // of covers, and of cards, in a library and inside a series
+    'rowSize': 1.0,
+    'inSize': 1.0,
+    'inRowSize': 1.0,
     'home': '', // all libraries, 'scan', or the id of one library
     'missing': true, // point out missing volumes
     'duplicates': true, // the Duplicates line under the libraries
@@ -135,7 +145,9 @@ class AppState extends ChangeNotifier {
     go(() {
       defaults[k] = v;
       if (k == 'sort') sort = v as String;
-      if (k == 'shape') views.clear(); // so it shows everywhere
+      if (k == 'shape') views.removeWhere((id, _) => !id.endsWith('/in')); // so it shows everywhere
+      if (k == 'inShape') views.removeWhere((id, _) => id.endsWith('/in'));
+      if (k == 'pane') paneShut = false;
       if (k == 'statuses' || k == 'gaps') startFilters();
     });
     if (preview) return;
@@ -165,8 +177,60 @@ class AppState extends ChangeNotifier {
   String get shape => switch (_shown) {
     'covers' || 'series covers' => 'covers',
     'compact' || 'series compact' => 'compact',
+    'details' || 'series details' => 'details',
     _ => 'cards',
   };
+
+  /// How the inside of a series looks, in this library.
+  String get inShape => views['${library.id}/in'] ?? defaults['inShape'];
+  Future<void> showInside(String shape) async {
+    go(() => views['${library.id}/in'] = shape);
+    if (!preview) await (await SharedPreferences.getInstance()).setString('views', jsonEncode(views));
+  }
+
+  static String sizeKey(String shape, {bool inside = false}) =>
+      '${inside ? 'in' : ''}${shape == 'covers' ? 'Size' : 'RowSize'}'.replaceFirstMapped(RegExp('^[SR]'), (m) => m[0]!.toLowerCase());
+  double sizeOf(String shape, {bool inside = false}) => (defaults[sizeKey(shape, inside: inside)] as num).toDouble();
+
+  // The preview beside a list, where the screen is wide enough for both.
+  String previewed = ''; // the series it shows when no item is picked
+  bool paneShut = false; // closed for now
+  bool get paneOpen => switch (defaults['pane']) {
+    'always' => true,
+    'never' => false,
+    _ => selectedId != null || tab == 0 && openSeries != null && !paneShut,
+  };
+  bool get paneAlways => defaults['pane'] == 'always';
+  Series? get previewSeries {
+    final name = openSeries ?? (inside && !searching ? previewed : '');
+    return name.isEmpty ? null : seriesOf(library).where((s) => family(s.name) == family(name)).firstOrNull;
+  }
+
+  void enterSeries(String name) => go(() {
+    openSeries = previewed = name;
+    selectedId = detail = null;
+    paneShut = false;
+  });
+  void leaveSeries() => go(() => openSeries = selectedId = detail = null);
+
+  /// Volumes after the last one owned, out or announced, if the person wants to see them.
+  List<Later> newer(Series s) {
+    if (defaults['newer'] != true || !library.isPrint) return const [];
+    final found = summary['newer']?[library.id]?[family(s.name)];
+    if (found is! List) return const [];
+    final top = s.items.fold(0.0, (t, i) => i.volume != null && i.volume! > t ? i.volume! : t);
+    return [
+      for (final j in found)
+        if (j['volume'] > top) Later(Map<String, dynamic>.from(j)),
+    ];
+  }
+
+  /// Every volume there is to buy: gaps, and what came out since.
+  List<int> lacking(Series s) => [
+    if (defaults['missing'] == true) ...s.missing,
+    for (final l in newer(s))
+      if (l.out) l.volume,
+  ];
   Future<void> show({bool? grouped, String? shape}) async {
     final g = grouped ?? this.grouped, s = shape ?? this.shape;
     go(() => views[library.id] = g ? 'series $s' : s);
@@ -280,7 +344,7 @@ class AppState extends ChangeNotifier {
   /// What the back gesture closes next, innermost first. Null at the top, where it leaves the app.
   void Function()? get back {
     if (selectedId != null && tab < 2) return () => select(null);
-    if (tab == 0 && openSeries != null) return () => go(() => openSeries = null);
+    if (tab == 0 && openSeries != null) return leaveSeries;
     if (tab == 0 && showDuplicates) return () => go(() => showDuplicates = false);
     if (tab == 0 && searching) {
       return () => go(() {
@@ -297,7 +361,8 @@ class AppState extends ChangeNotifier {
   void openLibrary(Library l) => go(() {
     libraryId = l.id;
     startFilters();
-    openSeries = null;
+    openSeries = selectedId = detail = null;
+    previewed = '';
     inside = true;
   });
 
@@ -478,6 +543,25 @@ class AppState extends ChangeNotifier {
     }();
   }
 
+  /// The color a cover has where its count sits, so the count can stand out from it.
+  final _tints = <String, Future<Color>>{};
+  Future<Color> tint(String name) => _tints[name] ??= () async {
+    final codec = await ui.instantiateImageCodec(await cover(name), targetWidth: 16);
+    final image = (await codec.getNextFrame()).image;
+    final px = (await image.toByteData())!.buffer.asUint8List();
+    var r = 0, g = 0, b = 0, n = 0;
+    for (var y = image.height * 3 ~/ 4; y < image.height; y++) {
+      for (var x = 9; x < 16; x++, n++) {
+        final at = (y * 16 + x) * 4;
+        r += px[at];
+        g += px[at + 1];
+        b += px[at + 2];
+      }
+    }
+    image.dispose();
+    return Color.fromARGB(255, r ~/ n, g ~/ n, b ~/ n);
+  }();
+
   Map<String, String> get headers => {'Authorization': 'Bearer $token'};
 
   bool _posting = false;
@@ -608,7 +692,7 @@ class AppState extends ChangeNotifier {
     final gaps = {
       if (onlyGaps)
         for (final s in seriesOf(library))
-          if (s.missing.isNotEmpty) family(s.name),
+          if (s.missing.isNotEmpty || newer(s).any((l) => l.out)) family(s.name),
     };
     return inLibrary(library)
         .where(
@@ -1114,6 +1198,8 @@ class AppState extends ChangeNotifier {
   };
   Future<Item> addFound(Map<String, dynamic> f, {required String code, required DateTime on}) =>
       create({..._details(f), 'code': code, 'acquired_on': isoDate(on)});
+
+  Future<void> setCover(String id, Map<String, dynamic> choice) async => _take(await call('POST', '/api/items/$id/cover', body: choice, seconds: 40));
 
   /// It is really this one. Copies, dates, notes and its barcode stay.
   Future<Item> rematch(String id, Map<String, dynamic> f) async {

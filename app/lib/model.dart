@@ -232,6 +232,31 @@ class Series {
   }
 }
 
+/// A volume that came out, or is announced, after the last one owned.
+class Later {
+  Later(Map<String, dynamic> j) : volume = (j['volume'] as num).toInt(), released = j['released'] ?? '', title = j['title'] ?? '';
+  final int volume;
+  final String released, title; // the date may be only a year and month
+
+  /// Out already. With no day given, it counts from the end of that month.
+  bool get out {
+    final p = [for (final s in released.split('-')) int.tryParse(s) ?? 1];
+    final now = DateTime.now();
+    final day = switch (p) {
+      [final y, final m, final d, ...] => DateTime(y, m, d),
+      [final y, final m] => DateTime(y, m + 1, 0),
+      [final y] => DateTime(y, 12, 31),
+      _ => now,
+    };
+    return !day.isAfter(now);
+  }
+
+  String get when => switch (released.split('-')) {
+    [final y, final m] => '${_months[(int.tryParse(m) ?? 1) - 1]} $y',
+    _ => prettyDate(released),
+  };
+}
+
 /// "3, 5-7" reads better than a long list of numbers.
 String ranges(List<int> ns) {
   final out = <String>[];

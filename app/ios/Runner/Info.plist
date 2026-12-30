@@ -3,7 +3,9 @@
 <plist version="1.0">
 <dict>
 	<key>NSCameraUsageDescription</key>
-	<string>Scans barcodes and reads trading cards. Pictures are never saved or sent.</string>
+	<string>Scans barcodes, reads trading cards, and takes a picture of a cover when you ask. Scanning never saves pictures.</string>
+	<key>NSPhotoLibraryUsageDescription</key>
+	<string>Lets you pick a picture to use as a cover.</string>
 	<key>NSFaceIDUsageDescription</key>
 	<string>Opens your library, if you turn the lock on in Settings.</string>
 	<key>ITSAppUsesNonExemptEncryption</key>

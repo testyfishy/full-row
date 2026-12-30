@@ -1,14 +1,20 @@
 import 'dart:convert';
+import 'dart:ui' as ui;
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' show Response;
 import 'package:http/testing.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:local_auth_platform_interface/local_auth_platform_interface.dart';
+import 'package:personal_library/cover.dart';
+import 'package:personal_library/detail.dart';
+import 'package:personal_library/library.dart';
 import 'package:personal_library/main.dart';
 import 'package:personal_library/match.dart';
 import 'package:personal_library/model.dart';
 import 'package:personal_library/reader.dart';
+import 'package:personal_library/series.dart';
+import 'package:personal_library/shelf.dart';
 import 'package:personal_library/state.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -70,7 +76,17 @@ AppState state() => AppState()
     vol('Frieren', 5),
     vol('A Game With Quite A Long Title', 1, library: 'g'),
     card('Cloud, Midgar Mercenary', 'FIN 100', 4),
-  ];
+  ]
+  ..summary = {
+    'newer': {
+      'm': {
+        'frieren': [
+          {'volume': 6, 'released': '2024-04-22', 'title': 'Frieren, Vol. 6', 'isbn': ''},
+          {'volume': 7, 'released': '2999-03', 'title': 'Frieren, Vol. 7', 'isbn': ''},
+        ],
+      },
+    },
+  };
 
 void main() {
   test('series shows the gaps', () {
@@ -161,7 +177,17 @@ void main() {
           () => app.statuses = {'unread', 'done'},
           () => app.onlyGaps = true,
           () => app.resetFilters(),
-          () => app.openSeries = 'Frieren',
+          () => app.views[app.library.id] = 'series details',
+          () => app.previewed = 'Frieren',
+          () => app.defaults['pane'] = 'always',
+          () => app.defaults['pane'] = 'series',
+          () => app.enterSeries('Frieren'),
+          for (final shape in ['covers', 'details', 'compact', 'cards']) () => app.views['m/in'] = shape,
+          () => app.defaults['inSize'] = app.defaults['inRowSize'] = app.defaults['size'] = app.defaults['rowSize'] = 2.4,
+          () => app.views['m/in'] = 'covers',
+          () => app.defaults['inSize'] = app.defaults['inRowSize'] = app.defaults['size'] = app.defaults['rowSize'] = 1.0,
+          () => app.select('Frieren1'),
+          () => app.select(null),
           () => app.openLibrary(app.libraries[1]),
           () => app.openLibrary(app.libraries[3]),
           () => app.views[app.library.id] = 'series',
@@ -178,7 +204,19 @@ void main() {
           () => app.showDuplicates = false,
           () => app.tab = 1,
           () => app.tab = 2,
-          for (final p in ['appearance', 'browsing', 'tabs', 'scanning', 'sources', 'security', 'server', 'backups', 'about', 'libraries'])
+          for (final p in [
+            'appearance',
+            'browsing',
+            'inside',
+            'moving',
+            'scanning',
+            'sources',
+            'security',
+            'server',
+            'backups',
+            'about',
+            'libraries',
+          ])
             () => app.page = p,
           () => app.page = 'devices',
           () => app.asking = {
@@ -401,8 +439,9 @@ void main() {
     expect(find.text('Add or change libraries'), findsNothing);
     await tester.tap(find.text('Settings').last);
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Tabs and start screen'));
+    await tester.tap(find.text('Preview and navigation'));
     await tester.pumpAndSettle();
+    await tester.ensureVisible(find.text('Show the Progress tab'));
     await tester.tap(find.text('Show the Progress tab'));
     await tester.pumpAndSettle();
     expect(find.text('Progress'), findsOneWidget);
@@ -624,6 +663,228 @@ void main() {
       expect(tabs, findsNWidgets(4));
       expect(tester.getTopLeft(tabs.first).dy, greaterThan(190), reason: '$size'); // the tallest seen ends at 183
       expect(tester.getBottomLeft(tabs.last).dy, lessThanOrEqualTo(size.height - 14));
+    }
+  });
+
+  /// iPhone Duo, opened.
+  Future<AppState> open(WidgetTester tester, {Size size = const Size(951, 669), AppState? with_}) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = size;
+    tester.view.padding = const FakeViewPadding(right: 84, bottom: 34);
+    addTearDown(tester.view.reset);
+    SharedPreferences.setMockInitialValues({});
+    final app = with_ ?? state();
+    await tester.pumpWidget(LibraryApp(app));
+    app.openLibrary(app.libraries.first);
+    await tester.pumpAndSettle();
+    return app;
+  }
+
+  testWidgets('the library fills the screen, and the preview comes and goes with a series', (tester) async {
+    final app = await open(tester);
+    double wide() => tester.getSize(find.byType(LibraryScreen)).width;
+    expect(wide(), greaterThan(800));
+    expect(find.byType(SeriesPane), findsNothing);
+    await tester.tap(find.text('Frieren').last);
+    await tester.pumpAndSettle();
+    expect(wide(), lessThan(500));
+    expect(find.byType(SeriesPane), findsOneWidget); // its summary, until a book is touched
+    expect(find.text('Out since your last'), findsOneWidget);
+    await tester.tap(find.text('Frieren, Vol. 2'));
+    await tester.pumpAndSettle();
+    expect(find.byType(DetailScreen), findsOneWidget);
+    await tester.tap(find.byTooltip('Close')); // back to the summary
+    await tester.pumpAndSettle();
+    expect((find.byType(SeriesPane).evaluate().length, app.selectedId), (1, null));
+    await tester.tap(find.byTooltip('Close preview'));
+    await tester.pumpAndSettle();
+    expect(wide(), greaterThan(800));
+    await tester.tap(find.text('Frieren, Vol. 2'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Manga').first); // out of the series: everything closes
+    await tester.pumpAndSettle();
+    expect((wide() > 800, app.selectedId, app.openSeries), (true, null, null));
+  });
+
+  testWidgets('with the preview always there, one tap looks and the next opens', (tester) async {
+    final app = await open(tester);
+    await app.setDefault('pane', 'always');
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Frieren').first);
+    await tester.pumpAndSettle();
+    expect((app.openSeries, find.byType(SeriesPane).evaluate().length), (null, 1));
+    await tester.tap(find.text('Open series'));
+    await tester.pumpAndSettle();
+    expect(app.openSeries, 'Frieren');
+    await tester.tap(find.text('Frieren, Vol. 1'));
+    await tester.pumpAndSettle();
+    app.leaveSeries();
+    await tester.pumpAndSettle();
+    expect((app.selectedId, find.byType(SeriesPane).evaluate().length), (null, 1)); // the series again, not the last book
+    await tester.tap(find.text('Frieren').first); // already chosen, so this opens it
+    await tester.pumpAndSettle();
+    expect(app.openSeries, 'Frieren');
+    app.leaveSeries();
+    await app.setDefault('pane', 'never');
+    app.enterSeries('Frieren');
+    await tester.pumpAndSettle();
+    expect(find.byType(SeriesPane), findsNothing);
+  });
+
+  testWidgets('a list is where it was left', (tester) async {
+    for (final keep in [true, false]) {
+      await tester.pumpWidget(const SizedBox());
+      final app = state()..items = [for (var i = 0; i < 90; i++) vol('Series ${'$i'.padLeft(2, '0')}', 1)];
+      await open(tester, with_: app, size: const Size(466, 678));
+      app.defaults['place'] = keep;
+      for (final shape in ['cards', 'covers']) {
+        await app.show(shape: shape);
+        await tester.pumpAndSettle();
+        await tester.drag(find.byType(Shelf), const Offset(0, -900));
+        await tester.pumpAndSettle();
+        double at() =>
+            tester.state<ScrollableState>(find.descendant(of: find.byType(Shelf), matching: find.byType(Scrollable)).first).position.pixels;
+        final before = at();
+        expect(before, greaterThan(300));
+        app.enterSeries('Series 40');
+        await tester.pumpAndSettle();
+        app.leaveSeries();
+        await tester.pumpAndSettle();
+        expect(at(), keep ? closeTo(before, 1) : 0);
+      }
+    }
+  });
+
+  testWidgets('what came out since, and what is coming, is shown and can be turned off', (tester) async {
+    final app = await open(tester);
+    final frieren = app.visibleSeries.firstWhere((s) => s.name == 'Frieren');
+    expect(app.lacking(frieren), [3, 4, 6]);
+    expect((app.newer(frieren).last.out, app.newer(frieren).last.when), (false, 'Mar 2999'));
+    app.enterSeries('Frieren');
+    await tester.pumpAndSettle();
+    expect(find.text('3 volumes owned, 1 read. Missing 3–4, 6. Vol. 7 due Mar 2999'), findsOneWidget);
+    expect(find.text('Frieren, Vol. 6'), findsOneWidget);
+    await app.setDefault('inOrder', 'down');
+    await tester.pumpAndSettle();
+    expect(tester.getTopLeft(find.text('Frieren, Vol. 7')).dy, lessThan(tester.getTopLeft(find.text('Frieren, Vol. 5')).dy));
+    await app.setDefault('newer', false);
+    await app.setDefault('missing', false);
+    await tester.pumpAndSettle();
+    expect(find.text('Frieren, Vol. 6'), findsNothing);
+    expect(find.text('Frieren, Vol. 3'), findsNothing);
+    app.items.add(vol('Frieren', 6)); // bought it
+    await app.setDefault('newer', true);
+    expect(app.newer(app.seriesOf(app.library).firstWhere((s) => s.name == 'Frieren')).map((l) => l.volume), [7]);
+  });
+
+  test('a count can be read on any cover', () {
+    double contrast(Color a, Color b) {
+      final x = a.computeLuminance() + .05, y = b.computeLuminance() + .05;
+      return x > y ? x / y : y / x;
+    }
+
+    for (var r = 0; r < 256; r += 51) {
+      for (var g = 0; g < 256; g += 51) {
+        for (var b = 0; b < 256; b += 51) {
+          final art = Color.fromARGB(255, r, g, b);
+          final (back, text) = CountBadge.colors(art);
+          expect(contrast(back, text), greaterThan(9), reason: '$art');
+          expect(contrast(back, art), greaterThan(2.4), reason: '$art'); // and the badge stands out from the art
+        }
+      }
+    }
+  });
+
+  testWidgets('a cover can be picked, set straight, or photographed', (tester) async {
+    final red = await tester.runAsync(() async {
+      final canvas = ui.PictureRecorder();
+      Canvas(canvas).drawRect(const Rect.fromLTWH(0, 0, 60, 90), Paint()..color = const Color(0xFFCC2020));
+      final image = await canvas.endRecording().toImage(60, 90);
+      return (await image.toByteData(format: ui.ImageByteFormat.png))!.buffer.asUint8List();
+    });
+    final picture = base64Encode(red!), sent = <Map<String, dynamic>>[];
+    final app = AppState(
+      client: MockClient((r) async {
+        final body = r.body.isEmpty ? <String, dynamic>{} : jsonDecode(r.body) as Map<String, dynamic>;
+        if (r.method == 'POST') sent.add(body);
+        final reply = r.url.path.endsWith('/covers')
+            ? {
+                'covers': [
+                  {'url': '', 'from': 'Now', 'corners': null, 'picture': picture},
+                  {
+                    'url': 'https://books.google.com/x',
+                    'from': 'This edition',
+                    'corners': [
+                      [.1, .1],
+                      [.8, 0],
+                      [.8, 1],
+                      [.1, .9],
+                    ],
+                    'picture': picture,
+                  },
+                ],
+              }
+            : body['save'] == true
+            ? {...vol('Frieren', 1).json, 'copies': [], 'barcodes': []}
+            : {'picture': picture};
+        return Response(jsonEncode(reply), 200);
+      }),
+    )..ready = true;
+    final like = state();
+    app
+      ..server = like.server
+      ..token = 't'
+      ..libraries = like.libraries
+      ..items = like.items;
+    for (final size in const [Size(466, 678), Size(678, 466), Size(951, 669), Size(393, 852)]) {
+      sent.clear();
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = size;
+      addTearDown(tester.view.reset);
+      Future<void> settle() async {
+        for (var i = 0; i < 6; i++) {
+          await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 15)));
+          await tester.pump(const Duration(milliseconds: 60));
+        }
+      }
+
+      await tester.pumpWidget(
+        AppScope(
+          state: app,
+          child: MaterialApp(
+            home: Scaffold(
+              body: Builder(
+                builder: (context) => TextButton(
+                  onPressed: () => showDialog<void>(
+                    context: context,
+                    builder: (_) => Dialog.fullscreen(child: CoverEditor(app, app.items.first, take: (_) async => red)),
+                  ),
+                  child: const Text('Go'),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.tap(find.text('Go'));
+      await settle();
+      expect(find.text('How it will look'), findsOneWidget);
+      await tester.tap(find.text('This edition'));
+      await settle();
+      expect(sent.last, containsPair('save', false));
+      final drawing = find.byWidgetPredicate((w) => w is CustomPaint && w.painter.runtimeType.toString() == '_Outline');
+      await tester.dragFrom(tester.getTopLeft(drawing) + const Offset(24, 30), const Offset(12, 12));
+      await settle();
+      expect(sent.last['corners'][0][0], greaterThan(.1));
+      expect(sent.last['corners'][2], [.8, 1]);
+      await tester.tap(find.text('Take a photo'));
+      await settle();
+      expect((sent.last['photo'] as String).isNotEmpty, isTrue);
+      await tester.tap(find.text('Save'));
+      await settle();
+      expect(sent.last['save'], isTrue);
+      expect(find.byType(CoverEditor), findsNothing);
+      expect(tester.takeException(), isNull);
     }
   });
 }

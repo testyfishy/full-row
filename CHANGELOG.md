@@ -1,5 +1,18 @@
 # Changelog
 
+## 1.9.0
+
+- Change just the cover of something: pick another edition's, use a photo, or straighten the one it has by dragging its corners
+- A book photographed from the side is turned to face the front by itself, so covers look alike
+- On a large screen the library fills it. Open a series and its summary shows beside it, then the book you touch, and all of it closes when you leave. Settings can keep the preview there always, or never
+- The inside of a series has its own view, order and size, apart from the library's
+- A slider for the size of covers and cards, and a Detailed view with more facts in the same space
+- New and upcoming volumes: your server checks each series once a week, and shows what came out after your last volume and what is announced
+- Lists come back to the spot you left
+- The count on a cover takes its color from the art behind it, so it can always be read
+- Settings are grouped into how it looks, your collection, and your server
+- Sharper covers where a source has a larger one
+
 ## 1.8.0
 
 - Books are found without an API key through Google Books, Open Library and the Library of Congress, so special editions and new releases turn up too

@@ -5,7 +5,6 @@ import 'package:material_ui/material_ui.dart';
 import 'package:text_sight/text_sight.dart' hide TextSight;
 
 import 'journal.dart';
-import 'library.dart' show plural;
 import 'main.dart';
 import 'model.dart';
 import 'reader.dart';

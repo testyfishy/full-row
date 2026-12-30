@@ -331,7 +331,9 @@ class StatusMark extends StatelessWidget {
       children: [
         Icon(item.status == 'done' ? Icons.check : Icons.bookmark, size: 15, color: look.accent),
         const SizedBox(width: 3),
-        Text(AppScope.of(context).libraryOf(item).status(item.status), style: TextStyle(fontSize: 13, color: look.accent)),
+        Flexible(
+          child: Text(AppScope.of(context).libraryOf(item).status(item.status), style: TextStyle(fontSize: 13, color: look.accent)),
+        ),
       ],
     );
   }
@@ -398,4 +400,15 @@ Future<bool> addAnother(BuildContext context, AppState app, Item item) async {
     await app.addCopy(item.id, DateTime.now());
     await app.edit(item.id, {'duplicate': v});
   });
+}
+
+String plural(int n, String one, [String? many]) => '$n ${n == 1 ? one : many ?? '${one}s'}';
+
+/// Whether the screen has room for a preview beside the list.
+class Pane extends InheritedWidget {
+  const Pane({super.key, required this.fits, required super.child});
+  final bool fits;
+  static bool of(BuildContext context) => context.dependOnInheritedWidgetOfExactType<Pane>()?.fits ?? false;
+  @override
+  bool updateShouldNotify(Pane old) => old.fits != fits;
 }

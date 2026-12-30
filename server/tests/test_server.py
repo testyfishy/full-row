@@ -976,7 +976,9 @@ def test_a_card_saying_there_is_no_picture_is_not_a_cover(api, monkeypatch):
     ImageDraw.Draw(card).rectangle((90, 180, 480, 580), fill=(190, 190, 190))
     out = BytesIO()
     card.save(out, "PNG")
-    small, large, none = photo_of(128, 190), photo_of(1280, 1900), out.getvalue()
+    large, none, less = photo_of(1280, 1900), out.getvalue(), BytesIO()
+    Image.open(BytesIO(large)).resize((128, 190)).save(less, "PNG")
+    small = less.getvalue()
     has = {"9781975376017": large, "9780316399159": none}
 
     def web(r):

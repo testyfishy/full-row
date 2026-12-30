@@ -1,5 +1,6 @@
 import 'package:material_ui/material_ui.dart';
 
+import 'cover.dart';
 import 'main.dart';
 import 'match.dart';
 import 'model.dart';
@@ -39,7 +40,7 @@ class DetailScreen extends StatelessWidget {
       children: [
         TitleBar(
           embedded ? library.name : '',
-          leading: embedded ? null : BackTo('Back', () => app.select(null)),
+          leading: embedded ? BarButton(Icons.close, 'Close', () => app.select(null)) : BackTo('Back', () => app.select(null)),
           actions: [
             BarButton(Icons.edit_outlined, 'Edit details', () => showDialog<void>(context: context, builder: (_) => EditDialog(app, item))),
             PopupMenuButton<String>(
@@ -47,6 +48,7 @@ class DetailScreen extends StatelessWidget {
               color: look.sheet,
               onSelected: (v) async {
                 if (v == 'copy') await addAnother(context, app, item);
+                if (v == 'cover' && context.mounted) await changeCover(context, app, item);
                 if (v == 'match' && context.mounted) {
                   final m = await showDialog<Match>(
                     context: context,
@@ -82,6 +84,7 @@ class DetailScreen extends StatelessWidget {
               },
               itemBuilder: (_) => [
                 if (!library.isCard) const PopupMenuItem(value: 'match', child: Text('Wrong item? Find the right match')),
+                if (!library.isCard) const PopupMenuItem(value: 'cover', child: Text('Change the cover')),
                 const PopupMenuItem(value: 'copy', child: Text('Add another copy')),
                 if (item.needsReview) const PopupMenuItem(value: 'retry', child: Text('Look up again')),
                 const PopupMenuItem(value: 'delete', child: Text('Delete')),
@@ -99,7 +102,10 @@ class DetailScreen extends StatelessWidget {
                 child: Row(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Cover(item, width: 112),
+                    GestureDetector(
+                      onTap: library.isCard ? null : () => changeCover(context, app, item),
+                      child: Semantics(label: 'Cover', button: true, hint: 'Change it', child: Cover(item, width: 112)),
+                    ),
                     const SizedBox(width: 16),
                     Expanded(
                       child: Column(

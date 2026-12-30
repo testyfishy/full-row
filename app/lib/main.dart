@@ -9,6 +9,7 @@ import 'package:material_ui/material_ui.dart';
 import 'detail.dart';
 import 'library.dart';
 import 'scan.dart';
+import 'series.dart';
 import 'settings.dart';
 import 'signin.dart';
 import 'state.dart';
@@ -107,14 +108,21 @@ class Shell extends StatelessWidget {
     };
 
     Widget body;
-    if (wide && size.width > size.height && app.tab < 2) {
-      final fold = size.width / 2;
+    final fits = wide && size.width > size.height; // room for a preview beside the list
+    if (fits && app.tab < 2 && app.paneOpen) {
+      final fold = size.width / 2, series = app.tab == 0 ? app.previewSeries : null;
       body = Row(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           SizedBox(width: fold, child: page),
           VerticalDivider(width: 1, color: look.line),
-          Expanded(child: app.selectedId == null ? const EmptyDetail() : DetailScreen(key: ValueKey(app.selectedId), embedded: true)),
+          Expanded(
+            child: app.selectedId != null
+                ? DetailScreen(key: ValueKey(app.selectedId), embedded: true)
+                : series != null && series.items.isNotEmpty
+                ? SeriesPane(series, key: ValueKey('${app.libraryId} ${series.name}'))
+                : const EmptyDetail(),
+          ),
         ],
       );
     } else {
@@ -122,7 +130,11 @@ class Shell extends StatelessWidget {
     }
     body = Strip(
       wide: wide,
-      child: MediaQuery.removePadding(context: context, removeRight: side, child: body),
+      child: MediaQuery.removePadding(
+        context: context,
+        removeRight: side,
+        child: Pane(fits: fits, child: body),
+      ),
     );
 
     return PopScope(
