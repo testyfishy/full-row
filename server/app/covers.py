@@ -59,26 +59,23 @@ def side_view(img: Image.Image) -> list[Point] | None:
     if len(inside) < w * .5 or inside[-1] - inside[0] + 1 != len(inside):
         return None
     first, last = inside[0], inside[-1]
-    best = None
-    for ridge in range(first + 12, last - 11):
-        a, b = range(first + 3, ridge - 1), range(ridge + 2, last - 2)
-        if len(a) < 8 or len(b) < 8:
-            continue
-        lines = [_line(r, [e[x] for x in r]) for r in (a, b) for e in (tops, bottoms)]
-        off = sum(line[2] * len(r) for line, r in zip(lines, (a, a, b, b))) / (len(a) + len(b)) / 2
-        if best is None or off < best[0]:
-            best = off, ridge, lines
-    if not best or best[0] > 1.6:
-        return None
-    _, ridge, (top_a, low_a, top_b, low_b) = best
-    if not (top_a[0] < -.015 and low_a[0] > .015 and top_b[0] > .015 and low_b[0] < -.015):
-        return None  # spreads toward the ridge, then closes
-    left = ridge - first >= last - ridge
-    start, end, top, low = (first, ridge, top_a, low_a) if left else (ridge, last, top_b, low_b)
-    if (end - start) < .6 * (last - first) or max(top[2], low[2]) > 1.6:
-        return None
+    height = lambda x: bottoms[x] - tops[x]
+    peak = max(map(height, inside))
+    near = [x for x in inside if height(x) >= peak - 1]  # the corner of the book nearest to the camera
     y = lambda line, x: line[0] * x + line[1]
-    return [(px_ / w, py / h) for px_, py in ((start + 1, y(top, start) + 1), (end - 1, y(top, end) + 1), (end - 1, y(low, end) - 1), (start + 1, y(low, start) - 1))]
+    best = None
+    for start, end, side in ((first, near[-1], range(near[-1] + 3, last - 2)), (near[0], last, range(first + 3, near[0] - 2))):
+        if end - start < .6 * (last - first) or len(side) < 8:
+            continue
+        run = range(start + 3, end - 2)
+        top, low = _line(run, [tops[x] for x in run]), _line(run, [bottoms[x] for x in run])
+        lean = 1 if start == first else -1  # which way the front opens
+        spread = min(-top[0] * lean, low[0] * lean)
+        drop = peak - sum(map(height, side)) / len(side)
+        if spread > .015 and max(top[2], low[2]) < 1.3 and drop > h * .015 and (best is None or end - start > best[0]):
+            corners = (start + 1, y(top, start) + 1), (end - 1, y(top, end) + 1), (end - 1, y(low, end) - 1), (start + 1, y(low, start) - 1)
+            best = end - start, [(x / w, v / h) for x, v in corners]
+    return best and best[1]
 
 
 def flat(img: Image.Image, ratio: float = 1.5) -> Image.Image:
