@@ -878,7 +878,7 @@ def test_a_book_as_google_describes_it_can_be_saved(api, monkeypatch):
     monkeypatch.setattr(lookup, "by_code", lambda con, code, hint="": (dict(d, doubt=""), False))
     r = api.post("/api/scan", json={"code": "9781959001331", "ask": True}).json()
     assert r["result"] == "added" and r["item"]["title"] == "Unsouled"
-    bare = api.post("/api/items", json={"library_id": lib(api, "Books"), "title": "Bare", "code": "9780316399159"}).json()
+    bare = api.post("/api/items", json={"library_id": lib(api, "Books"), "title": "Bare", "code": "9781646511501"}).json()
     main.enrich(pause=0)
     assert api.get(f"/api/items/{bare['id']}").json()["creators"] == "Will Wight"
     found = api.get("/api/search?q=unsouled").json()["results"][0]
