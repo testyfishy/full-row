@@ -24,7 +24,7 @@ import pytest
 from fastapi.testclient import TestClient
 from PIL import Image
 
-from app import backup, codes, covers, db, gate, keys, lookup, main, problems, signin
+from app import backup, codes, covers, db, decks, gate, gear, keys, lookup, main, problems, signin, volumes
 
 KEY = "test-token-0123456789"
 ME = {"username": "Aki", "password": "correct horse battery", "device": "Test phone"}
@@ -149,7 +149,7 @@ def test_scans_sort_themselves_and_a_picked_library_wins(api, monkeypatch):
     art = lookup._book("The Art of Splatoon", cats="Games")
     assert art["kind"] == "art_book"
     monkeypatch.setattr(lookup, "by_code", lambda con, code, hint="": (dict(art), False))
-    assert names[api.post("/api/scan", json={"code": "9781506703817"}).json()["item"]["library_id"]] == "Art Books"
+    assert names[api.post("/api/scan", json={"code": "9781506703817"}).json()["item"]["library_id"]] == "Art & Game Books"
     picked = api.post("/api/scan", json={"code": "9780441013593", "library": lib(api, "Books")}).json()
     assert names[picked["item"]["library_id"]] == "Books"
 
@@ -165,7 +165,7 @@ def test_kinds(title, cats, kind):
 def test_libraries_are_yours_to_arrange(api):
     new = api.post("/api/libraries", json={"name": "Game Art", "format": "print", "view": "covers", "sorts": ["art_book"]}).json()
     libs = {x["name"]: x for x in api.get("/api/summary").json()["libraries"]}
-    assert libs["Game Art"]["sorts"] == ["art_book"] and libs["Art Books"]["sorts"] == []
+    assert libs["Game Art"]["sorts"] == ["art_book"] and libs["Art & Game Books"]["sorts"] == []
     api.patch(f"/api/libraries/{new['id']}", json={"name": "Game Art Books"})
     order = [new["id"], *[x["id"] for n, x in libs.items() if n != "Game Art"]]
     assert api.put("/api/libraries/order", json=order).json()["libraries"][0]["name"] == "Game Art Books"
@@ -182,9 +182,9 @@ def test_removing_a_library_keeps_its_items(api):
 def test_moving_several_items_reaches_the_phone(api):
     item = api.post("/api/scan", json={"code": MANGA}).json()["item"]
     s = api.get("/api/sync").json()
-    api.post("/api/items/move", json={"ids": [item["id"]], "library_id": lib(api, "Art Books")})
+    api.post("/api/items/move", json={"ids": [item["id"]], "library_id": lib(api, "Art & Game Books")})
     s = api.get("/api/sync", params={"epoch": s["epoch"], "since": s["rev"]}).json()
-    assert s["items"][0]["library_id"] == lib(api, "Art Books")
+    assert s["items"][0]["library_id"] == lib(api, "Art & Game Books")
 
 
 def test_keys_are_checked_hidden_and_not_backed_up(api, monkeypatch):
@@ -1071,7 +1071,83 @@ def test_the_cover_alone_can_be_changed(api, monkeypatch):
     assert api.post(path, json={"url": "https://192.168.1.1/x.jpg"}).status_code in (401, 422)
 
 
-def test_newer_volumes_of_a_series_are_found(api, monkeypatch):
+@pytest.fixture
+def sites(monkeypatch):
+    """The publishers' own pages, by address. Nothing else is there."""
+    pages = {}
+    monkeypatch.setattr(volumes, "_page", lambda client, url: pages.get(url, ""))
+    monkeypatch.setattr(volumes, "_lists", {})
+    return pages
+
+
+def test_a_publishers_own_list_finds_the_next_volumes(sites, monkeypatch):
+    monkeypatch.setattr(lookup, "google_feed", lambda *a: [])
+    loc = lambda t: f"<loc>https://yenpress.com/titles/{t}</loc>"
+    sites["https://yenpress.com/sitemap.xml"] = "".join(map(loc, (
+        "9780000000019-lord-of-cats-vol-1", "9780000000026-lord-of-cats-vol-2", "9780000000033-lord-of-cats-vol-2", "9780000000040-lord-of-cats-vol-3-manga", "9780000000057-lord-of-cats-vol-4")))
+    sites["https://yenpress.com/titles/9780000000026-lord-of-cats-vol-2"] = "<p>Series Lord of Cats ISBN 9780000000026 <b>Release Date</b> Jan 16, 2024</p>"  # the audiobook
+    sites["https://yenpress.com/titles/9780000000033-lord-of-cats-vol-2"] = "<p>Trim Size 5 ISBN 9780000000033 <b>Release Date</b> <i>Sep 06, 2022</i></p>"
+    sites["https://yenpress.com/titles/9780000000057-lord-of-cats-vol-4"] = "<p>Trim Size 5 <b>Release Date</b> Feb 09, 2999</p>"
+    one = dict(title="Lord of Cats, Vol. 1 (Volume 1)", series="Lord of Cats", volume=1, publisher="Yen On", isbn="9780000000019")
+    assert [(v["volume"], v["released"], v["isbn"]) for v in volumes.later(None, [one], ["light_novel"], pause=0)] == [(2, "2022-09-06", "9780000000033"), (4, "2999-02-09", "9780000000057")]
+    assert volumes.place_of(None, "Lord of Cats: The Tale of a Thousand Naps", "Yen On", "9780000000019") == ("Lord of Cats", 1)
+    sites["https://sevenseasentertainment.com/series-sitemap.xml"] = "<loc>https://sevenseasentertainment.com/series/thunder-puppets-omnibus/</loc>"
+    book = lambda t, d, i: f'<a class="series-volume" href="x"> <h3>{t}</h3> <b>Release Date</b>: {d}</br> <b>ISBN:</b> {i} </a>'
+    sites["https://sevenseasentertainment.com/series/thunder-puppets-omnibus/"] = book("Thunder Puppets Omnibus I (Vol. 1-2)", "Dec 06, 2022", "978-1-68579-335-7") + book("Thunder Puppets Omnibus II (Vol. 3-4)", "Jan 24, 2023", "978-1-68579-336-4")
+    own = dict(title="Thunder Puppets Omnibus I", series="Thunder Puppets", volume=1, publisher="Seven Seas", isbn="9781685793357")
+    assert [(v["volume"], v["released"]) for v in volumes.later(None, [own], ["manga"], pause=0)] == [(2, "2023-01-24")]
+    assert volumes.later(None, [own | {"isbn": "9781685790000"}], ["manga"], pause=0) == []  # another book with that name
+
+
+def test_kodansha_knows_when_a_series_has_ended(sites, monkeypatch):
+    maker = ["Cells"]  # announced once and never made
+    monkeypatch.setattr(lookup, "google_feed", lambda *a: [dict(lookup._book("Cells 3", publisher=maker[0], released="2019", cats="Manga", language="en"), isbn="9781990778957")])
+    at = "https://kodansha.us/"
+    sites[at + "wp-sitemap-catalog-series-1.xml"] = "<loc>https://kodansha.us/series/cells/</loc><loc>https://kodansha.us/series/cells-lady/</loc>"
+    listed = lambda *n: "".join(f'"url": "https:\\/\\/kodansha.us\\/series\\/cells\\/volume-{k}\\/" ' for k in n)
+    volume = lambda day, isbn: f"<p>Digital Release {day} ISBN 9780000000999 <b>Print Release</b> {day} ISBN {isbn}</p>"
+    sites[at + "series/cells/"] = listed(1, 2)
+    sites[at + "series/cells/volume-2/"] = volume("08.31.2021", "9781632364272")
+    own = dict(title="Cells 2", series="Cells", volume=2, publisher="Cells", isbn="9781632364272")
+    assert volumes.later(None, [own], ["manga"], pause=0) == []
+    maker[0] = "National Geographic Books"
+    assert volumes.later(None, [own], ["manga"], pause=0) == []
+    maker[0] = "Kodansha Comics"
+    assert [v["released"] for v in volumes.later(None, [own], ["manga"], pause=0)] == ["2019"]
+    sites[at + "series/cells/"] = listed(1, 2, 3)
+    sites[at + "series/cells/volume-3/"] = volume("01.26.2999", "9798888779880")
+    assert volumes.later(None, [own], ["manga"], pause=0) == [{"volume": 3, "released": "2999-01-26", "title": "", "isbn": "9798888779880"}]
+    assert [v["released"] for v in volumes.later(None, [own | {"isbn": "9780000000002"}], ["manga"], pause=0)] == ["2019"]  # another edition, so theirs says nothing about it
+
+
+def test_a_series_is_known_by_its_name_edition_and_maker(sites, monkeypatch):
+    book_ = lambda title, publisher="", cats="", **more: dict(lookup._book(title, publisher=publisher, released="2024-04-30", cats=cats, language="en"), isbn="9781990778957", **more)
+    def later(mine, *found, kinds=("manga",)):
+        monkeypatch.setattr(lookup, "google_feed", lambda *a: [dict(f) for f in found])
+        return [v["volume"] for v in volumes.later(None, [dict(dict(series="", publisher="", isbn=""), **mine)], list(kinds), pause=0)]
+    comic = "Comics & Graphic Novels"
+    assert later(dict(title="Noblesse Volume One", series="Noblesse", volume=1, publisher="WEBTOON Unscrolled"), book_("Noblesse, Vol. 2", "Wattpad Webtoon Book Group", comic)) == [2]
+    assert later(dict(title="Shangri-La 1", series="Shangri-La", volume=1, publisher="Shangri-La"), book_("Shangri-La 2", "Kodansha America", comic)) == [2]
+    assert later(dict(title="Pokémon, Vol. 2", series="Pokémon", volume=2, publisher="VIZ"), book_("Pokémon, Vol. 3", "VIZ Media LLC", "Juvenile Fiction")) == [3]
+    omnibus = dict(title="One Piece (Omnibus Edition), Vol. 32", series="One Piece: Omnibus", volume=32, publisher="VIZ Media LLC")
+    assert later(omnibus, book_("One Piece, Vol. 33", "VIZ Media LLC", comic)) == []
+    assert later(omnibus, book_("One Piece (Omnibus Edition), Vol. 33", "VIZ Media LLC", comic)) == [33]
+    novel = dict(title="Cats, Vol. 1", series="Cats", volume=1, publisher="Yen On")
+    assert later(novel, book_("Cats, Vol. 2 (manga)", "Yen Press", comic), kinds=["light_novel"]) == []
+    assert later(novel, book_("Cats, Vol. 2", "Yen On", comic), kinds=["light_novel"]) == [2]
+    assert later(dict(title="Steel, Vol. 1", series="Steel: Light Novels", volume=1), book_("Steel, Vol. 2", "VIZ", comic), kinds=["light_novel"]) == []
+    assert lookup.book_kind("Cats, Vol. 2", comic, "Yen On") == "light_novel" and lookup.book_kind("Cats, Vol. 2 (manga)", comic, "Yen On") == "manga"
+
+
+def test_a_first_volume_without_a_number_gets_one(api, sites, monkeypatch):
+    monkeypatch.setattr(lookup, "google_feed", lambda *a: [])
+    sites["https://yenpress.com/sitemap.xml"] = "".join(f"<loc>https://yenpress.com/titles/{t}</loc>" for t in ("9781975379988-a-witchs-day-vol-1", "9798855424478-a-witchs-day-vol-2"))
+    api.post("/api/items", json=dict(library_id=lib(api, "Light Novels"), title="A Witchs Day: The Tale of Tears", code="9781975379988"))
+    main.newer(pause=0)
+    assert [(i["series"], i["volume"]) for i in api.get("/api/sync").json()["items"]] == [("A Witchs Day", 1)]
+
+
+def test_newer_volumes_of_a_series_are_found(api, monkeypatch, sites):
     def shelf(client, q, hint=""):
         n = int(re.findall(r"\d+", q)[-1])
         def one(title, publisher, released, isbn, cats="Comics & Graphic Novels", language="en"):
@@ -1089,7 +1165,7 @@ def test_newer_volumes_of_a_series_are_found(api, monkeypatch):
     mine = [dict(title="Negima! 30", series="Negima!", volume=30, publisher="")]
     monkeypatch.setattr(lookup, "google_feed", lambda client, q: [
         dict(lookup._book(q, released={"31": "2011-09-20", "33": "2012-01-31", "35": "2999-01-01"}[q[-2:]], cats="Manga", language="en"), isbn=MANGA)] if q[-2:] in ("31", "33", "35") else [])
-    assert [(v["volume"], v["released"][:4]) for v in lookup.later_volumes(None, mine, ["manga"], pause=0)] == [(31, "2011"), (32, ""), (33, "2012"), (35, "2999")]
+    assert [(v["volume"], v["released"][:4]) for v in volumes.later(None, mine, ["manga"], pause=0)] == [(31, "2011"), (32, ""), (33, "2012"), (35, "2999")]
     monkeypatch.setattr(lookup, "google_feed", lambda *a: 1 / 0)
     main.newer(pause=0)  # asked once a week, not every time
     assert lookup.split_volume("The Apothecary Diaries 05 (Manga)") == ("The Apothecary Diaries", 5)
@@ -1239,3 +1315,88 @@ def test_a_library_from_before_box_sets_opens(api):
         con.execute("DROP TABLE wants")
     db.init()
     assert api.post("/api/scan", json={"code": MANGA}).json()["item"]["labels"] == ""
+def test_a_console_shows_its_photo(api, monkeypatch):
+    assert gear.photo("Nintendo Switch OLED [Pokemon Edition]").endswith("Nintendo%20Switch%20OLED.png?width=960")
+    assert "Switch%202" in gear.photo("Nintendo Switch 2 [Bundle]") and "3DS-XL" in gear.photo("Nintendo 3DS Silver Mario & Luigi Edition", "Nintendo 3DS")
+    assert "PS4" in gear.photo("Slim, 500 GB", "PlayStation 4") and gear.photo("Retroid Pocket") == ""
+    new = api.post("/api/items", json={"library_id": lib(api, "Consoles"), "title": "PS Vita 3G"}).json()
+    with db.session() as con:
+        assert "Vita" in con.execute("SELECT cover_url FROM items WHERE id=?", (new["id"],)).fetchone()[0]
+        con.execute("UPDATE items SET cover_url='' WHERE id=?", (new["id"],))
+    saved = []
+    monkeypatch.setattr(main, "save_cover", saved.append)
+    main.console_photos(pause=0)
+    main.console_photos(pause=0)  # once is enough, or a photo someone took away would come back
+    assert saved == [new["id"]]
+
+    def file(img):
+        img.save(out := BytesIO(), "PNG")
+        return out.getvalue()
+    noise = Image.effect_noise((900, 400), 60).convert("RGB")
+    cut, white = Image.new("RGBA", (1200, 1200)), Image.new("RGB", (1200, 1200), "white")
+    cut.paste(noise, (150, 400))
+    white.paste(noise, (150, 400))
+    for data in (file(cut), file(white), file(noise)):
+        img = Image.open(BytesIO(main.shrink(data, wide="photo")))
+        assert img.size == (640, 480) and min(img.getpixel((3, 3))) > 20  # never on black
+    assert max(Image.open(BytesIO(main.shrink(file(cut), wide="logo"))).getpixel((320, 470))) < 80
+
+
+def test_cards_are_sorted_by_the_deck_they_came_in(api, monkeypatch):
+    names = [f"Card {n}" for n in range(1, 41)]
+    deck = lambda first, face, foil=False: {"data": {"commander": [], "mainBoard": [
+        {"setCode": "FIC", "number": str(first + n), "name": name, "count": 1, "isFoil": foil, "rarity": "mythic" if n == face else "common", "artist": "Ana", "identifiers": {"scryfallId": f"ab{n}"}}
+        for n, name in enumerate(names)] + [{"setCode": "FIC", "number": "900", "name": "Island", "count": 20, "identifiers": {}}]}}
+    web = {"DeckList.json": {"data": [
+        dict(code="FIC", fileName="Revival_FIC", name="Revival Trance (FINAL FANTASY VI)", releaseDate="2025-06-13", type="Commander Deck"),
+        dict(code="FIC", fileName="Fancy_FIC", name="Revival Trance Collector's Edition (FINAL FANTASY VI)", releaseDate="2025-06-13", type="Commander Deck"),
+        dict(code="FIC", fileName="Blue_FIC", name="Blue-Black", releaseDate="2025-06-13", type="Starter Kit"),
+        dict(code="FIC", fileName="Online_FIC", name="Online", releaseDate="2025-06-13", type="MTGO Theme Deck")]},
+        "decks/Revival_FIC.json": deck(1, 3), "decks/Fancy_FIC.json": deck(1, 3, foil=True), "decks/Blue_FIC.json": deck(201, 5)}
+    monkeypatch.setattr(lookup, "_get", lambda client, url, **kw: web.get(url.removeprefix(decks.URL)))
+    monkeypatch.setattr(lookup, "card_sets", lambda con, game: [dict(id="fic", name="Final Fantasy Commander")])
+    monkeypatch.setattr(main, "download", lambda url, trusted: photo_of(626, 457))
+    home = lib(api, "Magic Cards")
+    with db.session() as con:
+        con.execute("DELETE FROM lookup_cache")
+        for n, name in enumerate(names[:37], 1):
+            main.insert(con, dict(title=name, series="Final Fantasy Commander", number=f"FIC {n}", tags="rare"), home, f"mtg:fic:{n}" + (":foil" if n == 4 else ""))
+    main.spot_decks(pause=0)
+    s = api.get("/api/summary").json()
+    (one,) = s["decks"]  # not the collector's edition, where every card is foil
+    assert (one["name"], one["about"], one["credit"]) == ("Revival Trance", "Final Fantasy VI, Commander Deck, 2025", "Ana") and one["cover"]
+    assert ["mtg:fic:1", "Card 1", 1] in one["cards"] and len(one["cards"]) == 41
+    choices = api.get(f"/api/decks?library_id={home}").json()["decks"]
+    assert [d["name"] for d in choices] == ["Revival Trance Collector's Edition", "Starter Kit: Blue-Black"]
+    assert api.delete(f"/api/decks?library_id={home}&file=Revival_FIC").json() == {"decks": []}
+    with db.session() as con:
+        con.execute("DELETE FROM lookup_cache WHERE code LIKE 'spotted:%'")
+    main.spot_decks(pause=0)
+    assert api.get("/api/summary").json()["decks"] == []  # taken away for good, unless the person adds it
+    asked = []
+    monkeypatch.setattr(main, "cards_add", lambda body, later: asked.append({c.code: c.count for c in body.cards}) or {"added": 23, "unknown": []})
+    back = api.post("/api/decks", json={"library_id": home, "file": "Revival_FIC", "add": True}).json()
+    assert back["added"] == 23 and len(back["decks"]) == 1 and asked == [{"mtg:fic:38": 1, "mtg:fic:39": 1, "mtg:fic:40": 1, "mtg:fic:900": 20}]
+    assert api.post("/api/decks", json={"library_id": home, "file": "Nope"}).status_code == 404
+
+
+def test_a_card_set_has_a_picture(api, monkeypatch):
+    with db.session() as con:
+        main.insert(con, dict(title="Pikachu", series="Surging Sparks", number="57/191"), lib(api, "Pokémon Cards"), "pkm:sv08:57")
+        main.insert(con, dict(title="Bus", series="Spider-Man", number="SPM 1", tags="common"), lib(api, "Magic Cards"), "mtg:spm:1")
+        main.insert(con, dict(title="Hero", series="Spider-Man", number="SPM 2", tags="mythic"), lib(api, "Magic Cards"), "mtg:spm:2")
+    asked = []
+    monkeypatch.setattr(lookup, "_get", lambda client, url, **kw: {"logo": "https://assets.tcgdex.net/en/sv/sv08/logo"} if "sv08" in url else {"image_uris": {"art_crop": url}})
+    monkeypatch.setattr(main, "download", lambda url, trusted: asked.append(url) or photo_of(626, 457))
+    main.set_faces(pause=0)
+    main.set_faces(pause=0)
+    assert sorted(asked) == ["https://api.scryfall.com/cards/spm/2", "https://assets.tcgdex.net/en/sv/sv08/logo.webp"]
+    faces = api.get("/api/summary").json()["faces"]
+    assert faces[lib(api, "Pokémon Cards")]["surgingsparks"] and faces[lib(api, "Magic Cards")]["spiderman"]
+
+
+def test_guides_and_lore_go_with_the_art_books():
+    for title, publisher in (("Encyclopaedia Eorzea Volume II", "Square Enix Books"), ("Final Fantasy XIV", "Square Enix Books"), ("Elden Ring: Official Strategy Guide", "Future Press"), ("The Legend of Zelda: Hyrule Historia", "Dark Horse")):
+        assert lookup.book_kind(title, "Games", publisher) == "art_book", title
+    assert lookup.book_kind("The Hitchhiker's Guide to the Galaxy", "Fiction", "Del Rey") == "book"
+    assert lookup.book_kind("NieR:Automata World Guide", "Comics & Graphic Novels / Manga", "Dark Horse") == "manga"

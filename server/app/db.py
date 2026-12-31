@@ -18,7 +18,7 @@ FORMATS = ("print", "game", "card", "hardware")
 VIEWS = ("series", "list", "covers")
 # A starting point only: name, format, icon, view, kinds that are sorted here when scanned.
 LIBRARIES = [("Manga", "print", "manga", "series", "manga"), ("Light Novels", "print", "novel", "series", "light_novel"),
-             ("Art Books", "print", "art", "covers", "art_book"), ("Books", "print", "book", "list", "book"),
+             ("Art & Game Books", "print", "art", "covers", "art_book"), ("Books", "print", "book", "list", "book"),
              ("Video Games", "game", "game", "covers", "game"), ("Consoles", "hardware", "console", "covers", "console"),
              ("Accessories", "hardware", "cable", "covers", "accessory"), ("Magic Cards", "card", "card", "covers", "mtg"),
              ("Pokémon Cards", "card", "card", "covers", "pokemon")]
@@ -56,6 +56,11 @@ CREATE TABLE IF NOT EXISTS wants(  -- volumes to buy, or ordered already
   library_id TEXT NOT NULL REFERENCES libraries(id) ON DELETE CASCADE, family TEXT NOT NULL, volume INTEGER NOT NULL,
   series TEXT NOT NULL, state TEXT NOT NULL, at TEXT NOT NULL, PRIMARY KEY(library_id, family, volume));
 CREATE TABLE IF NOT EXISTS places(name TEXT PRIMARY KEY);
+CREATE TABLE IF NOT EXISTS decks(  -- decks bought ready to play, with what is in them. One that was removed stays, so it isn't found again
+  library_id TEXT NOT NULL REFERENCES libraries(id) ON DELETE CASCADE, file TEXT NOT NULL, name TEXT NOT NULL, about TEXT DEFAULT '',
+  credit TEXT DEFAULT '', cover TEXT DEFAULT '', cards TEXT NOT NULL, gone INTEGER DEFAULT 0, PRIMARY KEY(library_id, file));
+CREATE TABLE IF NOT EXISTS faces(  -- the picture of a card set: its logo, or art from one of its cards
+  library_id TEXT NOT NULL REFERENCES libraries(id) ON DELETE CASCADE, family TEXT NOT NULL, cover TEXT DEFAULT '', PRIMARY KEY(library_id, family));
 CREATE TABLE IF NOT EXISTS changes(item_id TEXT PRIMARY KEY, rev INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS ix_changes_rev ON changes(rev);

@@ -10,6 +10,7 @@ import socket
 import threading
 import time
 import unicodedata
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
 from datetime import date, datetime, timezone
@@ -26,7 +27,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from PIL import Image, ImageOps
 from pydantic import BaseModel, Field
 
-from . import backup, cards, codes, covers, db, keys, lookup, problems, sheet, signin
+from . import backup, cards, codes, covers, db, decks, gear, keys, lookup, problems, sheet, signin, volumes
 from .gate import Gate
 
 TOKEN = os.environ.get("API_TOKEN", "")
@@ -310,7 +311,7 @@ def fill_blanks(con, item_id: str, details: dict) -> None:
         con.execute(f"UPDATE items SET {','.join(f'{k}=?' for k in new)} WHERE id=?", [*new.values(), item_id])
 
 
-COVER_HOSTS = re.compile(r"(^|\.)(google\.com|penguinrandomhouse\.com|googleusercontent\.com|openlibrary\.org|archive\.org|hachettebookgroup\.com|igdb\.com|scryfall\.io|tcgdex\.net|openbd\.jp|hanmoto\.com)$|^dw9to29mmj727\.cloudfront\.net$")
+COVER_HOSTS = re.compile(r"(^|\.)(google\.com|penguinrandomhouse\.com|googleusercontent\.com|openlibrary\.org|archive\.org|hachettebookgroup\.com|igdb\.com|scryfall\.io|tcgdex\.net|openbd\.jp|hanmoto\.com|wikimedia\.org)$|^dw9to29mmj727\.cloudfront\.net$")
 
 
 MOST_BYTES, MOST_PIXELS = 8_000_000, 16_000_000  # a picture is unpacked in memory, and the container has 256 MB
@@ -350,19 +351,23 @@ def download(url: str, trusted: bool) -> bytes:
     raise NoPicture
 
 
-def shrink(data: bytes, book=False, corners=None, ratio=1.48) -> bytes:
-    """A cover as the app wants it. A book photographed from the side is turned to face the front, by itself or by the corners someone gave."""
+def shrink(data: bytes, book=False, corners=None, ratio=1.48, wide="") -> bytes:
+    """A cover as the app wants it. A book photographed from the side is turned to face the front, by itself or by the corners someone gave.
+    A console or a set is a tile, lying down: wide is "photo", or "logo" for one that needs a dark backdrop."""
     try:
         img = Image.open(BytesIO(data), formats=("JPEG", "PNG", "WEBP", "GIF"))
         img.draft("RGB", (960, 1440))  # lets a large JPEG be read at a smaller size
         if len(data) < 1000 or img.width * img.height > MOST_PIXELS:
             raise NoPicture
-        img = ImageOps.exif_transpose(img).convert("RGB")
+        img = ImageOps.exif_transpose(img)
         if corners:
-            img = covers.straighten(img, corners, ratio)
+            img = covers.straighten(img.convert("RGB"), corners, ratio)
+        elif wide:
+            img = covers.tile(img, dark=wide == "logo")
         elif book:
-            img = covers.flat(img)
-        img.thumbnail((480, 720))  # enough for the largest size the app draws
+            img = covers.flat(img.convert("RGB"))
+        img = img.convert("RGB")
+        img.thumbnail(covers.WIDE if wide else (480, 720))  # enough for the largest size the app draws
         out = BytesIO()
         img.save(out, "WEBP", quality=80)
         return out.getvalue()
@@ -401,12 +406,15 @@ def summary():
             _, home, name = r["code"].split(":", 2)
             later.setdefault(home, {})[name] = json.loads(r["body"])
         wants = wanted(con)
-        spots = places(con)
+        spots, owned = places(con), decks.kept(con)
+        faces: dict[str, dict] = {}
+        for r in con.execute("SELECT * FROM faces WHERE cover<>''"):
+            faces.setdefault(r["library_id"], {})[r["family"]] = r["cover"]
         look: dict[str, int] = {}
         for r in con.execute(CHECKED):
             if doubts(r):
                 look[r["library_id"]] = look.get(r["library_id"], 0) + 1
-    return dict(libraries=[{**x, "count": counts.get(x["id"], 0)} for x in libs], needs_review=review, duplicates=twice, newer=later, look=look, wants=wants, places=spots,
+    return dict(libraries=[{**x, "count": counts.get(x["id"], 0)} for x in libs], needs_review=review, duplicates=twice, newer=later, look=look, wants=wants, places=spots, decks=owned, faces=faces,
                 keys=keys.status(), backup=backup.state(), log=problems.ON,
                 backups=[dict(name=f.name, bytes=f.stat().st_size) for f in backup.files()[:10]])
 
@@ -476,7 +484,9 @@ def create(body: ItemIn):
     code, isbn = (codes.normalize(data.pop(k, None) or "") for k in ("code", "isbn"))
     on = data.pop("acquired_on", None)
     with db.session() as con:
-        library(con, data["library_id"])
+        home = library(con, data["library_id"])
+        if home["format"] == "hardware" and "console" in home["sorts"] and not data.get("cover_url"):
+            data["cover_url"] = gear.photo(data["title"], data.get("platform") or "")
         if code and (hit := con.execute("SELECT item_id FROM barcodes WHERE code=?", (code,)).fetchone()):
             raise HTTPException(409, f"That barcode already belongs to an item ({hit['item_id']})")
         item_id = insert(con, {"source": "Manual", **data}, data["library_id"], code, on)
@@ -487,6 +497,13 @@ def create(body: ItemIn):
     save_cover(item_id)
     dress(inside)
     return item(item_id)
+
+
+def store(picture: bytes) -> str:
+    """Named by content, so a cover never changes, and phones and backups keep it forever."""
+    name = hashlib.sha256(picture).hexdigest()[:20] + ".webp"
+    (db.COVERS / name).write_bytes(picture)
+    return name
 
 
 def cover_from(item_id: str, isbn: str) -> None:
@@ -509,10 +526,8 @@ def save_cover(item_id: str) -> None:
         return
     name = ""
     try:
-        picture = shrink(download(row["cover_url"], row["source"] == TRUSTED), book=row["format"] == "print")
-        # Named by content, so a cover never changes and phones and backups keep it forever.
-        name = hashlib.sha256(picture).hexdigest()[:20] + ".webp"
-        (db.COVERS / name).write_bytes(picture)
+        picture = shrink(download(row["cover_url"], row["source"] == TRUSTED), book=row["format"] == "print", wide="photo" if row["format"] == "hardware" else "")
+        name = store(picture)
     except httpx.HTTPError:
         return
     except (NoPicture, httpx.InvalidURL):
@@ -521,14 +536,14 @@ def save_cover(item_id: str) -> None:
         con.execute("UPDATE items SET cover=?, cover_url='' WHERE id=? AND cover_url=?", (name, item_id, row["cover_url"]))
 
 
-RATIOS = {"print": 1.48, "game": 1.3, "card": 1.396, "hardware": 1.0}  # height over width, as the app draws them
+RATIOS = {"print": 1.48, "game": 1.3, "card": 1.396, "hardware": 0.75}  # height over width, as the app draws them
 
 
-def looks(data: bytes) -> tuple[int, list | None, bytes]:
+def looks(data: bytes, wide="") -> tuple[int, list | None, bytes]:
     """A tiny fingerprint to spot the same picture twice, the corners of a side view, and the picture itself, small."""
-    small = shrink(data)
+    small = shrink(data, wide=wide)
     img = Image.open(BytesIO(small))
-    return lookup.fingerprint(img), covers.side_view(img), small
+    return lookup.fingerprint(img), None if wide else covers.side_view(img), small
 
 
 @app.get("/api/items/{item_id}/covers")
@@ -543,6 +558,7 @@ def cover_choices(item_id: str):
                 found = lookup.by_title(con, f"{me['title']} {me['creators'].split(',')[0]}".strip() if lib["format"] == "print" else re.sub(r"\s*[\[(].*", "", me["title"]), hint(lib))
         except lookup.SourceBusy:
             pass
+    wide = "photo" if lib["format"] == "hardware" else ""
     isbns = [c for c in me["barcodes"] if codes.is_isbn(c)]
     others = [f for f in found if not lookup.disagree(me, f) and (me["volume"] is None or f.get("volume") in (None, me["volume"]))][:8]
     named = lambda f: ", ".join(filter(None, [f["title"] if lib["format"] == "game" else f["publisher"], (f["released"] or "")[:4]])) or "Another edition"
@@ -555,19 +571,26 @@ def cover_choices(item_id: str):
                 urls = [*lookup.isbn_covers(client, isbn), lookup.open_library_cover(isbn)] if isbn else [url]
             for u in urls:
                 try:
-                    out.append((u, name, *looks(download(u, False))))
+                    out.append((u, name, *looks(download(u, False), wide)))
                 except (NoPicture, httpx.HTTPError):
                     pass
         except lookup.SourceBusy:
             pass
         return out
     jobs = [(c, "", "This edition") for c in isbns] + [(f.get("isbn") or "", f.get("cover_url") or "", named(f)) for f in others if f.get("isbn") not in isbns]
+    if wide:
+        jobs = [("", gear.photo(me["title"], me["platform"]), "Usual photo")]
+        try:
+            with httpx.Client(timeout=12, headers=lookup.UA, follow_redirects=True) as client:
+                jobs += [("", url, name) for url, name in gear.more(client, me["title"])]
+        except lookup.SourceBusy:
+            pass
     with ThreadPoolExecutor(5) as several:
         got = [x for some in several.map(fetch, [j for j in jobs if j[0] or j[1]]) for x in some]
     out, seen = [], []
     if me["cover"] and (db.COVERS / me["cover"]).is_file():
         now = (db.COVERS / me["cover"]).read_bytes()
-        got.insert(0, ("", "Now", *looks(now)))
+        got.insert(0, ("", "Now", *looks(now, wide)))
     for url, name, print_, corners, picture in got:
         if all((print_ ^ other).bit_count() > 5 for other in seen):
             seen.append(print_)
@@ -588,7 +611,7 @@ def set_cover(item_id: str, body: CoverIn):
         raise HTTPException(422, "Those corners are outside the picture")
     with db.session() as con:
         me = full(con, item_id)
-        ratio = RATIOS[library(con, me["library_id"])["format"]]
+        format_ = library(con, me["library_id"])["format"]
     try:
         if body.photo:
             data = base64.b64decode(body.photo, validate=True)
@@ -596,7 +619,7 @@ def set_cover(item_id: str, body: CoverIn):
             data = download(body.url, False)
         else:
             data = (db.COVERS / me["cover"]).read_bytes() if me["cover"] else b""
-        picture = shrink(data, corners=body.corners, ratio=ratio)
+        picture = shrink(data, corners=body.corners, ratio=RATIOS[format_], wide="photo" if format_ == "hardware" else "")
     except httpx.HTTPError as e:
         raise HTTPException(503, "That picture can't be reached right now") from e
     except (NoPicture, ValueError, OSError) as e:
@@ -865,8 +888,7 @@ def accept(con, item_id: str, keys_) -> None:
 
 def keep_cover(item_id: str, old: str, picture: bytes) -> str:
     """Put a picture in the place of the cover, unless that changed in the meantime."""
-    name = hashlib.sha256(picture).hexdigest()[:20] + ".webp"
-    (db.COVERS / name).write_bytes(picture)
+    name = store(picture)
     with db.session() as con:
         done = con.execute("UPDATE items SET cover=?, cover_url='', updated_at=? WHERE id=? AND cover=?", (name, db.now(), item_id, old)).rowcount
         shared = con.execute("SELECT 1 FROM items WHERE cover=?", (old,)).fetchone()
@@ -1071,21 +1093,44 @@ def tend_new(most=30) -> None:
         tend_all(ids, pause=1)
 
 
+def number_firsts(most=20) -> None:
+    """Many a first volume doesn't say that it is one. Its publisher does, and then the volumes after it can be found."""
+    with db.session() as con:
+        some = con.execute("""SELECT i.id, i.title, i.publisher, i.library_id, b.code FROM items i JOIN libraries l ON l.id=i.library_id JOIN barcodes b ON b.item_id=i.id
+                              WHERE l.format='print' AND i.volume IS NULL AND i.series='' AND i.holds='' AND i.needs_review=0 AND b.code LIKE '97%'
+                              AND NOT EXISTS(SELECT 1 FROM lookup_cache c WHERE c.code='first:'||b.code) GROUP BY i.id LIMIT ?""", (most,)).fetchall()
+    if not some:
+        return
+    with httpx.Client(timeout=30, headers=lookup.UA, follow_redirects=True) as client:
+        for r in some:
+            try:
+                place = volumes.place_of(client, r["title"], r["publisher"], r["code"])
+            except lookup.SourceBusy:
+                return
+            with db.session() as con:
+                if place:
+                    con.execute("UPDATE items SET series=?, volume=?, updated_at=? WHERE id=? AND volume IS NULL AND series=''", (spelled(con, r["library_id"], place[0]), place[1], db.now(), r["id"]))
+                con.execute("INSERT OR REPLACE INTO lookup_cache VALUES(?,?,?)", (f"first:{r['code']}", json.dumps(place), db.now()))
+
+
 def newer(most=25, pause=0.4) -> None:
     """Once a week for each series: which volumes came out, or are announced, after the last one here."""
     old = datetime.fromtimestamp(time.time() - 7 * 86400, timezone.utc).isoformat(timespec="seconds")
+    number_firsts()
     with db.session() as con:
         groups = {}
-        for r in con.execute("""SELECT i.title, i.series, i.volume, i.publisher, i.library_id, l.sorts FROM items i JOIN libraries l ON l.id=i.library_id
+        for r in con.execute("""SELECT i.title, i.series, i.volume, i.publisher, i.library_id, i.created_at, l.sorts,
+                                (SELECT code FROM barcodes b WHERE b.item_id=i.id AND code LIKE '97%' LIMIT 1) AS isbn FROM items i JOIN libraries l ON l.id=i.library_id
                                 WHERE l.format='print' AND i.volume IS NOT NULL AND i.series<>'' AND i.volume<1000"""):
             groups.setdefault(f"newer:{r['library_id']}:{db.family(r['series'])}", []).append(dict(r))
         known = {r["code"]: r["at"] for r in con.execute("SELECT code, at FROM lookup_cache WHERE code LIKE 'newer:%'")}
-    due = sorted((k for k in groups if known.get(k, "") < old), key=lambda k: known.get(k, ""))[:most]
+    # And right away once another volume of it has come in.
+    due = sorted((k for k, g in groups.items() if known.get(k, "") < max(old, max(i["created_at"] for i in g))), key=lambda k: known.get(k, ""))[:most]
     with httpx.Client(timeout=15, headers=lookup.UA, follow_redirects=True) as client:
         for k in due:
             kinds = groups[k][0]["sorts"].split() or ["manga", "light_novel", "book", "art_book"]
             try:
-                found = lookup.later_volumes(client, groups[k], kinds, pause=pause)
+                found = volumes.later(client, groups[k], kinds, pause=pause)
             except lookup.SourceBusy:
                 return
             with db.session() as con:
@@ -1222,12 +1267,164 @@ def refresh_cards() -> None:
                 log.exception("could not refresh the %s card list", game)
 
 
+def console_photos(most=60, pause=1.0) -> None:
+    """A console without a picture gets the photo of its model, once. Another one can be picked, or taken."""
+    with db.session() as con:
+        bare = con.execute("""SELECT i.id, i.title, i.platform, l.sorts FROM items i JOIN libraries l ON l.id=i.library_id WHERE l.format='hardware' AND i.cover='' AND i.cover_url=''
+                              AND NOT EXISTS(SELECT 1 FROM lookup_cache c WHERE c.code='photo:'||i.id||i.title) LIMIT ?""", (most,)).fetchall()
+        for r in bare:
+            con.execute("INSERT OR REPLACE INTO lookup_cache VALUES(?,'null',?)", (f"photo:{r['id']}{r['title']}", db.now()))
+            if "console" in r["sorts"].split() and (url := gear.photo(r["title"], r["platform"])):
+                con.execute("UPDATE items SET cover_url=?, updated_at=? WHERE id=?", (url, db.now(), r["id"]))
+    for r in bare:
+        save_cover(r["id"])
+        time.sleep(pause)
+
+
+def set_faces(most=40, pause=0.3) -> None:
+    """A picture for each card set: a Pokémon set has a logo. For a Magic set, the art of the rarest card here."""
+    with db.session() as con:
+        groups: dict[tuple, list] = {}
+        for r in con.execute("""SELECT i.series, i.tags, i.library_id, b.code FROM items i JOIN libraries l ON l.id=i.library_id JOIN barcodes b ON b.item_id=i.id
+                                WHERE l.format='card' AND i.series<>'' AND i.number<>''"""):
+            groups.setdefault((r["library_id"], db.family(r["series"])), []).append(r)
+        known = {(r["library_id"], r["family"]) for r in con.execute("SELECT library_id, family FROM faces")}
+        boxed = {c[0] for d in decks.kept(con) for c in d["cards"]}
+    rank = {"mythic": 0, "rare": 1, "uncommon": 2, "common": 3}
+    with httpx.Client(timeout=15, headers=lookup.UA, follow_redirects=True) as client:
+        for key in [k for k in groups if k not in known][:most]:
+            # A card from no deck, if there is one, or the set would look just like a deck.
+            loose = [r for r in groups[key] if ":".join(r["code"].split(":")[:3]) not in boxed]
+            card, name = min(loose or groups[key], key=lambda r: rank.get((r["tags"] or "").lower(), 4)), ""
+            game, set_id, number, _ = codes.split_card(card["code"])
+            try:
+                if game == "pkm":
+                    logo = (lookup._get(client, f"https://api.tcgdex.net/v2/en/sets/{lookup.quote(set_id)}") or {}).get("logo")
+                    url, kind = f"{logo}.webp" if logo else "", "logo"
+                else:
+                    c = lookup._get(client, f"https://api.scryfall.com/cards/{lookup.quote(set_id)}/{lookup.quote(number)}") or {}
+                    url, kind = ((c if c.get("image_uris") else (c.get("card_faces") or [{}])[0]).get("image_uris") or {}).get("art_crop", ""), "photo"
+                name = store(shrink(download(url, False), wide=kind)) if url else ""
+            except (lookup.SourceBusy, httpx.HTTPError):
+                return
+            except (NoPicture, httpx.InvalidURL):
+                pass
+            with db.session() as con:
+                con.execute("INSERT OR REPLACE INTO faces VALUES(?,?,?)", (*key, name))
+            time.sleep(pause)
+
+
+# Decks sold ready to play ----------------------------------------------------------------------------------------------------
+
+class DeckIn(BaseModel):
+    library_id: str
+    file: str = Field(max_length=200)
+    add: bool = False  # and put the cards in it that aren't here yet in the library
+
+
+def keep_deck(client, library_id: str, d: dict, inside: dict) -> None:
+    cover = ""
+    try:
+        cover = store(shrink(download(inside["picture"], False), wide="photo")) if inside["picture"] else ""
+    except (NoPicture, httpx.HTTPError):
+        pass
+    with db.session() as con:
+        con.execute("INSERT OR REPLACE INTO decks(library_id, file, name, about, credit, cover, cards) VALUES(?,?,?,?,?,?,?)",
+                    (library_id, d["file"], d["name"], d["about"], inside["credit"], cover, json.dumps(inside["cards"])))
+
+
+def spot_decks(pause=1.0) -> None:
+    """Find the decks a pile of cards came in: nearly every card of one is here, in exactly the printing that is in the box."""
+    with db.session() as con:
+        homes = [lib["id"] for lib in libraries(con) if lib["format"] == "card" and "mtg" in lib["sorts"]]
+        have, shiny = {h: decks.owned(con, h) for h in homes}, {h: decks.owned(con, h, foil=True) for h in homes}
+        stamp = {h: str(sum(have[h].values())) for h in homes}
+        seen = {r["code"]: json.loads(r["body"]) for r in con.execute("SELECT code, body FROM lookup_cache WHERE code LIKE 'spotted:%'")}
+        known = {(r["library_id"], r["file"]): json.loads(r["cards"]) for r in con.execute("SELECT library_id, file, cards FROM decks")}
+    due = [h for h in homes if have[h] and seen.get(f"spotted:{h}") != stamp[h]]
+    if not due:
+        return
+    with httpx.Client(timeout=60, headers=lookup.UA, follow_redirects=True) as client:
+        with db.session() as con:
+            every = decks.listing(con, client)
+        for h in due:
+            sets, likely = Counter(), []
+            for code, n in have[h].items():
+                sets[code.split(":")[1]] += n
+            for d in every:
+                if sets[d["set"]] >= 15 and (h, d["file"]) not in known:
+                    inside = decks.fetch(client, d["file"])
+                    if inside and len(inside["cards"]) > 10 and decks.share(inside["cards"], have[h]) >= .85:
+                        # A collector's edition has the same cards, all of them foil. What the foils here say decides between the two.
+                        likely.append((abs(inside["foil"] - decks.share(inside["cards"], shiny[h])), len(likely), d, inside))
+                    time.sleep(pause)
+            left = have[h].copy()
+            for (home, _), cards_ in known.items():
+                left -= Counter({code: n for code, _, n in cards_ if home == h})
+            for _, _, d, inside in sorted(likely):
+                if decks.share(inside["cards"], left) >= .85:  # each card is in one box only
+                    left -= Counter({code: n for code, _, n in inside["cards"]})
+                    keep_deck(client, h, d, inside)
+            with db.session() as con:
+                con.execute("INSERT OR REPLACE INTO lookup_cache VALUES(?,?,?)", (f"spotted:{h}", json.dumps(stamp[h]), db.now()))
+
+
+@app.get("/api/decks")
+def deck_list(library_id: str):
+    """Every deck there is to choose from. The ones from sets that are here come first."""
+    with db.session() as con, httpx.Client(timeout=30, headers=lookup.UA, follow_redirects=True) as client:
+        library(con, library_id)
+        try:
+            every = decks.listing(con, client)
+        except lookup.SourceBusy as e:
+            raise HTTPException(503, str(e)) from e
+        mine = {c.split(":")[1] for c in decks.owned(con, library_id)}
+        have = {r["file"] for r in con.execute("SELECT file FROM decks WHERE library_id=? AND gone=0", (library_id,))}
+    return {"decks": sorted((d for d in every if d["file"] not in have), key=lambda d: d["set"] not in mine)}
+
+
+@app.post("/api/decks")
+def deck_add(body: DeckIn, later: BackgroundTasks):
+    with httpx.Client(timeout=60, headers=lookup.UA, follow_redirects=True) as client:
+        with db.session() as con:
+            library(con, body.library_id)
+        try:
+            with db.session() as con:
+                d = next((d for d in decks.listing(con, client) if d["file"] == body.file), None)
+            inside = decks.fetch(client, body.file) if d else None
+        except lookup.SourceBusy as e:
+            raise HTTPException(503, str(e)) from e
+        if not inside:
+            raise HTTPException(404, "There is no such deck")
+        keep_deck(client, body.library_id, d, inside)
+    added = 0
+    if body.add:
+        with db.session() as con:
+            have = decks.owned(con, body.library_id)
+        lacking = [CardIn(code=code, count=n - have[code]) for code, _, n in inside["cards"] if n > have[code]]
+        if lacking:
+            done = cards_add(CardsIn(id=db.new_id(), library=body.library_id, cards=lacking), later)
+            if isinstance(done, Response):
+                raise HTTPException(503, "The deck is in, but your server is still getting the list of cards. Add its cards in a few minutes.")
+            added = done["added"]
+    with db.session() as con:
+        return {"decks": decks.kept(con), "added": added}
+
+
+@app.delete("/api/decks")
+def deck_remove(library_id: str, file: str):
+    """Its cards stay. They go back to being sorted by set."""
+    with db.session() as con:
+        con.execute("UPDATE decks SET gone=1 WHERE library_id=? AND file=?", (library_id, file))
+        return {"decks": decks.kept(con)}
+
+
 def catch_up_loop() -> None:
     first = True
     while True:
         time.sleep(60 if first else 900)
         first = False
-        for job in (catch_up, enrich, refresh_cards, tend_new, newer):
+        for job in (catch_up, console_photos, enrich, refresh_cards, spot_decks, set_faces, tend_new, newer):
             try:
                 job()
             except Exception:  # one failing source must not stop the others

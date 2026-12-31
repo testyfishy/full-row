@@ -222,14 +222,16 @@ const _covers = [
 
 /// The saved cover, or a plain typeset one until a cover is found.
 class Cover extends StatelessWidget {
-  const Cover(this.item, {super.key, required this.width});
+  const Cover(this.item, {super.key, required this.width, this.file, this.ratio});
   final Item item;
   final double width;
+  final String? file; // another picture in place of its own
+  final double? ratio;
 
   @override
   Widget build(BuildContext context) {
     final app = AppScope.of(context);
-    final height = width * app.libraryOf(item).coverRatio;
+    final ratio = this.ratio ?? app.libraryOf(item).coverRatio, height = width * ratio, picture = file ?? item.cover;
     final color = _covers[item.group.codeUnits.fold(0, (a, b) => (a * 31 + b) & 0xFFFF) % _covers.length];
     final plain = Container(
       color: color,
@@ -266,14 +268,15 @@ class Cover extends StatelessWidget {
         width: width,
         height: height,
         child: MediaQuery.withNoTextScaling(
-          child: item.cover.isEmpty
-              ? plain
+          child: picture.isEmpty
+              ? (ratio == wideRatio && !item.isCard ? _NoPhoto(width) : plain)
               : FutureBuilder(
-                  future: app.cover(item.cover),
+                  future: app.cover(picture),
                   builder: (context, got) => got.hasData
                       ? Image.memory(
                           got.data!,
                           fit: BoxFit.cover,
+                          alignment: Alignment.topCenter, // a card shows its name and art
                           gaplessPlayback: true,
                           cacheWidth: (width * MediaQuery.devicePixelRatioOf(context)).round(),
                           errorBuilder: (_, _, _) => plain,
@@ -284,6 +287,21 @@ class Cover extends StatelessWidget {
       ),
     );
   }
+}
+
+/// A console nobody has a photo of yet. Its name is beside it, so this only keeps its place.
+class _NoPhoto extends StatelessWidget {
+  const _NoPhoto(this.width);
+  final double width;
+  @override
+  Widget build(BuildContext context) => DecoratedBox(
+    decoration: const BoxDecoration(
+      gradient: LinearGradient(begin: Alignment.topCenter, end: Alignment.bottomCenter, colors: [Color(0xFFE4E8EE), Color(0xFFA8B0BC)]),
+    ),
+    child: Center(
+      child: Icon(Icons.sports_esports_outlined, size: width * .34, color: const Color(0xFF6B7480)),
+    ),
+  );
 }
 
 class Stars extends StatelessWidget {

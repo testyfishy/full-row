@@ -1,6 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 
 import 'buy.dart';
+import 'decks.dart';
 import 'main.dart';
 import 'many.dart';
 import 'model.dart';
@@ -276,6 +277,9 @@ class LibrariesView extends StatelessWidget {
   String _line(AppState app, Library l) {
     final mine = app.inLibrary(l);
     if (mine.isEmpty) return 'Nothing yet';
+    if (app.decksIn(l) case final decks when decks.isNotEmpty) {
+      return '${plural(decks.length, 'deck')}, ${plural(mine.fold(0, (n, i) => n + i.copyCount), 'card')}';
+    }
     if (l.isCard) return '${plural(app.seriesCount(l), 'set')}, ${plural(mine.fold(0, (n, i) => n + i.copyCount), 'card')}';
     final done = '${mine.where((i) => i.status == 'done').length} ${l.status('done').toLowerCase()}';
     final platforms = plural(app.platforms(l).length, 'platform');
@@ -380,7 +384,10 @@ class _Results extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final app = AppScope.of(context), size = app.sizeOf(shape), name = '${app.searching ? 'search' : app.library.id} $shape';
+    final app = AppScope.of(context),
+        size = app.sizeOf(shape),
+        parts = app.sectioned ? app.sectionsOf(list) : const <({String name, int from, int count})>[];
+    final name = '${app.searching ? 'search' : app.library.id} ${app.by} $shape';
     if (list.isEmpty) return const _Nothing();
     final letter = app.letter, under = letter == null ? null : (int k) => letter(list[k], list[k].isCard ? list[k].title : list[k].group);
     if (shape == 'covers') {
@@ -394,9 +401,12 @@ class _Results extends StatelessWidget {
         size: size,
         chosen: (k) => app.selectedId == list[k].id,
         letter: under,
+        sections: parts,
+        platform: app.defaults['platforms'] == true && app.library.format == 'game' ? (k) => list[k].platform : null,
+        title: app.library.isHardware ? (k) => (list[k].title, '') : null,
       );
     }
-    return Shelf(name, list.length, columns: (w) => lineColumns(w, size), letter: under, (context, k, _) {
+    return Shelf(name, list.length, columns: (w) => lineColumns(w, size), letter: under, sections: parts, (context, k, _) {
       final i = list[k];
       if (shape != 'compact') return ItemRow(i, detailed: shape == 'details', size: size);
       final facts = [if (i.isCard) i.number, i.platform, if (i.status != 'unread') app.library.status(i.status)];
@@ -462,19 +472,26 @@ class SeriesView extends StatelessWidget {
       return set == null ? plural(s.items.length, app.library.noun) : '${set.have} of ${set.of}';
     }
 
+    final l = app.library, wide = l.isCard, more = wide && l.game == 'mtg' && app.by == 'deck' && !app.picking;
+
     final name = '${app.library.id} series $shape';
     final letter = app.letter, under = letter == null ? null : (int k) => letter(list[k].items.first, list[k].name);
     if (shape == 'covers') {
       return CoverShelf(
         name,
-        list.length,
-        (k) => list[k].face,
+        list.length + (more ? 1 : 0),
+        (k) => k < list.length ? list[k].face : null,
         (k) => open(list[k]),
         onHold: (k) => app.pick(list[k].items),
         ticked: (k) => ticked(list[k]),
         size: size,
         grouped: true,
-        badge: app.defaults['counts'] == true ? (k) => '${list[k].items.length}' : null,
+        file: wide ? (k) => app.tile(l, list[k]).isEmpty ? list[k].face.cover : app.tile(l, list[k]) : null,
+        title: wide
+            ? (k) => k < list.length ? (list[k].name, _about(app, list[k], count(list[k]))) : ('Add a deck', 'One you bought ready to play')
+            : null,
+        other: (_, w) => _More(w, () => chooseDeck(context, l)),
+        badge: !wide && app.defaults['counts'] == true ? (k) => '${list[k].items.length}' : null,
         lacks: app.defaults['lacks'] == true && app.library.isPrint ? (k) => app.toBuy(list[k]).length : null,
         chosen: (k) => chosen(list[k]),
         letter: under,
@@ -496,7 +513,9 @@ class SeriesView extends StatelessWidget {
       final set = app.library.isCard ? app.progress(s) : null, first = s.items.first;
       final due = app.newer(s).where((l) => !l.out).firstOrNull;
       return CardRow(
-        picture: Cover(s.face, width: 48 * size),
+        picture: wide
+            ? Cover(s.face, width: 92 * size, file: app.tile(l, s).isEmpty ? null : app.tile(l, s), ratio: wideRatio)
+            : Cover(s.face, width: 48 * size),
         title: s.name,
         oneLine: shape == 'details',
         on: chosen(s),
@@ -504,6 +523,7 @@ class SeriesView extends StatelessWidget {
         onHold: () => app.pick(s.items),
         ticked: ticked(s),
         lines: [
+          if (s.deck case final d?) fact(context, d.about),
           if (!app.library.isCard)
             fact(context, shape == 'details' ? [first.creators, first.publisher].where((t) => t.isNotEmpty).join(', ') : first.creators, size: 14),
           if (set != null && set.of > 0) ...[
@@ -528,6 +548,36 @@ class SeriesView extends StatelessWidget {
         ),
       );
     });
+  }
+}
+
+/// How much of a deck or set is here.
+String _about(AppState app, Series s, String count) => s.loose ? '$count from no deck' : (count.contains(' of ') ? '$count cards' : count);
+
+/// The last place on the shelf, for one more.
+class _More extends StatelessWidget {
+  const _More(this.width, this.onTap);
+  final double width;
+  final VoidCallback onTap;
+  @override
+  Widget build(BuildContext context) {
+    final look = Look.of(context);
+    return Semantics(
+      button: true,
+      label: 'Add a deck',
+      child: InkWell(
+        borderRadius: BorderRadius.circular(3),
+        onTap: onTap,
+        child: Ink(
+          decoration: BoxDecoration(
+            color: look.row,
+            border: Border.all(color: look.line),
+            borderRadius: BorderRadius.circular(3),
+          ),
+          child: Icon(Icons.add, size: width * .26, color: look.accent),
+        ),
+      ),
+    );
   }
 }
 

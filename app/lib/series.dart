@@ -4,6 +4,7 @@ import 'arrange.dart';
 import 'box.dart';
 import 'buy.dart';
 import 'cards.dart';
+import 'decks.dart';
 import 'main.dart';
 import 'many.dart';
 import 'model.dart';
@@ -135,11 +136,14 @@ class SeriesScreen extends StatelessWidget {
             leading: BackTo(app.library.name, app.leaveSeries),
             actions: [
               BarButton(Icons.tune, 'View', () => arrange(context, inside: true)),
-              BarButton(Icons.drive_file_move_outline, 'Move to another library', () async {
-                final to = await pick(context, 'Move to', {for (final l in app.libraries) l.id: l.name}, app.library.id);
-                if (to == null || to == app.library.id || !context.mounted) return;
-                if (await attempt(context, () => app.move(s.items, to))) app.leaveSeries();
-              }),
+              if (s.deck case final d?)
+                BarButton(Icons.playlist_remove, 'Not one of my decks', () => dropDeck(context, d))
+              else
+                BarButton(Icons.drive_file_move_outline, 'Move to another library', () async {
+                  final to = await pick(context, 'Move to', {for (final l in app.libraries) l.id: l.name}, app.library.id);
+                  if (to == null || to == app.library.id || !context.mounted) return;
+                  if (await attempt(context, () => app.move(s.items, to))) app.leaveSeries();
+                }),
             ],
           ),
         Container(
@@ -150,7 +154,13 @@ class SeriesScreen extends StatelessWidget {
               ? Row(
                   children: [
                     Expanded(
-                      child: Text('${set.have} of ${set.of} cards', style: TextStyle(fontSize: 15, color: look.dim)),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text('${set.have} of ${set.of} cards', style: TextStyle(fontSize: 15, color: look.dim)),
+                          if (s.deck case final d?) Text(_deckLine(d), style: TextStyle(fontSize: 13, height: 1.35, color: look.dim)),
+                        ],
+                      ),
                     ),
                     if (set.missing.isNotEmpty)
                       GestureDetector(
@@ -195,6 +205,8 @@ class SeriesScreen extends StatelessWidget {
     );
   }
 }
+
+String _deckLine(Deck d) => [d.about, if (d.credit.isNotEmpty) 'Cover art by ${d.credit}'].where((t) => t.isNotEmpty).join('. ');
 
 Widget _under(BuildContext context, String text, {bool warn = false}) => Text(
   text,
@@ -313,13 +325,21 @@ class _SeriesPaneState extends State<SeriesPane> {
                 child: Row(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Cover(s.face, width: 112),
+                    if (app.library.isCard && app.tile(app.library, s).isNotEmpty)
+                      Cover(s.face, width: 150, file: app.tile(app.library, s), ratio: wideRatio)
+                    else
+                      Cover(s.face, width: 112),
                     const SizedBox(width: 16),
                     Expanded(
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
                           Text(s.name, style: const TextStyle(fontSize: 20, fontWeight: FontWeight.w700, height: 1.2)),
+                          if (s.deck case final d?)
+                            Padding(
+                              padding: const EdgeInsets.only(top: 4),
+                              child: Text(_deckLine(d), style: TextStyle(fontSize: 14, color: look.dim)),
+                            ),
                           if (first.creators.isNotEmpty && !app.library.isCard)
                             Padding(
                               padding: const EdgeInsets.only(top: 4),
@@ -341,7 +361,7 @@ class _SeriesPaneState extends State<SeriesPane> {
                               child: FilledButton(
                                 style: FilledButton.styleFrom(backgroundColor: look.accent, foregroundColor: look.dark ? Colors.black : Colors.white),
                                 onPressed: () => app.enterSeries(s.name),
-                                child: Text(app.library.isCard ? 'Open set' : 'Open series'),
+                                child: Text(s.deck != null ? 'Open deck' : (app.library.isCard ? 'Open set' : 'Open series')),
                               ),
                             ),
                         ],

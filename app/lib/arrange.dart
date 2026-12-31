@@ -1,5 +1,6 @@
 import 'package:material_ui/material_ui.dart';
 
+import 'decks.dart';
 import 'main.dart';
 import 'state.dart';
 import 'ui.dart';
@@ -126,7 +127,7 @@ class _Arrange extends StatelessWidget {
                     : l.isCard
                     ? 'Artist'
                     : 'Developer',
-                if (platforms.length > 1) 'platform': 'Platform',
+                if (platforms.length > 1 && app.by != 'platform') 'platform': 'Platform',
                 'added': 'Newest first',
               },
               (k) => app.sort == k,
@@ -139,18 +140,34 @@ class _Arrange extends StatelessWidget {
             if (app.defaults['folds'] == true) head(app.large ? 'Size, on the inner screen' : 'Size, on the outer screen'),
             SizeSlider(shape, inside: inside),
           ],
-          if (!inside && (l.isPrint || l.isCard)) ...[
+          if (!inside && !l.isHardware) ...[
             const SizedBox(height: 8),
             choices(
-              {'yes': l.isCard ? 'By set' : 'By series', 'no': l.isCard ? 'Every card' : 'Every volume'},
-              (k) => app.grouped == (k == 'yes'),
-              (k) => app.show(grouped: k == 'yes'),
+              switch (l.format) {
+                'game' => const {'platform': 'By platform', '': 'All together'},
+                'card' => {if (app.decksIn(l).isNotEmpty) 'deck': 'By deck', 'series': 'By set', '': 'Every card'},
+                _ => const {'series': 'By series', '': 'Every volume'},
+              },
+              (k) => app.by == k,
+              (k) => app.show(by: k),
             ),
+            if (l.isCard && l.game == 'mtg')
+              Padding(
+                padding: const EdgeInsets.only(left: 8, top: 4),
+                child: TextButton(
+                  onPressed: () => chooseDeck(context, l),
+                  child: const Text('Add a deck you bought', style: TextStyle(fontSize: 16)),
+                ),
+              ),
           ],
-          if (!inside && shape == 'covers' && app.grouped) ...[
+          if (!inside && shape == 'covers' && l.format == 'game') ...[
+            head('On each cover'),
+            choices(const {'platforms': 'Platform'}, (k) => app.defaults[k] == true, (k) => app.setDefault(k, app.defaults[k] != true)),
+          ],
+          if (!inside && shape == 'covers' && app.grouped && l.isPrint) ...[
             head('On each cover'),
             choices(
-              {'counts': l.isCard ? 'How many cards' : 'How many volumes', if (l.isPrint) 'lacks': 'How many are missing'},
+              const {'counts': 'How many volumes', 'lacks': 'How many are missing'},
               (k) => app.defaults[k] == true,
               (k) => app.setDefault(k, app.defaults[k] != true),
             ),

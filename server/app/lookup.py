@@ -4,7 +4,6 @@ import html
 import json
 import re
 import time
-from datetime import date
 from io import BytesIO
 from urllib.parse import quote
 from xml.etree import ElementTree
@@ -74,20 +73,25 @@ def guess_platform(text: str) -> str:
 ART = re.compile(r"\bart ?books?\b|\bartworks?\b|(?<!with )\billustrations\b(?! by)|\billustration (?:book|collection|works)\b|\bvisual (?:book|works)\b|"
                  r"\b(?:official|concept|character|design|complete) art\b|\bdesign works\b|\bart (?:&|and) (?:artifacts|design)\b|画集|設定資料|原画集", re.I)
 
+# Lore books, guides and the like, by their name or by who makes little else.
+GAME_BOOK = re.compile(r"\b(?:strategy|official|complete|collector'?s|game) (?:game )?guide\b|\bultimania\b|\bencyclop(?:a?e|æ)dia eorzea\b|\bhyrule historia\b|\blore ?book\b|"
+                       r"\bworld compendium\b|\bofficial works\b|\bthe making of\b.*\bgame\b", re.I)
+GAME_PRESS = re.compile(r"\bsquare enix books\b|\bpiggyback\b|\bprima games\b|\bbradygames\b|\bfuture press\b|\bbitmap books\b|\blost in cult\b|\bfangamer\b", re.I)
+
 
 def book_kind(title: str, cats: str = "", publisher: str = "", hint: str = "") -> str:
     """Manga and light novels share publishers, so category words decide, then the hint."""
     t = f"{title} {cats}".lower()
     if ART.search(title) or re.search(r"\bthe art of\b", t) and re.search(r"game|comic|manga|anime|design|film|animation", t):
         return "art_book"
-    if re.search(r"light novel|ライトノベル", t):
-        return "light_novel"
+    if (GAME_BOOK.search(title) or GAME_PRESS.search(publisher or "")) and not re.search(r"manga|light novel|graphic novel", t):
+        return "art_book"
+    if re.search(r"light novel|ライトノベル", t) or re.search(r"\bj-novel|\byen on\b|\bairship\b", publisher.lower()) and "manga" not in title.lower():
+        return "light_novel"  # they print nothing else, whatever shelf a shop puts it on
     if re.search(r"manga|comic|graphic novel|コミック|漫画|マンガ", t):
         return "manga"
     if hint in ("manga", "light_novel", "art_book", "book"):
         return hint
-    if re.search(r"\bj-novel|yen on|airship", publisher.lower()):
-        return "light_novel"
     return "book"
 
 
@@ -187,51 +191,12 @@ def shop_book(client, isbn: str, hint="") -> dict | None:
     return _book(title, "", who, found["publisher"], cats="", source="UPCitemdb", hint=hint)
 
 
-HOUSES = {"yen": "yen", "ize": "yen", "orbit": "yen", "jy": "yen", "kodansha": "kodansha", "vertical": "kodansha", "del": "kodansha", "national": "kodansha",
-          "penguin": "kodansha", "random": "kodansha", "viz": "viz", "simon": "viz", "square": "square", "seven": "seven", "tokyopop": "tokyopop"}
-
-
-def house(publisher: str) -> str:
-    """Imprints and their parents go by one name, since sources mix them up."""
-    first = re.split(r"\W+", (publisher or "").strip().lower())[0]
-    return HOUSES.get(first, first)
 
 
 def form(d: dict) -> str:
     """Novel or comic. The title says so when both exist, whatever shelf a shop puts it on."""
     m = re.search(r"\((?:the )?(light novel|novel|manga|comic|manhwa|graphic novel)\)", f"{d['title']} {d['subtitle']}", re.I)
     return d["kind"] if not m else "light_novel" if m[1].lower().endswith("novel") and m[1].lower() != "graphic novel" else "manga"
-
-
-def later_volumes(client, mine: list[dict], kinds: list[str], most=40, pause=0.4) -> list[dict]:
-    """Volumes published or announced after the last one here, in the same language and form and from the same publisher.
-    Looks one number at a time, and stops after two in a row that nobody lists."""
-    last = max(mine, key=lambda i: i["volume"])
-    names = {family(n) for i in mine for n in (i["series"], split_volume(i["title"])[0]) if n}
-    houses = {house(i["publisher"]) for i in mine if i["publisher"]}
-    number = re.compile(rf"(?<!\d)0*{last['volume']:g}(?!\d)")
-    out, misses, n = [], 0, int(last["volume"])
-    while misses < 2 and len(out) < most:
-        n += 1
-        width = len(m[0]) if (m := number.search(last["title"])) else 1
-        asks = [number.sub(f"{n:0{width}d}", last["title"], count=1)] if m else []
-        hit = None
-        for q in dict.fromkeys([*asks, f"{last['series']} Vol. {n}"]):
-            for g in google_feed(client, q):
-                if (g["volume"] == n and family(g["series"]) in names and g["released"] and g["isbn"] and not codes.edition(g["isbn"]) and g["language"] in ("", "en")
-                        and form(g) in kinds and (not houses or not g["publisher"] or house(g["publisher"]) in houses)):
-                    if hit is None or g["released"] < hit["released"]:
-                        hit = g
-            time.sleep(pause)
-            if hit:
-                break
-        misses = 0 if hit else misses + 1
-        if hit:
-            out.append({"volume": n, "released": hit["released"], "title": hit["title"], "isbn": hit["isbn"]})
-    # One nobody lists, before one that is out, is out as well.
-    top = max((v["volume"] for v in out if v["released"] <= date.today().isoformat()), default=0)
-    out += [{"volume": n, "released": "", "title": "", "isbn": ""} for n in range(int(last["volume"]) + 1, top) if all(v["volume"] != n for v in out)]
-    return sorted(out, key=lambda v: v["volume"])
 
 
 def google_books(client, q: str, hint="") -> list[dict]:

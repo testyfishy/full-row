@@ -6,6 +6,7 @@ import 'box.dart';
 import 'main.dart';
 import 'many.dart';
 import 'model.dart';
+import 'platforms.dart';
 import 'ui.dart';
 
 /// Any number of things, in as many columns as fit. It comes back to the same spot, and holds its place when the space it has changes.
@@ -21,6 +22,7 @@ class Shelf extends StatefulWidget {
     this.gap = 0,
     this.edge = EdgeInsets.zero,
     this.letter,
+    this.sections = const [],
   });
   final String name; // what the spot is remembered under
   final int count;
@@ -29,6 +31,7 @@ class Shelf extends StatefulWidget {
   final double gap;
   final EdgeInsets edge;
   final String Function(int n)? letter;
+  final List<({String name, int from, int count})> sections; // parts with a heading that stays while they are on screen
   final Widget Function(BuildContext context, int n, double width) build;
   @override
   State<Shelf> createState() => _ShelfState();
@@ -40,6 +43,7 @@ class _ShelfState extends State<Shelf> {
   int columns = 0;
   double row = 0;
   int _going = 0;
+  final _parts = <String, GlobalKey>{};
 
   @override
   void dispose() {
@@ -83,6 +87,69 @@ class _ShelfState extends State<Shelf> {
     close(8);
   }
 
+  /// Bring a section to the top. Lines above it that were never on screen are only guessed at, so look again once it is there.
+  void _goTo(String part, [int tries = 4]) {
+    final at = _parts[part]?.currentContext?.findRenderObject();
+    if (!mounted || at == null) return;
+    _jump(RenderAbstractViewport.of(at).getOffsetToReveal(at, 0).offset);
+    if (tries > 0) WidgetsBinding.instance.addPostFrameCallback((_) => _goTo(part, tries - 1));
+    WidgetsBinding.instance.scheduleFrame();
+  }
+
+  Future<void> _choosePart() async {
+    final to = await pick(context, 'Go to', {for (final s in widget.sections) s.name: '${_named(s.name)}  ${s.count}'}, '');
+    if (to != null) _goTo(to);
+  }
+
+  static String _named(String name) => name.isEmpty ? 'No platform' : name;
+
+  Widget _line(BuildContext context, int from, int count, int r, int n, double each) => n == 1
+      ? widget.build(context, from + r, each)
+      : IntrinsicHeight(
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              for (var k = r * n; k < (r + 1) * n; k++) Expanded(child: k < count ? widget.build(context, from + k, each) : const SizedBox()),
+            ],
+          ),
+        );
+
+  Widget _sectioned(BuildContext context, Key? key, EdgeInsets edge, int n, double each, double tall) {
+    final headline = 38 * MediaQuery.textScalerOf(context).scale(15) / 15;
+    return CustomScrollView(
+      key: key,
+      controller: scroll,
+      slivers: [
+        for (final s in widget.sections)
+          SliverMainAxisGroup(
+            key: _parts.putIfAbsent(s.name, GlobalKey.new),
+            slivers: [
+              SliverPersistentHeader(
+                pinned: true,
+                delegate: _Heading(_named(s.name), s.count, headline, widget.sections.length > 1 ? _choosePart : null),
+              ),
+              SliverPadding(
+                padding: widget.tall == null ? EdgeInsets.zero : edge.copyWith(bottom: 14),
+                sliver: widget.tall != null
+                    ? SliverGrid.builder(
+                        gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+                          crossAxisCount: n,
+                          crossAxisSpacing: widget.gap,
+                          mainAxisSpacing: widget.gap,
+                          mainAxisExtent: tall,
+                        ),
+                        itemCount: s.count,
+                        itemBuilder: (context, k) => widget.build(context, s.from + k, each),
+                      )
+                    : SliverList.builder(itemCount: (s.count / n).ceil(), itemBuilder: (context, r) => _line(context, s.from, s.count, r, n, each)),
+              ),
+            ],
+          ),
+        const SliverPadding(padding: EdgeInsets.only(bottom: 34)),
+      ],
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final app = AppScope.of(context), keep = app.defaults['place'] == true;
@@ -100,6 +167,7 @@ class _ShelfState extends State<Shelf> {
         final each = (space - (n - 1) * widget.gap) / n, tall = widget.tall?.call(each) ?? 0.0;
         _hold(n, tall);
         final key = keep ? PageStorageKey('shelf ${widget.name}') : null;
+        if (widget.sections.isNotEmpty) return _sectioned(context, key, edge, n, each, tall);
         final list = widget.tall != null
             ? GridView.builder(
                 key: key,
@@ -119,21 +187,7 @@ class _ShelfState extends State<Shelf> {
                 controller: scroll,
                 padding: edge,
                 itemCount: (widget.count / n).ceil(),
-                itemBuilder: (context, r) => _Spot(
-                  r,
-                  _built,
-                  child: n == 1
-                      ? widget.build(context, r, each)
-                      : IntrinsicHeight(
-                          child: Row(
-                            crossAxisAlignment: CrossAxisAlignment.stretch,
-                            children: [
-                              for (var k = r * n; k < (r + 1) * n; k++)
-                                Expanded(child: k < widget.count ? widget.build(context, k, each) : const SizedBox()),
-                            ],
-                          ),
-                        ),
-                ),
+                itemBuilder: (context, r) => _Spot(r, _built, child: _line(context, 0, widget.count, r, n, each)),
               );
         if (!strip) return list;
         return Stack(
@@ -143,6 +197,64 @@ class _ShelfState extends State<Shelf> {
           ],
         );
       },
+    );
+  }
+}
+
+/// The name of a section, on top of it for as long as any of it is on screen. Touch it to go to another one.
+class _Heading extends SliverPersistentHeaderDelegate {
+  _Heading(this.name, this.count, this.height, this.onTap);
+  final String name;
+  final int count;
+  final double height;
+  final VoidCallback? onTap;
+  @override
+  double get minExtent => height;
+  @override
+  double get maxExtent => height;
+  @override
+  bool shouldRebuild(_Heading old) => true;
+  @override
+  Widget build(BuildContext context, double shrinkOffset, bool overlapsContent) {
+    final look = Look.of(context), p = platformOf(name);
+    return Semantics(
+      header: true,
+      button: onTap != null,
+      hint: onTap == null ? null : 'Go to another platform',
+      child: Material(
+        color: look.sheet,
+        child: InkWell(
+          onTap: onTap,
+          child: Container(
+            height: height,
+            padding: const EdgeInsets.symmetric(horizontal: 12),
+            decoration: BoxDecoration(
+              border: Border(bottom: BorderSide(color: look.line)),
+            ),
+            child: Row(
+              children: [
+                Container(
+                  width: 4,
+                  height: height * .45,
+                  decoration: BoxDecoration(color: p.color, borderRadius: BorderRadius.circular(2)),
+                ),
+                const SizedBox(width: 10),
+                Flexible(
+                  child: Text(
+                    name,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w700),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Text('$count', style: TextStyle(fontSize: 14, color: look.dim)),
+                if (onTap != null) Icon(Icons.arrow_drop_down, size: 20, color: look.dim),
+              ],
+            ),
+          ),
+        ),
+      ),
     );
   }
 }
@@ -345,6 +457,10 @@ class CoverShelf extends StatelessWidget {
     this.under,
     this.letter,
     this.grouped = false,
+    this.file,
+    this.title,
+    this.platform,
+    this.sections = const [],
   });
   final String name;
   final int count;
@@ -360,15 +476,21 @@ class CoverShelf extends StatelessWidget {
   final Widget? Function(int)? under; // a line below each one
   final String Function(int)? letter;
   final bool grouped; // each stands for a series
+  final String Function(int)? file; // a picture in place of the item's own
+  final (String, String) Function(int)? title; // for what lies down, like a console: its name, and a line about it
+  final String Function(int)? platform;
+  final List<({String name, int from, int count})> sections;
   @override
   Widget build(BuildContext context) {
-    final app = AppScope.of(context), look = Look.of(context), ratio = app.library.coverRatio, line = under == null ? 0.0 : 20.0;
+    final app = AppScope.of(context), look = Look.of(context), wide = title != null, ratio = wide ? wideRatio : app.library.coverRatio;
+    final line = wide ? 8 + MediaQuery.textScalerOf(context).scale(50) : (under == null ? 0.0 : 20.0);
     return Shelf(
       name,
       count,
-      columns: (w) => (w / (112 * size)).round().clamp(1, 24),
+      columns: (w) => (w / ((wide ? 172 : 112) * size)).round().clamp(1, 24),
       tall: (w) => w * ratio + line,
-      gap: 6,
+      gap: wide ? 10 : 6,
+      sections: sections,
       edge: const EdgeInsets.fromLTRB(8, 8, 8, 0),
       letter: letter,
       (context, k, w) {
@@ -377,7 +499,7 @@ class CoverShelf extends StatelessWidget {
             ? SizedBox(width: w, height: w * ratio, child: other!(k, w))
             : Semantics(
                 button: true,
-                label: grouped ? i.group : i.heading,
+                label: wide ? [title!(k).$1, title!(k).$2].where((t) => t.isNotEmpty).join(', ') : (grouped ? i.group : i.heading),
                 child: GestureDetector(
                   onTap: () => onTap(k),
                   onLongPress: onHold == null ? null : () => onHold!(k),
@@ -390,9 +512,13 @@ class CoverShelf extends StatelessWidget {
                                 borderRadius: BorderRadius.circular(3),
                               )
                             : null,
-                        child: Ticked(ticked?.call(k), child: Cover(i, width: w)),
+                        child: Ticked(
+                          ticked?.call(k),
+                          child: Cover(i, width: w, file: file?.call(k), ratio: wide ? ratio : null),
+                        ),
                       ),
                       if (i.inBox && !grouped) Positioned(left: 0, right: 0, bottom: 0, child: BoxBand(w)),
+                      if (platform?.call(k) case final p? when p.isNotEmpty) Positioned(left: w * .035, top: w * .035, child: PlatformTag(p, w)),
                       if (badge != null) Positioned(right: w * .04, bottom: w * .04, child: CountBadge(i, badge!(k), w)),
                       if (lacks?.call(k) case final n? when n > 0) Positioned(right: w * .04, top: w * .04, child: MissingBadge(n, w)),
                     ],
@@ -404,10 +530,39 @@ class CoverShelf extends StatelessWidget {
             : Column(
                 children: [
                   face,
-                  SizedBox(height: line, child: under!(k)),
+                  SizedBox(height: line, width: w, child: wide ? _Name(title!(k)) : under!(k)),
                 ],
               );
       },
+    );
+  }
+}
+
+/// What is under a picture that lies down.
+class _Name extends StatelessWidget {
+  const _Name(this.text);
+  final (String, String) text;
+  @override
+  Widget build(BuildContext context) {
+    final (name, about) = text;
+    return ExcludeSemantics(
+      child: Padding(
+        padding: const EdgeInsets.only(top: 5),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Flexible(
+              child: Text(
+                name,
+                maxLines: about.isEmpty ? 2 : 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(fontSize: 14, height: 1.25, fontWeight: FontWeight.w600),
+              ),
+            ),
+            if (about.isNotEmpty) fact(context, about),
+          ],
+        ),
+      ),
     );
   }
 }

@@ -1,5 +1,17 @@
 # Changelog
 
+## 1.11.0
+
+- Volumes that came out later are found for many more series. Your server now asks Yen Press, Seven Seas and Kodansha first, by the barcode of a volume you own, and shops only after that. It checks again as soon as you add a volume
+- A first volume that doesn't say it is one gets its number from the publisher, so the ones after it can show
+- Games are grouped by platform, each under a heading that stays while you scroll. Touch it to jump to another platform. The order you choose, such as newest first, holds inside each one
+- Each game's cover has a small tag for its platform, always in the same corner. It can be turned off
+- Consoles have photos, from Wikimedia Commons, with their name below. Pick another photo or take your own
+- Cards are grouped by the deck they came in, or by set, each with its own picture: a set's logo, or the art of its best card
+- Decks bought ready to play are recognised by their cards. Add one yourself by name, and its cards come with it, with nothing to scan
+- Each library keeps its own order
+- Guides, lore books and other books about games go with the art books
+
 ## 1.10.0
 
 - Matches, in Settings: check a library, and your server compares every book and game with the sources, fills in what is missing and replaces bad covers. What it isn't sure about is listed, to settle one by one. New items are checked by themselves

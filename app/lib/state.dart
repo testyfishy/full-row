@@ -14,6 +14,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'journal.dart';
 import 'model.dart';
+import 'platforms.dart';
 import 'reader.dart';
 import 'remind.dart';
 
@@ -117,7 +118,11 @@ class AppState extends ChangeNotifier {
   // Where the user is. Kept here so folding or opening the phone loses nothing.
   int tab = 0; // 0 library, 1 reading, 2 settings, 3 scan
   bool inside = false; // in one library, or looking at all of them
-  String libraryId = '', page = '', query = '', sort = 'title', look = 'auto';
+  String libraryId = '', page = '', query = '', look = 'auto';
+
+  /// Each library keeps the order it was put in.
+  String get sort => views['${library.id}/sort'] ?? defaults['sort'];
+  set sort(String k) => _keepView('${library.id}/sort', k);
 
   /// The settings page that [page] was opened from. Empty for the first one.
   String get pageAbove => page == 'devices' ? 'security' : (page.startsWith('match:') ? 'matches' : '');
@@ -158,6 +163,7 @@ class AppState extends ChangeNotifier {
     'shelvesLine': true,
     'counts': true, // on each cover in a library: how many volumes there are, and how many are missing
     'lacks': true,
+    'platforms': true, // on each game: what it is for
     'home': '', // all libraries, 'scan', or the id of one library
     'missing': true, // point out missing volumes
     'duplicates': true, // the Duplicates line under the libraries
@@ -167,8 +173,8 @@ class AppState extends ChangeNotifier {
   Future<void> setDefault(String k, Object v) async {
     go(() {
       defaults[k] = v;
-      if (k == 'sort') sort = v as String;
-      if (k == 'shape') views.removeWhere((id, _) => !id.endsWith('/in')); // so it shows everywhere
+      if (k == 'sort') views.removeWhere((id, _) => id.endsWith('/sort')); // so it shows everywhere
+      if (k == 'shape') views.removeWhere((id, _) => !id.contains('/'));
       if (k == 'inShape') views.removeWhere((id, _) => id.endsWith('/in'));
       if (k == 'pane') paneShut = false;
       if (k == 'statuses' || k == 'gaps') startFilters();
@@ -179,7 +185,8 @@ class AppState extends ChangeNotifier {
     await prefs.setString('views', jsonEncode(views));
   }
 
-  /// How each library is shown, where the person changed it: grouped into series or not, then cards, covers or compact.
+  /// How each library is shown, where the person changed it: grouped by series, deck or platform, or not at all, then cards, covers or compact.
+  /// Also the order of a library, and how the inside of a series looks.
   final Map<String, String> views = {};
   Set<String> statuses = {}, onPlatforms = {}, onLabels = {}; // filters, for the open library only
   bool onlyGaps = false;
@@ -191,24 +198,70 @@ class AppState extends ChangeNotifier {
   Library get library => _find(libraryId) ?? libraries.firstOrNull ?? _none;
   Library? _find(String id) => libraries.where((l) => l.id == id).firstOrNull;
 
-  String get _shown {
-    final own = library.view, s = defaults['shape'] as String;
-    return views[library.id] ?? (s.isEmpty ? own : (own == 'series' ? 'series $s' : s));
+  String _shown(Library l) {
+    if (views[l.id] case final mine?) return mine;
+    final by = switch (l.format) {
+      'card' => decksIn(l).isEmpty ? 'series' : 'deck',
+      'game' => 'platform',
+      _ => l.view == 'series' ? 'series' : '',
+    };
+    final s = defaults['shape'] as String;
+    return '$by ${s.isNotEmpty ? s : (l.isCard && l.view == 'series' ? 'covers' : l.view)}';
   }
 
-  bool get grouped => _shown.startsWith('series');
-  String get shape => switch (_shown) {
-    'covers' || 'series covers' => 'covers',
-    'compact' || 'series compact' => 'compact',
-    'details' || 'series details' => 'details',
+  /// What a library is grouped by: 'series' (for cards, their set), 'deck', 'platform', or nothing.
+  String groupedBy(Library l) => switch (_shown(l).split(' ').first) {
+    'deck' => decksIn(l).isEmpty ? 'series' : 'deck',
+    final by when by == 'series' || by == 'platform' => by,
+    _ => '',
+  };
+  String get by => groupedBy(library);
+
+  /// Each group is one thing to open. Platforms aren't: their games are all there, under a heading.
+  bool get grouped => by == 'series' || by == 'deck';
+  String get shape => switch (_shown(library).split(' ').last) {
+    final s when s == 'covers' || s == 'compact' || s == 'details' => s,
     _ => 'cards',
   };
 
+  void _keepView(String k, String v) {
+    views[k] = v;
+    if (!preview) unawaited(SharedPreferences.getInstance().then((p) => p.setString('views', jsonEncode(views))));
+  }
+
   /// How the inside of a series looks, in this library.
-  String get inShape => views['${library.id}/in'] ?? defaults['inShape'];
-  Future<void> showInside(String shape) async {
-    go(() => views['${library.id}/in'] = shape);
-    if (!preview) await (await SharedPreferences.getInstance()).setString('views', jsonEncode(views));
+  String get inShape => views['${library.id}/in'] ?? (library.isCard ? 'covers' : defaults['inShape']); // cards are all picture
+  Future<void> showInside(String shape) async => go(() => _keepView('${library.id}/in', shape));
+
+  // Decks and sets of cards --------------------------------------------------
+
+  List<Deck>? _decks;
+  Object? _decksOf;
+  List<Deck> decksIn(Library l) {
+    if (!identical(_decksOf, summary['decks'])) {
+      _decksOf = summary['decks'];
+      _decks = [for (final j in summary['decks'] ?? const []) Deck(Map<String, dynamic>.from(j))];
+    }
+    return l.isCard ? [...?_decks?.where((d) => d.libraryId == l.id)] : const [];
+  }
+
+  /// The picture that stands for a deck or set, or nothing.
+  String tile(Library l, Series s) => s.deck?.cover ?? summary['faces']?[l.id]?[family(s.name)] ?? '';
+
+  /// Decks there are to choose from, the likeliest first.
+  Future<List<Map<String, dynamic>>> allDecks(Library l) async =>
+      List<Map<String, dynamic>>.from((await call('GET', '/api/decks?library_id=${l.id}'))['decks']);
+
+  /// Sort cards into a deck, and with [add], put in the ones that aren't here yet. Answers how many that were.
+  Future<int> addDeck(Library l, String file, {required bool add}) async {
+    final r = await call('POST', '/api/decks', body: {'library_id': l.id, 'file': file, 'add': add});
+    await sync();
+    return r['added'];
+  }
+
+  Future<void> removeDeck(Deck d) async {
+    await call('DELETE', '/api/decks?library_id=${d.libraryId}&file=${Uri.encodeQueryComponent(d.file)}');
+    await sync();
   }
 
   bool large = false; // on the inner screen of a phone that folds, or a tablet
@@ -268,7 +321,7 @@ class AppState extends ChangeNotifier {
 
   /// The letter an item or series is under with the way the list is sorted, or nothing where it isn't by name.
   String Function(Item first, String name)? get letter => switch (sort) {
-    _ when defaults['letters'] != true || searching => null,
+    _ when defaults['letters'] != true || searching || by == 'platform' || by == 'deck' => null,
     'title' => (_, name) => initial(name),
     'creator' => (first, _) => initial(first.creators),
     _ => null,
@@ -452,11 +505,7 @@ class AppState extends ChangeNotifier {
     return f.path;
   }
 
-  Future<void> show({bool? grouped, String? shape}) async {
-    final g = grouped ?? this.grouped, s = shape ?? this.shape;
-    go(() => views[library.id] = g ? 'series $s' : s);
-    if (!preview) await (await SharedPreferences.getInstance()).setString('views', jsonEncode(views));
-  }
+  Future<void> show({String? by, String? shape}) async => go(() => _keepView(library.id, '${by ?? this.by} ${shape ?? this.shape}'));
 
   /// What the filters let through, in words. Empty when nothing is filtered.
   String get filtered => [
@@ -522,7 +571,6 @@ class AppState extends ChangeNotifier {
       lock = locked = _prefs.getBool('lock') ?? false;
       look = _prefs.getString('look') ?? 'auto';
       defaults.addAll(Map<String, dynamic>.from(jsonDecode(_prefs.getString('defaults') ?? '{}')));
-      sort = defaults['sort'];
       views.addAll(Map<String, String>.from(jsonDecode(_prefs.getString('views') ?? '{}')));
       final work = _prefs.getString('work'); // before 1.2 the two were kept apart
       final kept = work == null
@@ -543,6 +591,16 @@ class AppState extends ChangeNotifier {
         }
       } catch (_) {
         // A damaged cache is only a copy; the next sync rebuilds it.
+      }
+      if ((_prefs.getInt('looks') ?? 1) < 2) {
+        // Since 1.11, games are grouped by platform, cards by deck or set, and consoles have photos. Show that once, whatever was picked before.
+        for (final l in libraries) {
+          if (!l.isPrint) views.remove(l.id);
+        }
+        if (libraries.isNotEmpty || views.isEmpty) {
+          await _prefs.setString('views', jsonEncode(views));
+          await _prefs.setInt('looks', 2);
+        }
       }
       if (defaults['home'] == 'scan') tab = 3;
       if (_find(defaults['home']) case final l?) openLibrary(l);
@@ -912,10 +970,14 @@ class AppState extends ChangeNotifier {
   /// What is on the shelf. A box set stands there as its volumes.
   Iterable<Item> inLibrary(Library l) => items.where((i) => i.libraryId == l.id && !i.isBox);
   int seriesCount(Library l) => {for (final i in inLibrary(l)) family(i.group)}.length;
-  List<String> platforms(Library l) => ({
-    for (final i in inLibrary(l))
-      if (i.platform.isNotEmpty) i.platform,
-  }.toList()..sort());
+  List<String> platforms(Library l) =>
+      ({
+        for (final i in inLibrary(l))
+          if (i.platform.isNotEmpty) i.platform,
+      }.toList()..sort((a, b) {
+        final x = platformOf(a).place, y = platformOf(b).place;
+        return x != y ? x - y : a.compareTo(b);
+      }));
 
   String _sortName(Item i) => ordered(i.isCard ? i.title : i.group);
 
@@ -940,8 +1002,8 @@ class AppState extends ChangeNotifier {
   /// Series with anything the filters let through, each shown whole so its numbers stay true.
   List<Series> get visibleSeries {
     if (filtered.isEmpty) return seriesOf(library);
-    final through = {for (final i in _through) family(i.group)};
-    return seriesOf(library).where((s) => through.contains(family(s.name))).toList();
+    final through = {for (final i in _through) i.id};
+    return seriesOf(library).where((s) => s.items.any((i) => through.contains(i.id))).toList();
   }
 
   List<Item> get visible {
@@ -952,10 +1014,11 @@ class AppState extends ChangeNotifier {
       return c != 0 ? c : a.place.compareTo(b.place);
     }
 
-    out.sort(switch (sort) {
+    final int Function(Item, Item) compare = switch (sort) {
       'added' => (a, b) {
         final c = b.acquiredOn.compareTo(a.acquiredOn);
-        return c != 0 ? c : b.createdAt.compareTo(a.createdAt);
+        final d = c != 0 ? c : b.createdAt.compareTo(a.createdAt);
+        return d != 0 ? d : byTitle(a, b);
       },
       'platform' => (a, b) {
         final c = a.platform.compareTo(b.platform);
@@ -966,8 +1029,27 @@ class AppState extends ChangeNotifier {
         return c != 0 ? c : byTitle(a, b);
       },
       _ => byTitle,
-    });
-    return out;
+    };
+    return out..sort(
+      sectioned
+          ? (a, b) {
+              final x = platformOf(a.platform), y = platformOf(b.platform);
+              final c = x.place != y.place ? x.place.compareTo(y.place) : a.platform.compareTo(b.platform);
+              return c != 0 ? c : compare(a, b);
+            }
+          : compare,
+    );
+  }
+
+  bool get sectioned => by == 'platform' && !searching;
+
+  /// Where each platform starts in a list that is grouped by it.
+  List<({String name, int from, int count})> sectionsOf(List<Item> list) {
+    final starts = [
+      for (final (n, i) in list.indexed)
+        if (n == 0 || i.platform != list[n - 1].platform) n,
+    ];
+    return [for (final (k, n) in starts.indexed) (name: list[n].platform, from: n, count: (k + 1 < starts.length ? starts[k + 1] : list.length) - n)];
   }
 
   /// Everything with a second copy or listed twice, across all libraries, except what was ruled out.
@@ -991,6 +1073,7 @@ class AppState extends ChangeNotifier {
   }
 
   List<Series> seriesOf(Library l) {
+    if (groupedBy(l) == 'deck') return _sorted(l);
     final map = <String, List<Item>>{};
     for (final i in inLibrary(l)) {
       map.putIfAbsent(family(i.group), () => []).add(i);
@@ -1012,6 +1095,16 @@ class AppState extends ChangeNotifier {
       s.items.sort((a, b) => a.place.compareTo(b.place));
     }
     return out;
+  }
+
+  /// Decks first, then what came in none of them, by set.
+  List<Series> _sorted(Library l) {
+    final all = byDeck(decksIn(l), inLibrary(l));
+    for (final s in all) {
+      s.items.sort((a, b) => a.place.compareTo(b.place));
+    }
+    int rank(Series s) => s.loose ? 1 : 0;
+    return all..sort((a, b) => rank(a) != rank(b) ? rank(a) - rank(b) : ordered(a.name).compareTo(ordered(b.name)));
   }
 
   // One item ----------------------------------------------------------------
@@ -1157,6 +1250,11 @@ class AppState extends ChangeNotifier {
   /// How much of a set is here: cards owned, cards in it, and the ones still missing. Null until the card list is loaded.
   /// Pokémon counts the numbered set, so secret rares are extras and not gaps.
   ({int have, int of, List<Print> missing})? progress(Series s) {
+    if (s.loose) return null;
+    if (s.deck case final d?) {
+      if (s.lacks.isNotEmpty && cards['mtg'] == null) unawaited(cardIndex('mtg').then((_) {}, onError: (_) {}));
+      return (have: s.have, of: d.size, missing: [for (final code in s.lacks) ?cards['mtg']?.byCode[code]]);
+    }
     final parts = s.items.map((i) => i.printing).firstWhere((p) => p.isNotEmpty, orElse: () => '').split(':');
     if (parts.length < 3) return null;
     final index = cards[parts[0]], set = index?.sets[parts[1]];

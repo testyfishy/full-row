@@ -1,5 +1,5 @@
 """Make covers uniform: the front of a book, seen straight on. Shops like to photograph special editions from the side."""
-from PIL import Image
+from PIL import Image, ImageChops, ImageOps
 
 Point = tuple[float, float]
 
@@ -116,3 +116,42 @@ def brighten(img: Image.Image) -> Image.Image:
     least = min(250 / t for t in tops)
     gains = [min(250 / t, least * 1.25, 2.4) for t in tops]  # the paper loses its tint, but not a cover its color
     return Image.merge("RGB", [band.point([min(255, round(v * g)) for v in range(256)]) for band, g in zip(img.convert("RGB").split(), gains)])
+
+
+WIDE = (640, 480)  # consoles and card sets lie down, where covers stand up
+
+
+def _backdrop(top: tuple, bottom: tuple) -> Image.Image:
+    shade = Image.linear_gradient("L").resize(WIDE)
+    return Image.composite(Image.new("RGB", WIDE, bottom), Image.new("RGB", WIDE, top), shade)
+
+
+def tile(img: Image.Image, dark=False) -> Image.Image:
+    """A console or a logo as a tile. One cut out, or shot on white, is set on a soft backdrop so that all of them match. A photo fills it."""
+    if img.mode == "P" or "transparency" in img.info:
+        img = img.convert("RGBA")
+    if img.mode != "RGBA" or img.getchannel("A").getextrema()[0] > 250:
+        img = img.convert("RGB")
+        w, h = img.size
+        white = all(min(img.getpixel(p)) > 246 for p in ((2, 2), (w - 3, 2), (2, h - 3), (w - 3, h - 3)))
+        if not white:
+            return ImageOps.fit(img, WIDE, Image.Resampling.LANCZOS)
+        box = ImageChops.invert(img.convert("L")).point(lambda v: 255 if v > 10 else 0).getbbox()
+    else:
+        white, box = False, img.getchannel("A").point(lambda v: 255 if v > 16 else 0).getbbox()
+    if box:
+        img = img.crop(box)
+    img = ImageOps.contain(img, (round(WIDE[0] * .84), round(WIDE[1] * (.6 if dark else .78))), Image.Resampling.LANCZOS)
+    if dark:
+        pixels = [p for p in img.convert("RGBA").resize((24, 24), Image.Resampling.BOX).get_flattened_data() if p[3] > 128 and max(p[:3]) - min(p[:3]) > 40]
+        mean = [sum(p[k] for p in pixels) / len(pixels) for k in range(3)] if pixels else (70, 90, 150)
+        back = _backdrop(tuple(round(v * .42) for v in mean), tuple(round(v * .14) for v in mean))
+    else:
+        back = _backdrop((228, 232, 238), (168, 176, 188))
+    at = ((WIDE[0] - img.width) // 2, (WIDE[1] - img.height) // 2)
+    if white:  # what is white in the photo takes the color of the backdrop
+        under = back.crop((*at, at[0] + img.width, at[1] + img.height))
+        back.paste(ImageChops.multiply(under, img), at)
+    else:
+        back.paste(img, at, img)
+    return back

@@ -262,6 +262,8 @@ class _Browsing extends StatelessWidget {
       _Switch('How many volumes you have', d['counts'], (on) => app.setDefault('counts', on)),
       _Switch('How many are missing', d['lacks'], (on) => app.setDefault('lacks', on)),
       _note(context, 'Yellow, at the top right. It counts gaps, and volumes that came out after your last one.'),
+      _head(context, 'On each cover, in a library of games'),
+      _Switch('Which platform it is for', d['platforms'], (on) => app.setDefault('platforms', on)),
       _sizes(context, false),
       _head(context, 'Sort by'),
       _oneOf(

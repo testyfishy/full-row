@@ -14,6 +14,7 @@ import 'package:personal_library/main.dart';
 import 'package:personal_library/many.dart';
 import 'package:personal_library/match.dart';
 import 'package:personal_library/model.dart';
+import 'package:personal_library/platforms.dart';
 import 'package:personal_library/reader.dart';
 import 'package:personal_library/remind.dart';
 import 'package:personal_library/series.dart';
@@ -147,6 +148,84 @@ void main() {
     app.items.add(card('Cloud, Midgar Mercenary', 'FIN 100★', 1, code: 'mtg:fin:100★:foil'));
     final p = app.progress(app.seriesOf(app.libraries.last).single)!;
     expect((p.have, p.of, p.missing.single.name), (1, 2, 'Aerith Gainsborough'));
+  });
+
+  test('cards are sorted into the decks they came in', () {
+    TestWidgetsFlutterBinding.ensureInitialized();
+    SharedPreferences.setMockInitialValues({});
+    final app = state();
+    Item c(String name, int n, {int copies = 1}) => card(name, 'FIN $n', copies, code: 'mtg:fin:$n:foil');
+    app.items = [c('Cloud', 100, copies: 2), c('Aerith', 12), c('Island', 300, copies: 3), c('Tifa', 9), c('Barret (Showcase)', 400)];
+    Map<String, dynamic> deck(String name, List<List<Object>> cards) => {
+      'library_id': 'c',
+      'file': name,
+      'name': name,
+      'about': '',
+      'credit': '',
+      'cover': '',
+      'cards': cards,
+    };
+    expect(app.by, isNot('deck'));
+    app.libraryId = 'c';
+    expect((app.by, app.shape), ('series', 'covers'));
+    app.summary['decks'] = [
+      deck('Limit Break', [
+        ['mtg:fin:100', 'Cloud', 1],
+        ['mtg:fin:12', 'Aerith', 1],
+        ['mtg:fin:294', 'Island', 2], // the same card in another art fills its place
+      ]),
+      deck('Counter Blitz', [
+        ['mtg:fin:100', 'Cloud', 1],
+        ['mtg:fin:294', 'Island', 2],
+      ]),
+    ];
+    expect(app.by, 'deck');
+    final all = app.seriesOf(app.library);
+    expect(all.map((s) => s.name), ['Counter Blitz', 'Limit Break', 'Final Fantasy']);
+    expect(all.map((s) => s.items.length), [2, 3, 2]);
+    expect([for (final s in all) app.progress(s)?.have], [2, 4, null]);
+    expect(all.first.lacks, ['mtg:fin:294']);
+    app.show(by: 'series');
+    expect(app.seriesOf(app.library).single.items.length, 5);
+  });
+
+  test('games are grouped by platform, each in the order that was chosen', () {
+    TestWidgetsFlutterBinding.ensureInitialized();
+    SharedPreferences.setMockInitialValues({});
+    final app = state()..libraryId = 'g';
+    Item game(String title, String platform, String added) =>
+        Item({'id': title, 'library_id': 'g', 'title': title, 'platform': platform, 'acquired_on': added});
+    app.items = [
+      game('Zelda', 'Nintendo Switch', '2026-01-01'),
+      game('Astro', 'PlayStation 5', '2026-01-02'),
+      game('Mario', 'Nintendo Switch', '2026-01-03'),
+      game('Pong', 'Some Old Box', ''),
+      game('Kart', 'Nintendo Switch 2', ''),
+    ];
+    expect((app.by, app.shape), ('platform', 'covers'));
+    expect(app.visible.map((i) => i.title), ['Kart', 'Mario', 'Zelda', 'Astro', 'Pong']);
+    app.sort = 'added';
+    app.sort = 'title';
+    app.items.last.json['acquired_on'] = '';
+    expect(app.sectionsOf(app.visible).map((s) => (s.name, s.from, s.count)), [
+      ('Nintendo Switch 2', 0, 1),
+      ('Nintendo Switch', 1, 2),
+      ('PlayStation 5', 3, 1),
+      ('Some Old Box', 4, 1),
+    ]);
+    app.items.first.json['acquired_on'] = '2026-01-04';
+    app.sort = 'added';
+    expect(app.visible.map((i) => i.title), ['Kart', 'Zelda', 'Mario', 'Astro', 'Pong']);
+    app.show(by: '');
+    expect(app.visible.map((i) => i.title), ['Zelda', 'Mario', 'Astro', 'Kart', 'Pong']);
+    app.libraryId = 'm'; // another library keeps its own order
+    expect(app.sort, 'title');
+    expect(
+      [
+        for (final p in ['PlayStation 4', 'PS Vita', 'Nintendo 3DS', 'PSP', 'PC', 'Atari 2600']) platformOf(p).short,
+      ],
+      ['PS4', 'Vita', '3DS', 'PSP', 'PC', 'Atari 2600'],
+    );
   });
 
   test('back closes one thing at a time', () {
@@ -323,7 +402,7 @@ void main() {
     await tester.tap(find.byTooltip('Add a library'));
     await tester.pumpAndSettle();
     await tester.enterText(find.byType(TextField), 'Game Art');
-    await tester.tap(find.text('Art books'));
+    await tester.tap(find.text('Art, lore and guide books'));
     await tester.tap(find.text('Save'));
     await tester.pumpAndSettle();
     expect(sent.first, 'POST /api/libraries {"name":"Game Art","format":"print","view":"covers","icon":"book","sorts":["art_book"]}');
@@ -476,7 +555,7 @@ void main() {
     await tester.tap(find.text('Reset'));
     await tester.pumpAndSettle();
     expect(find.textContaining('Filtered'), findsNothing);
-    app.show(grouped: true);
+    app.show(by: 'series');
     expect(app.visibleSeries.length, all);
     await tester.pumpAndSettle();
     await tester.tap(find.text('Library').last); // the tab leads back to all libraries
@@ -836,7 +915,7 @@ void main() {
 
   testWidgets('covers say how many are there and how many are missing, unless that is turned off', (tester) async {
     final app = await open(tester);
-    await app.show(grouped: true, shape: 'covers');
+    await app.show(by: 'series', shape: 'covers');
     await tester.pumpAndSettle();
     final cover = find.ancestor(of: find.byWidgetPredicate((w) => w is Cover && w.item.group == 'Frieren'), matching: find.byType(Stack)).first;
     Finder on(Type badge) => find.descendant(of: cover, matching: find.byType(badge));
@@ -855,7 +934,7 @@ void main() {
   testWidgets('a series with one volume opens like any other', (tester) async {
     final app = await open(tester);
     app.items.add(Item({'id': 'mac', 'library_id': 'm', 'title': 'Macbeth', 'series': '', 'volume': null, 'cover': ''}));
-    await app.show(grouped: true, shape: 'cards');
+    await app.show(by: 'series', shape: 'cards');
     await tester.pumpAndSettle();
     await tester.tap(find.text('Macbeth').first);
     await tester.pumpAndSettle();
@@ -1292,7 +1371,7 @@ void main() {
       ];
     await open(tester, with_: app, size: const Size(466, 678));
     for (final shape in ['covers', 'cards', 'details', 'compact']) {
-      await app.show(shape: shape, grouped: true);
+      await app.show(shape: shape, by: 'series');
       await tester.pumpAndSettle();
       final strip = tester.getRect(find.byType(LetterStrip));
       Offset at(String l) => tester.getCenter(find.descendant(of: find.byType(LetterStrip), matching: find.text(l)).first);

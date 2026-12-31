@@ -7,7 +7,7 @@ import 'reader.dart';
 const kindNames = {
   'manga': 'Manga',
   'light_novel': 'Light novels',
-  'art_book': 'Art books',
+  'art_book': 'Art, lore and guide books',
   'book': 'Other books',
   'game': 'Video games',
   'mtg': 'Magic: The Gathering',
@@ -23,6 +23,9 @@ const formatKinds = {
   'hardware': ['console', 'accessory'],
 };
 const viewNames = {'series': 'Series', 'list': 'List', 'covers': 'Covers'};
+
+/// Consoles and card sets lie down, where covers stand up.
+const wideRatio = .75;
 
 /// One of the person's own shelves: named, ordered and set up in Settings.
 class Library {
@@ -47,7 +50,7 @@ class Library {
     'print' => 1.48,
     'game' => 1.3,
     'card' => 1.396,
-    _ => 1,
+    _ => wideRatio,
   };
   String status(String status) => switch ((isPrint, status)) {
     (true, 'unread') => 'Not read',
@@ -275,10 +278,74 @@ class Item {
           .toLowerCase();
 }
 
+/// A deck sold ready to play, and what is in the box.
+class Deck {
+  Deck(Map<String, dynamic> j)
+    : file = j['file'],
+      libraryId = j['library_id'],
+      name = j['name'],
+      about = j['about'] ?? '',
+      credit = j['credit'] ?? '',
+      cover = j['cover'] ?? '',
+      cards = [for (final [code, name, n] in j['cards'] as List) (code: code as String, name: name as String, count: n as int)];
+  final String file, libraryId, name, about, credit, cover; // credit: who made the art on its cover
+  final List<({String code, String name, int count})> cards;
+  int get size => cards.fold(0, (n, c) => n + c.count);
+}
+
+/// Sort cards into the decks they came in. The exact printing goes first, then another printing of the same card, since basic lands
+/// and showcase versions get mixed up. A card is in as many decks as there are copies of it. What is left over is grouped by set.
+List<Series> byDeck(List<Deck> decks, Iterable<Item> items) {
+  final left = {for (final i in items) i.id: i.copyCount}, printed = <String, List<Item>>{}, named = <String, List<Item>>{};
+  for (final i in items) {
+    printed.putIfAbsent(i.printing, () => []).add(i);
+    named.putIfAbsent(plain(i.title), () => []).add(i);
+  }
+  final inside = [for (final _ in decks) <Item>{}],
+      need = [
+        for (final d in decks) [for (final c in d.cards) c.count],
+      ];
+  for (final exact in [true, false]) {
+    for (final (k, d) in decks.indexed) {
+      for (final (n, c) in d.cards.indexed) {
+        for (final i in (exact ? printed[c.code] : named[plain(c.name)]) ?? const <Item>[]) {
+          final take = need[k][n] < left[i.id]! ? need[k][n] : left[i.id]!;
+          if (take == 0) continue;
+          need[k][n] -= take;
+          left[i.id] = left[i.id]! - take;
+          inside[k].add(i);
+        }
+      }
+    }
+  }
+  final sets = <String, List<Item>>{};
+  for (final i in items) {
+    if (left[i.id]! > 0) sets.putIfAbsent(i.group, () => []).add(i);
+  }
+  return [
+    for (final (k, d) in decks.indexed)
+      Series(
+        d.name,
+        [...inside[k]],
+        deck: d,
+        have: d.size - need[k].fold(0, (a, b) => a + b),
+        lacks: [
+          for (final (n, c) in d.cards.indexed)
+            if (need[k][n] > 0) c.code,
+        ],
+      ),
+    for (final MapEntry(:key, :value) in sets.entries) Series(key, value, loose: true),
+  ];
+}
+
 class Series {
-  Series(this.name, this.items);
+  Series(this.name, this.items, {this.deck, this.have = 0, this.lacks = const [], this.loose = false});
   final String name;
   final List<Item> items;
+  final Deck? deck; // a deck bought ready to play, how many of its cards are here, and the printings that aren't
+  final int have;
+  final List<String> lacks;
+  final bool loose; // cards of a set that came in none of the decks
   int get read => items.where((i) => i.status == 'done').length;
 
   /// The one whose cover stands for all: the first that has one.
