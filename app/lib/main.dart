@@ -83,6 +83,7 @@ Widget _insets(BuildContext context, Widget child) {
   return MediaQuery(
     data: m.copyWith(
       padding: switch (m.size.width) {
+        >= 800 => const EdgeInsets.only(top: 24, bottom: 20), // iPad
         < 450 when upright => const EdgeInsets.only(top: 59, bottom: 34), // most phones
         >= 600 when upright => const EdgeInsets.only(top: 82, bottom: 34), // iPhone Duo, open
         _ => const EdgeInsets.only(right: 84, bottom: 34), // closed, or open and sideways

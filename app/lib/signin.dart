@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/services.dart';
 import 'package:local_auth/local_auth.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 import 'main.dart';
 import 'model.dart';
@@ -10,6 +11,7 @@ import 'state.dart';
 import 'ui.dart';
 
 const _red = Color(0xFFD23B2F);
+const source = 'https://github.com/testyfishy/personal-library';
 
 /// Find the server, then sign in. The first time, or with a lost password, the recovery key makes a new sign-in.
 class SignInScreen extends StatefulWidget {
@@ -183,7 +185,27 @@ class _SignInScreenState extends State<SignInScreen> {
                       child: Text(working ? 'One moment' : button, style: const TextStyle(fontSize: 17)),
                     ),
                   ),
-                  if (ready != null)
+                  if (ready == null) ...[
+                    const SizedBox(height: 28),
+                    Text(
+                      'No server yet?',
+                      style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600, color: look.dim),
+                    ),
+                    const SizedBox(height: 4),
+                    for (final (label, go) in [
+                      if (app.queue.isEmpty && app.tray.isEmpty)
+                        ('Look around in a sample collection', app.openSample), // never mix it with work still to send
+                      ('How to set one up', () => launchUrl(Uri.parse('$source/blob/main/docs/server.md'), mode: LaunchMode.externalApplication)),
+                    ])
+                      Align(
+                        alignment: Alignment.centerLeft,
+                        child: TextButton(
+                          style: TextButton.styleFrom(padding: EdgeInsets.zero),
+                          onPressed: go,
+                          child: Text(label, style: const TextStyle(fontSize: 16)),
+                        ),
+                      ),
+                  ] else
                     Wrap(
                       alignment: WrapAlignment.spaceBetween,
                       children: [

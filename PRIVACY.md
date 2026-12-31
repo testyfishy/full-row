@@ -12,6 +12,8 @@ This app has no ads, no tracking, no analytics and no account with us. We run no
 
 To find details and covers, your server sends a barcode, an ISBN, a card number or a title to the public sources listed in [where details come from](docs/sources.md). They see the address of your server's internet connection, as any website does. The phone gets everything from your server.
 
+The sample collection in the app has no server behind it. If you scan a barcode there, the phone itself asks [Open Library](https://openlibrary.org) about that number.
+
 On Android, barcodes and card text are read by Google's ML Kit, which is built into the app. The pictures stay on the phone, but ML Kit may send Google technical details about how it is running. On iPhone, Apple's own system does the reading.
 
 If you choose to open a store from the shopping list, your browser opens that store with the title.

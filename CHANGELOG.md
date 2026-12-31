@@ -3,6 +3,8 @@
 ## 1.12.0
 
 - A new name, Full Row, and a new icon. It is the same app, and nothing changes on your server
+- A sample collection, to look around in without a server. Choose it on the first screen. Scan a book there and it is looked up for real, and everything is as it was when the app closes
+- Two changes made at the same moment can no longer get in each other's way when the phone saves its copy
 
 ## 1.11.0
 

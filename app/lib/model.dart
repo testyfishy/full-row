@@ -278,6 +278,26 @@ class Item {
           .toLowerCase();
 }
 
+/// An item as it is in a list: its copies counted, its barcodes in one line.
+Map<String, dynamic> rowOf(Map<String, dynamic> full) {
+  final i = Item(full), copies = i.copies;
+  return {
+    ...full,
+    'copies': copies.length,
+    'barcodes': i.barcodes.join(' '),
+    'acquired_on': copies.lastOrNull?['acquired_on'] ?? '',
+    'completeness': copies.firstOrNull?['completeness'] ?? '',
+    'places': {for (final c in copies) '${c['location'] ?? ''}'}.where((p) => p.isNotEmpty).join(','),
+  };
+}
+
+/// A change of status comes with the day it happened.
+Map<String, dynamic> dated(Map<String, dynamic> change, Map<String, dynamic> now, String today) => {
+  if (change['status'] == 'in_progress' && now['started_on'] == null) 'started_on': today,
+  if (change['status'] == 'done' && now['status'] != 'done') 'finished_on': today,
+  ...change,
+};
+
 /// A deck sold ready to play, and what is in the box.
 class Deck {
   Deck(Map<String, dynamic> j)

@@ -103,10 +103,16 @@ class _Topics extends StatelessWidget {
       topic('scanning', Icons.qr_code_scanner, 'Scanning'),
       topic('buying', Icons.shopping_cart_outlined, 'Releases and shopping', app.defaults['remind'] == true ? 'Reminders on' : ''),
       topic('sources', Icons.travel_explore, 'Covers and details', on == 0 ? 'Add keys' : '$on of ${keyServices.length} keys'),
-      _head(context, 'Your server'),
-      topic('security', Icons.lock_outline, 'Sign-in and security'),
-      topic('server', Icons.dns_outlined, 'Server', app.online ? 'Connected' : 'Offline', !app.online),
-      topic('backups', Icons.cloud_done_outlined, 'Backups', trouble ? 'Problem' : '', trouble),
+      if (app.sample) ...[
+        _head(context, 'Sample collection'),
+        _Row('Use your own server', '', onTap: app.leaveSample, arrow: true),
+        _note(context, 'Everything here is made up, so try anything. Changes are gone when the app closes.'),
+      ] else ...[
+        _head(context, 'Your server'),
+        topic('security', Icons.lock_outline, 'Sign-in and security'),
+        topic('server', Icons.dns_outlined, 'Server', app.online ? 'Connected' : 'Offline', !app.online),
+        topic('backups', Icons.cloud_done_outlined, 'Backups', trouble ? 'Problem' : '', trouble),
+      ],
       const SizedBox(height: 22),
       topic('about', Icons.info_outline, 'About', Journal.version),
     ], top: true);

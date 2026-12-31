@@ -28,7 +28,7 @@ I collect things, and the apps for keeping track of them wore me out. They show 
 
 ## What it doesn't do
 
-- **It doesn't work on its own.** You need a computer at home that stays on and runs Docker. There is no hosted version.
+- **It doesn't work on its own.** You need a computer at home that stays on and runs Docker. There is no hosted version. Without one, you can still look around the app in a sample collection.
 - It doesn't show prices or what your collection is worth.
 - It doesn't track what you've lent out, and there are no friends or feeds.
 - It doesn't read Japanese cards yet.

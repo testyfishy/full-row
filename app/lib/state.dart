@@ -17,6 +17,7 @@ import 'model.dart';
 import 'platforms.dart';
 import 'reader.dart';
 import 'remind.dart';
+import 'sample.dart';
 
 const preview = bool.fromEnvironment('PREVIEW');
 const _key = FlutterSecureStorage();
@@ -538,8 +539,30 @@ class AppState extends ChangeNotifier {
   );
 
   late SharedPreferences _prefs;
-  AppState({http.Client? client}) : _http = client ?? http.Client();
-  final http.Client _http;
+  AppState({http.Client? client}) : _web = client ?? http.Client();
+  final http.Client _web;
+  Sample? _made;
+
+  /// Looking around in the collection that comes with the app, without a server.
+  bool get sample => server == Sample.address;
+  http.Client get _http => sample ? _made ??= Sample(_web) : _web;
+  Future<void> openSample() async {
+    server = Sample.address;
+    await _prefs.setString('server', server);
+    await _enter('sample');
+  }
+
+  Future<void> leaveSample() async {
+    await forget('');
+    server = '';
+    _made = null;
+    queue.clear();
+    scans.clear();
+    tray.clear();
+    await _prefs.remove('server');
+    await _saveWork();
+    notifyListeners();
+  }
 
   Future<void> load() async {
     _prefs = await SharedPreferences.getInstance();
@@ -550,8 +573,8 @@ class AppState extends ChangeNotifier {
         loader.addFont(http.readBytes(Uri.parse('${Uri.base.origin}/$w.otf')).then(ByteData.sublistView));
       }
       await loader.load();
-      server = Uri.base.origin;
-      token = const String.fromEnvironment('TOKEN');
+      server = p['sample'] == '1' ? Sample.address : (p['signin'] == '1' ? '' : Uri.base.origin);
+      token = sample ? 'sample' : const String.fromEnvironment('TOKEN');
       look = p['look'] ?? 'light';
       tab = int.parse(p['tab'] ?? '0');
       inside = p['inside'] == '1';
@@ -568,6 +591,7 @@ class AppState extends ChangeNotifier {
     } else {
       server = _prefs.getString('server') ?? '';
       token = await _key.read(key: 'token') ?? '';
+      if (sample && token.isEmpty) server = '';
       lock = locked = _prefs.getBool('lock') ?? false;
       look = _prefs.getString('look') ?? 'auto';
       defaults.addAll(Map<String, dynamic>.from(jsonDecode(_prefs.getString('defaults') ?? '{}')));
@@ -749,6 +773,7 @@ class AppState extends ChangeNotifier {
     notifyListeners();
     await _key.delete(key: 'token');
     if (kIsWeb) return;
+    await _saving.catchError((_) {});
     final f = await _cacheFile();
     if (await f.exists()) await f.delete();
   }
@@ -949,7 +974,11 @@ class AppState extends ChangeNotifier {
     unawaited(planReminders());
   }
 
-  Future<void> _saveCatalog() async {
+  /// One at a time, or two would write the same file.
+  Future<void> _saving = Future.value();
+  Future<void> _saveCatalog() => _saving = _saving.catchError((_) {}).then((_) => _writeCatalog());
+
+  Future<void> _writeCatalog() async {
     if (kIsWeb || !signedIn) return;
     final f = await _cacheFile();
     final part = File('${f.path}.part'); // written beside, then swapped, so a crash can't damage it
@@ -1126,14 +1155,7 @@ class AppState extends ChangeNotifier {
   void _take(dynamic json) {
     final full = Item(Map<String, dynamic>.from(json));
     if (selectedId == full.id) detail = full;
-    final row = Item({
-      ...full.json,
-      'copies': full.copyCount,
-      'barcodes': full.barcodes.join(' '),
-      'acquired_on': full.copies.isEmpty ? '' : full.copies.last['acquired_on'],
-      'completeness': full.copies.isEmpty ? '' : full.copies.first['completeness'],
-      'places': {for (final c in full.copies) '${c['location'] ?? ''}'}.where((p) => p.isNotEmpty).join(','),
-    });
+    final row = Item(rowOf(full.json));
     final at = items.indexWhere((i) => i.id == full.id);
     at < 0 ? items.add(row) : items[at] = row;
     _owned = null;
@@ -1155,11 +1177,7 @@ class AppState extends ChangeNotifier {
     // Fill in dates here too, so the day is when it happened and not when it was sent.
     final today = isoDate(DateTime.now());
     final now = items.firstWhere((i) => i.id == id).json;
-    final full = {
-      if (change['status'] == 'in_progress' && now['started_on'] == null) 'started_on': today,
-      if (change['status'] == 'done' && now['status'] != 'done') 'finished_on': today,
-      ...change,
-    };
+    final full = dated(change, now, today);
     now.addAll(full);
     if (selectedId == id) detail?.json.addAll(full);
     await _enqueue('PATCH', path, full);

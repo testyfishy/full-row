@@ -22,6 +22,7 @@ The server is Python with FastAPI and SQLite. The app is Flutter. There is no ot
 | `server/app/web/index.html` | The web page |
 | `app/lib/state.dart` | The phone's copy of the catalog, sync, and work done offline |
 | `app/lib/reader.dart` | Names a card from the text the camera sees |
+| `app/lib/sample.dart` | The sample collection: answers like a server, from `app/assets/sample`. Its things and covers are made up, and its console photos are in the public domain |
 | `app/lib/*.dart` | One file per screen |
 
 ## Running it
