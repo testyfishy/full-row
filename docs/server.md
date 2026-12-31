@@ -72,6 +72,8 @@ docker compose exec library python -m app.problems
 
 ## Updating
 
+Update the server first, then the app. Each [release](https://github.com/testyfishy/personal-library/releases) says what changed.
+
 ```sh
 git pull && docker compose up -d --build
 ```

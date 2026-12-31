@@ -52,7 +52,7 @@ The collection in these pictures is made up.
 
 1. **Set up the server first.** It takes one computer with Docker. [Server guide](docs/server.md)
 2. **Get the app.**
-   - **Android:** the first download is coming as a release here. Until then, you can [build it yourself](docs/building.md)
+   - **Android:** download the APK from the [latest release](https://github.com/testyfishy/personal-library/releases/latest) and open it on your phone
    - **iPhone:** on its way to the App Store. Until then, you can [build it yourself](docs/building.md)
 3. **Open the app, type in your server's address, and start scanning.**
 
