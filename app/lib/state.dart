@@ -321,7 +321,7 @@ class AppState extends ChangeNotifier {
 
   /// The letter an item or series is under with the way the list is sorted, or nothing where it isn't by name.
   String Function(Item first, String name)? get letter => switch (sort) {
-    _ when defaults['letters'] != true || searching || by == 'platform' || by == 'deck' => null,
+    _ when defaults['letters'] != true || searching || by == 'deck' => null,
     'title' => (_, name) => initial(name),
     'creator' => (first, _) => initial(first.creators),
     _ => null,

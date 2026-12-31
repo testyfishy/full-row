@@ -96,6 +96,27 @@ class _ShelfState extends State<Shelf> {
     WidgetsBinding.instance.scheduleFrame();
   }
 
+  /// The first one with this letter in the section that is on screen, or the next letter it has.
+  void _goWithin(int item, double top) {
+    if (!scroll.hasClients) return;
+    double? start(String part) {
+      final at = _parts[part]?.currentContext?.findRenderObject();
+      return at == null ? null : RenderAbstractViewport.of(at).getOffsetToReveal(at, 0).offset;
+    }
+
+    var here = widget.sections.first;
+    for (final s in widget.sections) {
+      if ((start(s.name) ?? double.infinity) <= scroll.offset + 1) here = s;
+    }
+    final want = LetterStrip.all.indexOf(widget.letter!(item));
+    var n = here.from;
+    while (n < here.from + here.count - 1 && LetterStrip.all.indexOf(widget.letter!(n)) < want) {
+      n++;
+    }
+    final line = (n - here.from) ~/ columns;
+    _jump(start(here.name)! + (line == 0 ? 0 : top + line * (row + widget.gap) - widget.gap));
+  }
+
   Future<void> _choosePart() async {
     final to = await pick(context, 'Go to', {for (final s in widget.sections) s.name: '${_named(s.name)}  ${s.count}'}, '');
     if (to != null) _goTo(to);
@@ -159,7 +180,7 @@ class _ShelfState extends State<Shelf> {
         first.putIfAbsent(widget.letter!(n), () => n);
       }
     }
-    final strip = first.length > 3;
+    final strip = first.length > 3 && (widget.sections.isEmpty || widget.tall != null);
     return LayoutBuilder(
       builder: (context, box) {
         final edge = widget.edge.copyWith(bottom: 34, right: strip ? LetterStrip.width : null);
@@ -167,8 +188,9 @@ class _ShelfState extends State<Shelf> {
         final each = (space - (n - 1) * widget.gap) / n, tall = widget.tall?.call(each) ?? 0.0;
         _hold(n, tall);
         final key = keep ? PageStorageKey('shelf ${widget.name}') : null;
-        if (widget.sections.isNotEmpty) return _sectioned(context, key, edge, n, each, tall);
-        final list = widget.tall != null
+        final list = widget.sections.isNotEmpty
+            ? _sectioned(context, key, edge, n, each, tall)
+            : widget.tall != null
             ? GridView.builder(
                 key: key,
                 controller: scroll,
@@ -193,7 +215,13 @@ class _ShelfState extends State<Shelf> {
         return Stack(
           children: [
             list,
-            Positioned(right: 0, top: 0, bottom: 0, width: LetterStrip.width + 90, child: LetterStrip(first, _go)),
+            Positioned(
+              right: 0,
+              top: 0,
+              bottom: 0,
+              width: LetterStrip.width + 90,
+              child: LetterStrip(first, widget.sections.isEmpty ? _go : (n) => _goWithin(n, edge.top)),
+            ),
           ],
         );
       },

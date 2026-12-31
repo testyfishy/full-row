@@ -134,6 +134,14 @@ class _Arrange extends StatelessWidget {
               (k) => app.go(() => app.sort = k),
             ),
           ],
+          if (!inside && (l.isPrint || l.format == 'game') && app.defaults['letters'] == true && app.sort == 'added')
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
+              child: Text(
+                'The letters along the edge show when it is sorted by ${l.isPrint ? 'series or author' : 'name or developer'}.',
+                style: TextStyle(fontSize: 13, color: look.dim),
+              ),
+            ),
           head('Show as'),
           choices(shapes, (k) => shape == k, (k) => inside ? app.showInside(k) : app.show(shape: k)),
           if (shape != 'compact') ...[

@@ -10,6 +10,7 @@
 - Cards are grouped by the deck they came in, or by set, each with its own picture: a set's logo, or the art of its best card
 - Decks bought ready to play are recognised by their cards. Add one yourself by name, and its cards come with it, with nothing to scan
 - Each library keeps its own order
+- The letters along the edge work within a platform too, and the sort menu says when they don't show
 - The shopping list and the releases show the cover of the volume itself. One that has no cover yet shows none
 - On iPhone Duo, open and upright, the bar sits beside the clock, so every page gains a row
 - Guides, lore books and other books about games go with the art books

@@ -280,6 +280,42 @@ void main() {
     barSpot.value = null;
   });
 
+  testWidgets('letters go to a game within the platform on screen', (tester) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(466, 678);
+    tester.view.padding = const FakeViewPadding(right: 84, bottom: 34);
+    addTearDown(tester.view.reset);
+    SharedPreferences.setMockInitialValues({});
+    final app = state()
+      ..libraryId = 'g'
+      ..inside = true
+      ..items = [
+        for (final p in ['Nintendo Switch', 'PlayStation 4'])
+          for (var n = 0; n < 60; n++) Item({'id': '$p$n', 'library_id': 'g', 'title': '${String.fromCharCode(65 + n ~/ 3)}ame $n', 'platform': p}),
+      ];
+    await tester.pumpWidget(LibraryApp(app));
+    await tester.pump();
+    Item top() => tester
+        .widgetList<Cover>(find.byType(Cover))
+        .where((c) => tester.getTopLeft(find.byWidget(c)).dy >= 48 + 38 - 2)
+        .reduce((a, b) => tester.getTopLeft(find.byWidget(a)).dy <= tester.getTopLeft(find.byWidget(b)).dy ? a : b)
+        .item;
+    final strip = tester.widget<LetterStrip>(find.byType(LetterStrip));
+    strip.onGo(strip.first['M']!);
+    await tester.pump();
+    expect((top().title[0], top().platform), ('M', 'Nintendo Switch'));
+    await tester.drag(find.byType(CustomScrollView), const Offset(0, -3000));
+    await tester.pumpAndSettle();
+    expect(top().platform, 'PlayStation 4');
+    strip.onGo(strip.first['H']!);
+    await tester.pump();
+    expect((top().title[0], top().platform), ('H', 'PlayStation 4'));
+    app.sort = 'added';
+    app.go(() {});
+    await tester.pump();
+    expect(find.byType(LetterStrip), findsNothing);
+  });
+
   test('back closes one thing at a time', () {
     final app = state()
       ..inside = true
