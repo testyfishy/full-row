@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.12.0
+
+- A new name, Full Row, and a new icon. It is the same app, and nothing changes on your server
+
 ## 1.11.0
 
 - Volumes that came out later are found for many more series. Your server now asks Yen Press, Seven Seas and Kodansha first, by the barcode of a volume you own, and shops only after that. It checks again as soon as you add a volume

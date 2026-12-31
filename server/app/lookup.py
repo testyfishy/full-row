@@ -14,7 +14,7 @@ from PIL import Image
 from . import codes, keys
 from .db import family, plain
 
-UA = {"User-Agent": "PersonalLibrary/1.0 (+https://github.com/testyfishy/personal-library)"}
+UA = {"User-Agent": "FullRow/1.0 (+https://github.com/testyfishy/personal-library)"}
 _igdb = {"token": "", "until": 0.0}
 
 

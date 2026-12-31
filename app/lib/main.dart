@@ -59,7 +59,7 @@ class LibraryApp extends StatelessWidget {
           splashFactory: NoSplash.splashFactory,
         );
         return MaterialApp(
-          title: 'Personal Library',
+          title: 'Full Row',
           debugShowCheckedModeBanner: false,
           theme: base.copyWith(
             scaffoldBackgroundColor: look.page,
@@ -69,7 +69,7 @@ class LibraryApp extends StatelessWidget {
               shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
             ),
           ),
-          builder: (context, child) => Guard(preview ? _duoInsets(context, child!) : child!),
+          builder: (context, child) => Guard(preview ? _insets(context, child!) : child!),
           home: const Shell(),
         );
       },
@@ -77,11 +77,17 @@ class LibraryApp extends StatelessWidget {
   );
 }
 
-/// Preview builds run in a desktop browser, so copy the insets iPhone Duo reports.
-Widget _duoInsets(BuildContext context, Widget child) {
-  final m = MediaQuery.of(context), upright = m.size.width >= 600 && m.size.height > m.size.width;
+/// Preview builds run in a desktop browser, so copy the insets of the phone with this size.
+Widget _insets(BuildContext context, Widget child) {
+  final m = MediaQuery.of(context), upright = m.size.height > m.size.width;
   return MediaQuery(
-    data: m.copyWith(padding: upright ? const EdgeInsets.only(top: 82, bottom: 34) : const EdgeInsets.only(right: 84, bottom: 34)),
+    data: m.copyWith(
+      padding: switch (m.size.width) {
+        < 450 when upright => const EdgeInsets.only(top: 59, bottom: 34), // most phones
+        >= 600 when upright => const EdgeInsets.only(top: 82, bottom: 34), // iPhone Duo, open
+        _ => const EdgeInsets.only(right: 84, bottom: 34), // closed, or open and sideways
+      },
+    ),
     child: child,
   );
 }

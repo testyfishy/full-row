@@ -524,7 +524,7 @@ class _About extends StatelessWidget {
     _Row(
       'Licenses',
       '',
-      onTap: () => showLicensePage(context: context, applicationName: 'Personal Library'),
+      onTap: () => showLicensePage(context: context, applicationName: 'Full Row'),
       arrow: true,
     ),
     _note(context, 'Free and open source under AGPL-3.0. The projects it learned from are credited with the source code.'),

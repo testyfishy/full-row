@@ -19,15 +19,15 @@ The files are in `app/build/app/outputs/flutter-apk`. Most phones need the `arm6
 Without a signing key, the build uses a debug key. That is fine for your own phone. To share builds, make a key once and keep it safe, because updates must be signed with the same one:
 
 ```sh
-keytool -genkey -v -keystore ~/personal-library.jks -keyalg RSA -keysize 2048 -validity 10000 -alias library
+keytool -genkey -v -keystore ~/full-row.jks -keyalg RSA -keysize 2048 -validity 10000 -alias fullrow
 ```
 
 Then create `app/android/key.properties`, which Git ignores:
 
 ```properties
-storeFile=/home/you/personal-library.jks
+storeFile=/home/you/full-row.jks
 storePassword=...
-keyAlias=library
+keyAlias=fullrow
 keyPassword=...
 ```
 
@@ -47,4 +47,4 @@ You need Xcode 27.1 or newer to fill the inner screen of iPhone Duo.
 2. In App Store Connect, create an app with your own bundle ID.
 3. In Codemagic, add your App Store Connect key, a distribution certificate and an App Store provisioning profile for that bundle ID.
 4. In `codemagic.yaml`, change the key name, the Apple ID number and the bundle ID. Change the bundle ID in `app/ios/Runner.xcodeproj/project.pbxproj` too.
-5. Start the "Personal Library to TestFlight" build.
+5. Start the "Full Row to TestFlight" build.

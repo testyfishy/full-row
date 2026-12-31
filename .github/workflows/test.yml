@@ -15,7 +15,7 @@ jobs:
         with: { python-version: "3.13" }
       - run: pip install -r requirements.txt pytest
       - run: python -m pytest -q
-      - run: docker build -t personal-library .
+      - run: docker build -t full-row .
   app:
     runs-on: ubuntu-latest
     defaults: { run: { working-directory: app } }

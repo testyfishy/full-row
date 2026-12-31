@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Personal Library</title>
+<title>Full Row</title>
 <style>
 :root{--bar:#2e93a6;--accent:#14788c;--line:#dfe2e5;--dim:#5f656b;--page:#f1f2f4;--row:#fff;--text:#1b1d1f;--warn:#b25b00}
 @media(prefers-color-scheme:dark){:root{--bar:#000;--accent:#4da3f5;--line:#2a2c2e;--dim:#a3a8ad;--page:#000;--row:#000;--text:#f2f3f4;--warn:#ffb454;--on:#10243a;--hover:#121314;--field:#1a1b1d;--btn:#000}header{border-bottom:1px solid var(--line)}}
@@ -68,14 +68,14 @@ function keep(r){key=r.token;try{localStorage.key_=key}catch{}cookie(r.covers,15
 function forget(){key='';clearInterval(ears);try{localStorage.removeItem('key_')}catch{}cookie('',0)}
 async function login(msg='',over=false){let ready=true,need=true;try{const x=await api('GET','/api/signin');ready=x.ready;need=x.key}catch(x){msg=msg||x.message}
   const make=!ready||over;clearInterval(ears);document.querySelector('dialog')?.close();
-  $('#app').innerHTML=`<form id="login"><h1>Personal Library</h1><p>${make?(over?'Use the recovery key to choose a new password. Every other device will be signed out.':'Welcome. Choose a username and password.'+(need?' The recovery key is API_TOKEN in the .env file on your server.':'')):'Sign in to your library.'}</p>
+  $('#app').innerHTML=`<form id="login"><h1>Full Row</h1><p>${make?(over?'Use the recovery key to choose a new password. Every other device will be signed out.':'Welcome. Choose a username and password.'+(need?' The recovery key is API_TOKEN in the .env file on your server.':'')):'Sign in to your library.'}</p>
   ${make&&need?'<label>Recovery key<input name="key" type="password" autocomplete="off" required></label>':''}<label>Username<input name="username" autocomplete="username" autocapitalize="none" required></label>
   <label>${make?'New password, 10 characters or more':'Password'}<input name="password" type="password" autocomplete="${make?'new':'current'}-password" required></label>${make?'<label>The same password again<input name="again" type="password" autocomplete="new-password" required></label>':''}
   <p class="w" role="alert">${esc(msg)}</p><button class="btn">${make?'Create sign-in':'Sign in'}</button>${ready?`<button type="button" class="btn plain" id="ov">${over?'Back to sign in':'Forgot password'}</button>`:''}</form>`;
   if($('#ov'))$('#ov').onclick=()=>login('',!over);const say=t=>$('#login [role=alert]').textContent=t;
   $('#login').onsubmit=async e=>{e.preventDefault();const f=Object.fromEntries(new FormData(e.target)),b=$('#login .btn');if(make&&f.password!==f.again)return say('The two passwords are different.');
     b.disabled=true;say('');try{const x=await api('POST',make?'/api/setup':'/api/signin',{...f,device:me()});x.token?keep(x):ask(x)}catch(x){say(x.message);b.disabled=false}}}
-function ask(x){$('#app').innerHTML=`<div id="login"><h1>Check your other device</h1><p>Open Personal Library on a device where you’re signed in, and tap this number.</p><p class="big">${x.number}</p><button class="btn plain" id="no">Cancel</button></div>`;
+function ask(x){$('#app').innerHTML=`<div id="login"><h1>Check your other device</h1><p>Open Full Row on a device where you’re signed in, and tap this number.</p><p class="big">${x.number}</p><button class="btn plain" id="no">Cancel</button></div>`;
   let on=true;$('#no').onclick=()=>{on=false;login()};
   (async()=>{while(on){await new Promise(r=>setTimeout(r,2000));if(!on)return;try{const r=await api('POST','/api/signin/wait',{ask:x.ask});if(r.token)return keep(r)}catch(e){if(e instanceof TypeError)continue;return login(e.message)}}})()}
 let ears,asked='';
@@ -92,7 +92,7 @@ async function people(){const r=await api('GET','/api/devices'),day=t=>fmt(new D
   document.querySelectorAll('[data-out]').forEach(b=>b.onclick=async()=>{await api('DELETE','/api/devices/'+b.dataset.out);if(b.dataset.out==='this'){forget();login()}else people()});
   $('#pw').onsubmit=async e=>{e.preventDefault();const m=$('#pw [role=status]');try{await api('POST','/api/password',Object.fromEntries(new FormData(e.target)));await people();$('#pw [role=status]').textContent='Password changed. Other devices are signed out.'}catch(x){m.textContent=x.message}}}
 async function boot(){if(!key)return login();S=await api('GET','/api/summary');listen();
-  $('#app').innerHTML=`<header><b>Personal Library</b><input type="search" placeholder="Search everything" aria-label="Search"></header><main><nav></nav><section></section></main><dialog></dialog>`;
+  $('#app').innerHTML=`<header><b>Full Row</b><input type="search" placeholder="Search everything" aria-label="Search"></header><main><nav></nav><section></section></main><dialog></dialog>`;
   let t;$('header input').oninput=e=>{clearTimeout(t);t=setTimeout(()=>{q=e.target.value;q?load():show(view)},200)};const at=location.hash.slice(1);show(['review','duplicates','server'].includes(at)||S.libraries.some(l=>l.id===at)?at:S.libraries[0].id)}
 function nav(){$('nav').innerHTML=S.libraries.map(l=>`<button data-v="${l.id}" aria-current="${view===l.id&&!q}">${esc(l.name)}<span>${l.count}</span></button>`).join('')+
   `<hr><button data-v="review" aria-current="${view==='review'}">Needs details<span>${S.needs_review}</span></button><button data-v="duplicates" aria-current="${view==='duplicates'}">Duplicates<span>${S.duplicates}</span></button><button data-v="server" aria-current="${view==='server'}">Server and backups</button>`;
@@ -150,7 +150,7 @@ function server(){const b=S.backup||{};
   ${S.backups.length?`<table><thead><tr><th>File</th><th class="num">Size</th></tr></thead><tbody>${S.backups.map(f=>`<tr><td>${esc(f.name)}</td><td class="num">${mb(f.bytes)}</td></tr>`).join('')}</tbody></table>`:''}
   <div id="dev"></div><h2>API keys</h2>${Object.entries(KEYS).map(([id,[n,use,f]])=>`<form class="key" data-id="${id}"><b>${n}</b><span class="d">${use}. ${S.keys[id].on?'On, ends in '+esc(S.keys[id].hint):'Not set'}</span>${Object.entries(f).map(([k,l])=>`<input name="${k}" placeholder="${l}" aria-label="${n} ${l}" autocomplete="off" ${k.endsWith('SECRET')?'type="password"':''}>`).join('')}<button class="btn">Check and save</button><span role="status" class="w"></span></form>`).join('')}
   <p class="d">Open Library, openBD, UPCitemdb, Scryfall and TCGdex work without a key.</p>
-  <p class="d">Personal Library is free software. Get the <a href="https://github.com/testyfishy/personal-library">source code</a>.</p>`;
+  <p class="d">Full Row is free software. Get the <a href="https://github.com/testyfishy/personal-library">source code</a>.</p>`;
   people().catch(x=>{if(x)$('#dev').textContent=x.message});
   $('#csv').onclick=async()=>{const r=await fetch('/api/export.csv',{headers:{Authorization:'Bearer '+key}});if(!r.ok)return $('#bm').textContent='That didn’t work. Try again.';const a=document.createElement('a');a.href=URL.createObjectURL(await r.blob());a.download='collection.csv';a.click()};
   $('#bk').onclick=async()=>{$('#bk').disabled=true;try{await api('POST','/api/backup');S=await api('GET','/api/summary');server()}catch(x){$('#bm').textContent=x.message;$('#bk').disabled=false}};

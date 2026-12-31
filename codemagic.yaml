@@ -2,7 +2,7 @@
 # To build your own copy, change the key name, Apple ID and bundle ID. See docs/building.md.
 workflows:
   testflight:
-    name: Personal Library to TestFlight
+    name: Full Row to TestFlight
     working_directory: app
     instance_type: mac_mini_m2
     max_build_duration: 40

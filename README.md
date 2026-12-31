@@ -1,166 +1,79 @@
-# Personal Library
+![Full Row](docs/images/banner.png)
 
-Scan, browse and track a collection of manga, light novels, books, games, consoles and trading cards. It runs on your own computer, with an app for iPhone and Android. There is no account, subscription or item limit.
+# Full Row
 
-![Libraries, games, cards and a series on a phone](docs/images/phone.png)
+See what you own, and what's missing. A catalog for your manga, books, games, consoles and cards, on your phone.
+
+Free and open source. No ads, no subscription, no limit on how much you add.
+
+<p align="center">
+  <img src="docs/images/manga.png" width="24%" alt="A manga library as a wall of covers, with how many volumes are owned and missing">
+  <img src="docs/images/series.png" width="24%" alt="One series, with a volume on the shopping list and one missing">
+  <img src="docs/images/games.png" width="24%" alt="Games grouped by platform">
+  <img src="docs/images/scan.png" width="24%" alt="Scanning barcodes one after another">
+</p>
+
+## Why this exists
+
+I collect things, and the apps for keeping track of them wore me out. They show ads, or they ask for money. So I built my own, and I'm sharing it because I can't be the only one.
 
 ## What it does
 
-- **Scan barcodes** on books and games, one after another. Volumes file themselves under their series. When a barcode is doubtful, such as an edition from abroad or a volume you own under another one, it asks first. A barcode nobody knows is not added until you find it by name.
-- **Answer "do I own this?"** in a shop. The phone keeps the whole catalog, so it works with no signal.
-- **See what is missing.** Gaps in a series, volumes that came out since your last one, and announced ones with their dates.
-- **Buy what is missing.** A shopping list that works in the store, links to the shops you choose, and a calendar of what is coming out, with reminders if you want them.
-- **Box sets** count as the volumes inside them.
-- **Tags, named shelves, and changing many things at once.**
-- **Covers that match.** A book photographed from the side is turned to face the front. Any cover can be swapped, photographed or straightened by hand.
-- **A check for each library.** Your server compares every book and game with the sources, puts right what is certain, and lists the rest for you.
-- **Scan Magic: The Gathering and Pokémon cards** with the camera, one after another. The phone reads each card itself, with no signal needed, then adds the whole stack at once.
-- **Bring in lists** exported from other card apps.
-- **Show the gaps** in a series or card set, and what you have read, played or beaten.
-- **Catch duplicates**, and note whether a second copy was on purpose.
-- **Set up your own libraries.** Name them, order them, and choose which scans go where.
-- **Back itself up** every night to one small file.
+- **Scan it in.** Point the camera at a barcode, or at a Magic or Pokémon card.
+- **Answer "do I have this one?" in the shop.** Your whole catalog is on the phone, so it works with no signal.
+- **Show the gaps.** Volumes you're missing, new ones that came out, and announced ones with their dates.
+- **Help you buy them.** A shopping list, a release calendar, and a reminder on the day if you want one.
+- **Remember where you are.** What you've read, played or beaten, your own tags, and which shelf something is on.
+- **Stay yours.** Everything is kept on your own server, backed up every night, and you can take it all out as a spreadsheet.
 
-The server is one container that uses about 100 MB of memory. Changes made offline are sent when the phone reconnects.
+## What it doesn't do
 
-![The web page on a computer](docs/images/web.png)
+- **It doesn't work on its own.** You need a computer at home that stays on and runs Docker. There is no hosted version.
+- It doesn't show prices or what your collection is worth.
+- It doesn't track what you've lent out, and there are no friends or feeds.
+- It doesn't read Japanese cards yet.
+- It has been used much less on Android than on iPhone.
 
-## Start the server
+## A closer look
 
-You need a machine with Docker.
+<p align="center">
+  <img src="docs/images/light.png" width="24%" alt="The same library in light mode">
+  <img src="docs/images/releases.png" width="24%" alt="What is coming out, month by month">
+  <img src="docs/images/consoles.png" width="24%" alt="Consoles, with photos">
+  <img src="docs/images/magic.png" width="24%" alt="Magic cards, grouped by the deck they came in">
+</p>
+<p align="center">
+  <img src="docs/images/duo.png" width="97%" alt="iPhone Duo, open: a series on the left and its summary on the right">
+</p>
 
-```sh
-git clone https://github.com/testyfishy/personal-library
-cd personal-library
-cp .env.example .env
-openssl rand -hex 12        # paste the result into .env as API_TOKEN
-mkdir -p data backups && sudo chown -R 1000:1000 data backups
-docker compose up -d --build
-```
+The collection in these pictures is made up.
 
-Open `http://127.0.0.1:8080` on that machine and create your sign-in. It asks for `API_TOKEN` once, to prove the server is yours. If you use Tailscale and put your login in `TAILSCALE_OWNER`, your own devices skip that. Keep that value: it is the recovery key if you forget your password.
+## Get it
 
-## Reach it from your phone
+1. **Set up the server first.** It takes one computer with Docker. [Server guide](docs/server.md)
+2. **Get the app.**
+   - **Android:** the first download is coming as a release here. Until then, you can [build it yourself](docs/building.md)
+   - **iPhone:** on its way to the App Store. Until then, you can [build it yourself](docs/building.md)
+3. **Open the app, type in your server's address, and start scanning.**
 
-The server only listens on its own machine. [Tailscale](https://tailscale.com) is the simplest way to reach it from anywhere without opening it to the internet:
+Most details and covers are found without any keys. For game covers and details, add your own free IGDB key in Settings. A free Google Books key is optional.
 
-```sh
-tailscale serve --bg --https=8480 http://127.0.0.1:8080
-```
+## Ideas and problems
 
-It prints an address like `https://server.your-tailnet.ts.net:8480`. Enter that in the app, then sign in. A reverse proxy with HTTPS works too.
+[Open an issue](https://github.com/testyfishy/personal-library/issues/new/choose). I'm always happy to add things people ask for, so tell me what's missing.
 
-## Get the app
+Please don't open a pull request on your own, it will be closed. Start with an issue, and we'll work it out there. [More about that](CONTRIBUTING.md)
 
-There is no public download yet. [Build it yourself](docs/building.md) for iPhone or Android. The Android version builds, but has not been tried on many phones.
+## Inspired by
 
-## Where details come from
+Libib and GAMEYE, for how good it feels to browse a collection. Cascade and Dex, for scanning cards. And these open source projects, which I learned from without copying code: [MangaCollector](https://github.com/Dim145/MangaCollector), [Shelf](https://github.com/dgahagan/shelf), [The Tin](https://github.com/the-tin-app/the_tin) and [more](docs/thanks.md). If one of them suits you better, use it.
 
-| Source | Used for | Key |
-| --- | --- | --- |
-| [Google Books](https://books.google.com), [Open Library](https://openlibrary.org) and the [Library of Congress](https://www.loc.gov) | Books, special editions included | None |
-| [openBD](https://openbd.jp) | Japanese books | None |
-| [UPCitemdb](https://www.upcitemdb.com) | Game barcodes, and books nobody else knows, 100 a day | None |
-| [Scryfall](https://scryfall.com) | Magic cards | None |
-| [TCGdex](https://tcgdex.dev) | Pokémon cards and the logos of their sets | None |
-| [MTGJSON](https://mtgjson.com) | What is in each Magic deck sold ready to play | None |
-| [Wikimedia Commons](https://commons.wikimedia.org) | Photos of consoles, free to use, most of them by Evan Amos | None |
-| [Yen Press](https://yenpress.com), [Seven Seas](https://sevenseasentertainment.com) and [Kodansha](https://kodansha.us) | Which volumes of a series are out or announced | None |
-| [Penguin Random House](https://www.penguinrandomhouse.com) and Google | Book covers by ISBN | None |
-| [VIZ](https://www.viz.com) and [Hachette](https://www.hachettebookgroup.com) (Yen Press) | Their own books' covers by ISBN | None |
-| [Google Books](https://developers.google.com/books) | Longer descriptions. Books are found without it | Your own, free, optional |
-| [IGDB](https://www.igdb.com) | Game covers, details and title search | Your own, free |
+## For developers
 
-Add keys in the app's Settings or on the web page. They stay on your server in their own file and are not in the backups.
-
-## Scanning cards
-
-Open a card library, then Scan. Fill the outline with one card and wait for the buzz, then lay the next one down.
-
-- The name picks the card. The set code and number at the bottom pick the printing. If those can't be read, the app asks you instead of guessing.
-- Tap the finish under a card to change it, and + for more copies of the same card. On newer Magic cards, foil is read from the star printed beside the set code.
-- If a whole stack is from one set, pick it under Set. That helps with old cards that have no number.
-- Stamped promos and reprints from The List carry the same set and number as the regular card, so change those by hand.
-
-Reading happens on the phone. No picture is saved or sent. Your server keeps the list of cards current by downloading it once a week, about 60 MB, and the phone keeps a 1 MB copy.
-
-Lists can be pasted in the app, or chosen as a file on the web page. Files with columns for name, set, number and quantity work, and so do lines like `4 Sol Ring (FIC) 358 *F*`.
-
-## Signing in
-
-- One username and password. Each device signs in once and stays signed in until you sign it out, or until it goes unused for 180 days.
-- After the first device, a new one also needs a yes: it shows a number, and you tap the same number on a device that is already signed in. Keep the app or the web page open there; it asks by itself.
-- Five wrong passwords stop new sign-ins for 15 minutes. Devices that are already signed in keep working.
-- Lost a phone? Sign it out under Settings, then Devices and password, or on the web page under Server and backups. It deletes its copy of the catalog the next time it is online.
-- Forgot the password, or no other device at hand? Choose "Forgot password" and use the recovery key. Every other device is signed out.
-- The app can also ask for Face ID, Touch ID or your passcode when it opens. Turn that on in Settings.
-
-To sign every device out from the server itself:
-
-```sh
-docker compose exec library python -m app.signin sign-out-all
-```
-
-To forget the password and create a new sign-in, without touching the catalog: `docker compose exec library python -m app.signin start-over`
-
-## Backups
-
-Each backup is checked after it is made. Daily backups are kept for two weeks, weekly ones for eight more, then monthly ones for a year. The backup folder is on the same machine, so copy it somewhere else as well. Copy the whole folder: covers are kept beside the zip files, in `covers`, so they aren't stored again every day.
-
-The app and the web page warn you if the last backup failed or is more than two days old.
-
-To restore one:
-
-```sh
-docker compose stop
-docker compose run --rm library python -m app.backup restore library-2026-12-28_010000.zip
-docker compose start
-```
-
-The catalog you had before is kept beside it in the data folder. Sign-ins and API keys are not in these backups, so on a new machine you create them again.
-
-To make one right away: `docker compose exec library python -m app.backup now`
-
-## Problem log
-
-Off unless you turn it on. Set `PROBLEM_LOG=on` in `.env` and the app quietly notes errors, lost connections and what the card camera read, including the cards you corrected. It sends them to your server when it can. No pictures are kept, nothing goes anywhere else, it isn't in the backups, and it is deleted after 30 days. To read it, with repeats grouped and the most urgent first:
-
-```sh
-docker compose exec library python -m app.problems
-```
-
-## Updating
-
-```sh
-git pull && docker compose up -d --build
-```
-
-## What's next
-
-- Japanese cards
-- Importing from Libib and GAMEYE
-
-Ideas are welcome, as [an issue](https://github.com/testyfishy/personal-library/issues/new/choose). Please don't open pull requests. [Why, and what helps](CONTRIBUTING.md).
-
-## Thanks
-
-Personal Library is its own code, but it learned from people who built similar things. No code was copied from these projects. If one of them fits you better, use it.
-
-**Open source projects**
-
-- [MangaCollector](https://github.com/Dim145/MangaCollector): keeping the whole catalog on the phone, and queuing changes made offline
-- [Shelf](https://github.com/dgahagan/shelf): one small container for many kinds of things, and how it lays out its guides and security notes
-- [The Tin](https://github.com/the-tin-app/the_tin): resting the camera when no card is in view, and testing a card reader on real photos
-- [Zukan](https://github.com/FoxOps/zukan), [mybibli](https://github.com/guycorbaz/mybibli), [DVinyl](https://github.com/Kyonew/DVinyl), [Koillection](https://github.com/benjaminjonard/koillection), [VGC Shelf](https://github.com/mstrlargo/vgc-shelf), [Vaultisse](https://github.com/AlbertAmat/vaultisse), [Tankobon](https://github.com/alessandrojean/tankobon) and [MTGScan](https://github.com/fortierq/mtgscan): worth a look for cards, books, music and games
-
-**Apps whose way of working shaped this one:** Libib, GAMEYE, Cascade and Dex.
-
-**Writing:** [How I built an on-device trading card scanner with Apple Vision](https://hackernoon.com/how-i-built-an-on-device-trading-card-scanner-with-apple-vision), for the rule to ask when unsure instead of guessing.
-
-**Built with** [Flutter](https://flutter.dev), [mobile_scanner](https://pub.dev/packages/mobile_scanner), [text_sight](https://pub.dev/packages/text_sight), [local_auth](https://pub.dev/packages/local_auth), [FastAPI](https://fastapi.tiangolo.com), [Pillow](https://python-pillow.github.io) and [SQLite](https://sqlite.org). The licenses of everything inside the phone app are in its Settings, under Licenses.
+[Server guide](docs/server.md) · [Where details come from](docs/sources.md) · [Scanning cards](docs/cards.md) · [Building the app](docs/building.md) · [How the code is laid out](docs/development.md) · [Privacy](PRIVACY.md) · [Security](SECURITY.md) · [Changelog](CHANGELOG.md)
 
 ## License
 
-Copyright © 2026 testyfishy and contributors. Licensed under the [GNU Affero General Public License v3.0](LICENSE). You may use, change and share this. If you share a changed version, or let others use one over a network, you must offer them its source under the same license.
+[AGPL-3.0](LICENSE). Use it, change it, share it. If you share a changed version, or let others use one over a network, share its source too.
 
-Magic: The Gathering is a trademark of Wizards of the Coast. Pokémon is a trademark of Nintendo, Creatures and GAME FREAK. This project is not made or endorsed by them, or by any of the services above.
+Magic: The Gathering is a trademark of Wizards of the Coast. Pokémon is a trademark of Nintendo, Creatures and GAME FREAK. This project is not made or endorsed by them.

@@ -65,11 +65,10 @@ class _BarcodeScanState extends State<BarcodeScan> {
       final app = AppScope.of(context);
       Item? find(String t) => app.items.where((i) => i.heading == t).firstOrNull;
       for (final (t, r) in [
-        ('Chainsaw Man, Vol. 12', 'added'),
-        ('Chainsaw Man, Vol. 11', 'added'),
-        ('Berserk Deluxe, Vol. 4', 'owned'),
-        ('Metroid Dread', 'added'),
-        ('', 'review'),
+        ('Paper Comet, Vol. 5', 'added'),
+        ('Paper Comet, Vol. 4', 'added'),
+        ('Quiet Harbor, Vol. 3', 'owned'),
+        ('Harbor Racer', 'added'),
       ]) {
         results.add(ScanResult('4902370550733', r, item: find(t), title: t));
       }

@@ -41,4 +41,4 @@ dart format -l 150 lib test
 
 Every fix gets a test. Real cover or card images never go into the repository.
 
-See also [building the app](building.md) and [security](../SECURITY.md).
+See also [building the app](building.md), [the server](server.md), [where details come from](sources.md) and [security](../SECURITY.md).

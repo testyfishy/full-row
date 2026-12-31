@@ -131,7 +131,7 @@ class _SignInScreenState extends State<SignInScreen> {
               children: [
                 Text(title, style: const TextStyle(fontSize: 24, fontWeight: FontWeight.w700)),
                 if (waiting case final w?) ...[
-                  text('Open Personal Library on a device where you’re signed in, and tap this number.'),
+                  text('Open Full Row on a device where you’re signed in, and tap this number.'),
                   Text('${w.number}', style: const TextStyle(fontSize: 64, fontWeight: FontWeight.w700)),
                   const SizedBox(height: 16),
                   Align(
@@ -277,7 +277,7 @@ class _LockScreenState extends State<LockScreen> {
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
-          const Text('Personal Library', style: TextStyle(fontSize: 22, fontWeight: FontWeight.w700)),
+          const Text('Full Row', style: TextStyle(fontSize: 22, fontWeight: FontWeight.w700)),
           const SizedBox(height: 20),
           if (problem.isNotEmpty)
             Padding(

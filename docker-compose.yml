@@ -1,9 +1,9 @@
-name: personal-library
+name: full-row
 
 services:
   library:
     build: ./server
-    image: personal-library
+    image: full-row
     restart: unless-stopped
     environment:   # only what the app needs; DATA_DIR and BACKUP_DIR in .env are paths on this machine
       API_TOKEN: ${API_TOKEN:?Set API_TOKEN in .env}
