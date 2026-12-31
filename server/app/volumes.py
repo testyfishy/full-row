@@ -266,7 +266,11 @@ def later(client, mine: list[dict], kinds: list[str], pause=0.4) -> list[dict]:
         pass  # Google knows most of it too
     asked, out = out is not None, out or []
     # Shops know of some volumes before the publisher's own site does.
-    out += google(client, mine, kinds, pause=pause, after=max((v["volume"] for v in out), default=0), sure=asked)
+    try:
+        out += google(client, mine, kinds, pause=pause, after=max((v["volume"] for v in out), default=0), sure=asked)
+    except SourceBusy:
+        if not asked:
+            raise
     # One nobody lists, before one that is out, is out as well.
     have = {v["volume"] for v in out}
     shown = max((v["volume"] for v in out if v["released"] <= date.today().isoformat()), default=0)

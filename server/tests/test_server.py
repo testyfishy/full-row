@@ -1117,6 +1117,11 @@ def test_kodansha_knows_when_a_series_has_ended(sites, monkeypatch):
     sites[at + "series/cells/"] = listed(1, 2, 3)
     sites[at + "series/cells/volume-3/"] = volume("01.26.2999", "9798888779880")
     assert volumes.later(None, [own], ["manga"], pause=0) == [{"volume": 3, "released": "2999-01-26", "title": "", "isbn": "9798888779880"}]
+    def busy(*a):
+        raise lookup.SourceBusy("no answer")
+    with monkeypatch.context() as m:
+        m.setattr(lookup, "google_feed", busy)  # what the publisher said still counts
+        assert [v["volume"] for v in volumes.later(None, [own], ["manga"], pause=0)] == [3]
     assert [v["released"] for v in volumes.later(None, [own | {"isbn": "9780000000002"}], ["manga"], pause=0)] == ["2019"]  # another edition, so theirs says nothing about it
 
 
