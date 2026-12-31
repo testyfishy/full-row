@@ -37,9 +37,10 @@ final class BarSpot: UIView {
   }
 
   private func read() -> [Double]? {
-    guard #available(iOS 27.1, *), window != nil else { return nil }
-    let taken = edgeInsets(for: .bar(onEdge: UIRectEdge.top, extent: 48))
-    return [taken.top, taken.left, taken.right].map(Double.init)
+    guard window != nil else { return nil }
+    var known: ObjCBool = false
+    let taken = TopBarInsets(self, 48, &known)
+    return known.boolValue ? [taken.top, taken.left, taken.right].map { Double($0) } : nil
   }
 
   private func tell() {
