@@ -55,6 +55,9 @@ CREATE TABLE IF NOT EXISTS checks(
 CREATE TABLE IF NOT EXISTS wants(  -- volumes to buy, or ordered already
   library_id TEXT NOT NULL REFERENCES libraries(id) ON DELETE CASCADE, family TEXT NOT NULL, volume INTEGER NOT NULL,
   series TEXT NOT NULL, state TEXT NOT NULL, at TEXT NOT NULL, PRIMARY KEY(library_id, family, volume));
+CREATE TABLE IF NOT EXISTS previews(  -- covers of volumes that aren't here: on the shopping list, or about to come out
+  library_id TEXT NOT NULL REFERENCES libraries(id) ON DELETE CASCADE, family TEXT NOT NULL, volume INTEGER NOT NULL,
+  cover TEXT DEFAULT '', at TEXT NOT NULL, PRIMARY KEY(library_id, family, volume));
 CREATE TABLE IF NOT EXISTS places(name TEXT PRIMARY KEY);
 CREATE TABLE IF NOT EXISTS decks(  -- decks bought ready to play, with what is in them. One that was removed stays, so it isn't found again
   library_id TEXT NOT NULL REFERENCES libraries(id) ON DELETE CASCADE, file TEXT NOT NULL, name TEXT NOT NULL, about TEXT DEFAULT '',

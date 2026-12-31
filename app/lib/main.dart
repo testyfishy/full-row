@@ -6,6 +6,7 @@ import 'package:cupertino_ui/cupertino_ui.dart' show CupertinoIcons;
 import 'package:flutter/services.dart' show SystemUiOverlayStyle;
 import 'package:material_ui/material_ui.dart';
 
+import 'bar.dart';
 import 'detail.dart';
 import 'library.dart';
 import 'remind.dart';
@@ -28,6 +29,7 @@ void main() {
     if (e is! ApiError) app.journal.error(e, stack); // those are already noted where they happen
     return true;
   };
+  watchBarSpot();
   runApp(LibraryApp(app..load()));
 }
 
@@ -76,10 +78,13 @@ class LibraryApp extends StatelessWidget {
 }
 
 /// Preview builds run in a desktop browser, so copy the insets iPhone Duo reports.
-Widget _duoInsets(BuildContext context, Widget child) => MediaQuery(
-  data: MediaQuery.of(context).copyWith(padding: const EdgeInsets.only(right: 84, bottom: 34)),
-  child: child,
-);
+Widget _duoInsets(BuildContext context, Widget child) {
+  final m = MediaQuery.of(context), upright = m.size.width >= 600 && m.size.height > m.size.width;
+  return MediaQuery(
+    data: m.copyWith(padding: upright ? const EdgeInsets.only(top: 82, bottom: 34) : const EdgeInsets.only(right: 84, bottom: 34)),
+    child: child,
+  );
+}
 
 class Shell extends StatelessWidget {
   const Shell({super.key});

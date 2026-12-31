@@ -406,6 +406,10 @@ def summary():
             _, home, name = r["code"].split(":", 2)
             later.setdefault(home, {})[name] = json.loads(r["body"])
         wants = wanted(con)
+        for r in con.execute("SELECT * FROM previews WHERE cover<>''"):  # each volume's own cover, never that of another
+            for v in (*wants, *later.get(r["library_id"], {}).get(r["family"], ())):
+                if v["volume"] == r["volume"] and v.get("family", r["family"]) == r["family"] and v.get("library_id", r["library_id"]) == r["library_id"]:
+                    v["cover"] = r["cover"]
         spots, owned = places(con), decks.kept(con)
         faces: dict[str, dict] = {}
         for r in con.execute("SELECT * FROM faces WHERE cover<>''"):
@@ -1137,6 +1141,61 @@ def newer(most=25, pause=0.4) -> None:
                 con.execute("INSERT OR REPLACE INTO lookup_cache VALUES(?,?,?)", (k, json.dumps(found), db.now()))
 
 
+_one_preview = threading.Lock()
+
+
+def preview_covers(most=60, pause=0.5) -> None:
+    """The covers of volumes that aren't here, for the shopping list and the releases. A volume gets its own or none. New ones often have no
+    cover until close to the day, so those are tried again after a few days."""
+    if not _one_preview.acquire(blocking=False):
+        return
+    try:
+        since = date.fromtimestamp(time.time() - 100 * 86400).isoformat()
+        old = datetime.fromtimestamp(time.time() - 3 * 86400, timezone.utc).isoformat(timespec="seconds")
+        with db.session() as con:
+            want = {(w["library_id"], w["family"], w["volume"]): "" for w in wanted(con)}
+            for r in con.execute("SELECT code, body FROM lookup_cache WHERE code LIKE 'newer:%' AND body<>'[]'"):
+                _, home, name = r["code"].split(":", 2)
+                for v in json.loads(r["body"]):
+                    key = (home, name, v["volume"])
+                    if key in want or v["released"] >= since:
+                        want[key] = v["isbn"]
+            groups: dict[tuple, list] = {}
+            for r in con.execute("""SELECT i.*, l.sorts, (SELECT code FROM barcodes b WHERE b.item_id=i.id AND code LIKE '97%' LIMIT 1) AS isbn
+                                    FROM items i JOIN libraries l ON l.id=i.library_id WHERE l.format='print' AND i.volume IS NOT NULL AND i.holds=''"""):
+                groups.setdefault((r["library_id"], db.family(r["series"] or r["title"])), []).append(dict(r))
+            known = {(r["library_id"], r["family"], r["volume"]): r for r in con.execute("SELECT * FROM previews")}
+            gone = [k for k in known if k not in want or any(i["volume"] == k[2] for i in groups.get(k[:2], ()))]
+            con.executemany("DELETE FROM previews WHERE library_id=? AND family=? AND volume=?", gone)
+            for k in gone:
+                name = known[k]["cover"]
+                if name and not con.execute("SELECT 1 FROM items WHERE cover=:n UNION SELECT 1 FROM previews WHERE cover=:n", {"n": name}).fetchone():
+                    (db.COVERS / name).unlink(missing_ok=True)
+        due = [k for k in want if k not in gone and groups.get(k[:2]) and (k not in known or not known[k]["cover"] and known[k]["at"] < old)][:most]
+        with httpx.Client(timeout=20, headers=lookup.UA, follow_redirects=True) as client:
+            for key in due:
+                mine, n, name = groups[key[:2]], key[2], ""
+                kinds = mine[0]["sorts"].split() or ["manga", "light_novel", "book", "art_book"]
+                try:
+                    isbns = [want[key]] if want[key] else volumes.numbers(client, mine, kinds, n)
+                    me = {**mine[0], "title": f"{mine[0]['series'] or mine[0]['title']}, Vol. {n}", "subtitle": "", "volume": float(n), "cover": ""}
+                    picture, _ = better_cover(client, me, isbns, kinds[0])
+                except lookup.SourceBusy:
+                    return
+                if picture:
+                    img = Image.open(BytesIO(picture))
+                    mark = lookup.fingerprint(img)
+                    others = [i["cover"] for i in mine if i["cover"] and (db.COVERS / i["cover"]).is_file()]
+                    # A square is an audiobook. The very same picture as another volume's is a stand-in.
+                    if 1.2 < img.height / img.width < 1.8 and all((mark ^ lookup.fingerprint(Image.open(db.COVERS / o))).bit_count() > 1 for o in others):
+                        name = store(picture)
+                with db.session() as con:
+                    con.execute("INSERT OR REPLACE INTO previews VALUES(?,?,?,?,?)", (*key, name, db.now()))
+                time.sleep(pause)
+    finally:
+        _one_preview.release()
+
+
 def guess(code: str) -> str:
     if codes.is_card(code):
         return "mtg" if code.startswith("mtg:") else "pokemon"
@@ -1424,7 +1483,7 @@ def catch_up_loop() -> None:
     while True:
         time.sleep(60 if first else 900)
         first = False
-        for job in (catch_up, console_photos, enrich, refresh_cards, spot_decks, set_faces, tend_new, newer):
+        for job in (catch_up, console_photos, enrich, refresh_cards, spot_decks, set_faces, tend_new, newer, preview_covers):
             try:
                 job()
             except Exception:  # one failing source must not stop the others
@@ -1700,7 +1759,7 @@ class WantIn(BaseModel):
 
 
 @app.put("/api/wants")
-def want(body: WantIn):
+def want(body: WantIn, later: BackgroundTasks):
     """On the list, ordered, or neither. Sending it twice changes nothing, so the phone can do this with no signal."""
     with db.session() as con:
         library(con, body.library_id)
@@ -1708,6 +1767,7 @@ def want(body: WantIn):
         con.execute("DELETE FROM wants WHERE library_id=? AND family=? AND volume=?", key)
         if body.state:
             con.execute("INSERT INTO wants(library_id, family, volume, series, state, at) VALUES(?,?,?,?,?,?)", (*key, body.series, body.state, db.now()))
+            later.add_task(preview_covers)
         return {"wants": wanted(con)}
 
 

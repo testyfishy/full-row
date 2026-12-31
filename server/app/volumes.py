@@ -187,8 +187,8 @@ def _kodansha_volume(client, slug: str, n: int) -> dict:
             "all": set(re.findall(r"ISBN (\d{13})", text))}
 
 
-def kodansha(client, mine: list[dict], pause=0.4) -> list[dict] | None:
-    """None when the last volume here isn't one of theirs. Only volumes in print count, since some are sold as files alone."""
+def _kodansha_series(client, mine: list[dict], pause=0.4) -> tuple[str, list[int]] | None:
+    """Where the series is on their site, and the volumes it has. None when the last volume here isn't one of theirs."""
     last = max((i for i in mine if i.get("isbn")), key=lambda i: i["volume"], default=None)
     if last is None:
         return None
@@ -199,20 +199,27 @@ def kodansha(client, mine: list[dict], pause=0.4) -> list[dict] | None:
         time.sleep(pause)
         if int(last["volume"]) not in there or last["isbn"] not in _kodansha_volume(client, slug, int(last["volume"]))["all"]:
             continue
-        out = []
-        for n in there:
-            if n > last["volume"]:
-                time.sleep(pause)
-                v = _kodansha_volume(client, slug, n)
-                if v.pop("all") and v["released"]:
-                    out.append(v)
-        return out
+        return slug, there
     return None
+
+
+def kodansha(client, mine: list[dict], pause=0.4) -> list[dict] | None:
+    """None when it isn't theirs. Only volumes in print count, since some are sold as files alone."""
+    if not (found := _kodansha_series(client, mine, pause)):
+        return None
+    out = []
+    for n in found[1]:
+        if n > max(i["volume"] for i in mine):
+            time.sleep(pause)
+            v = _kodansha_volume(client, found[0], n)
+            if v.pop("all") and v["released"]:
+                out.append(v)
+    return out
 
 
 # Everybody else --------------------------------------------------------------------------------------------------------------------
 
-def google(client, mine: list[dict], kinds: list[str], most=40, pause=0.4, after=0, sure=False) -> list[dict]:
+def google(client, mine: list[dict], kinds: list[str], most=40, pause=0.4, after: int | None = None, sure=False, tries=2) -> list[dict]:
     """Looks one number at a time, and stops after two in a row that nobody lists. With `sure`, for a series whose publisher was asked and
     didn't name these: one that is said to be out has to have a maker, since shops keep volumes that were announced and never made."""
     last = max(mine, key=lambda i: i["volume"])
@@ -230,8 +237,8 @@ def google(client, mine: list[dict], kinds: list[str], most=40, pause=0.4, after
                     # Where both exist only one of them says what it is, so a title that doesn't is like the one here only if that doesn't either.
                     and (kind in kinds if kind else g["kind"] in kinds or not own_kind) and g["kind"] != "art_book"
                     and (not sure or maker or g["released"] > date.today().isoformat()))
-    out, misses, n = [], 0, max(after, int(last["volume"]))
-    while misses < 2 and len(out) < most:
+    out, misses, n = [], 0, int(last["volume"]) if after is None else after
+    while misses < tries and len(out) < most:
         n += 1
         width = len(m[0]) if (m := number.search(last["title"])) else 1
         plain = re.sub(r"\s*\((?:volume )?\d+\)|\s*\([^()]*, #?\d+\)", "", last["title"], flags=re.I)  # 'Vol. 1 (Volume 1) (Lord of Mysteries, 1)'
@@ -248,6 +255,19 @@ def google(client, mine: list[dict], kinds: list[str], most=40, pause=0.4, after
         if hit:
             out.append({"volume": n, "released": hit["released"], "title": hit["title"], "isbn": hit["isbn"]})
     return out
+
+
+def numbers(client, mine: list[dict], kinds: list[str], n: int) -> list[str]:
+    """What one volume that isn't here is sold under, best first, to find its cover by."""
+    out: list[str] = []
+    try:
+        if same := _yen_same(client, [i["isbn"] for i in mine if i.get("isbn")]):
+            out += [t[:13] for t in same[0].get(n, [])]
+        elif (found := _kodansha_series(client, mine)) and n in found[1]:
+            out += filter(None, [_kodansha_volume(client, found[0], n)["isbn"]])
+    except SourceBusy:
+        pass
+    return out or [v["isbn"] for v in google(client, mine, kinds, most=1, after=n - 1, tries=1)]
 
 
 def later(client, mine: list[dict], kinds: list[str], pause=0.4) -> list[dict]:
@@ -267,7 +287,7 @@ def later(client, mine: list[dict], kinds: list[str], pause=0.4) -> list[dict]:
     asked, out = out is not None, out or []
     # Shops know of some volumes before the publisher's own site does.
     try:
-        out += google(client, mine, kinds, pause=pause, after=max((v["volume"] for v in out), default=0), sure=asked)
+        out += google(client, mine, kinds, pause=pause, after=max((v["volume"] for v in out), default=None), sure=asked)
     except SourceBusy:
         if not asked:
             raise

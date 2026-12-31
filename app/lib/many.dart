@@ -1,5 +1,6 @@
 import 'package:material_ui/material_ui.dart';
 
+import 'bar.dart';
 import 'main.dart';
 import 'model.dart';
 import 'shelves.dart';
@@ -14,79 +15,69 @@ class PickBar extends StatelessWidget {
   Widget build(BuildContext context) {
     final app = AppScope.of(context), look = Look.of(context), l = app.library, n = app.picked.length;
     Future<void> run(Map<String, dynamic> change) => attempt(context, () => app.many(change));
-    return Container(
-      padding: EdgeInsets.only(top: MediaQuery.paddingOf(context).top),
-      decoration: BoxDecoration(
-        color: look.dark ? const Color(0xFF16293D) : look.accent,
-        border: look.dark ? Border(bottom: BorderSide(color: look.line)) : null,
-      ),
-      child: IconTheme(
-        data: const IconThemeData(color: Colors.white, size: 24),
-        child: SizedBox(
-          height: 48,
-          child: Row(
-            children: [
-              BarButton(Icons.close, 'Stop selecting', app.stopPicking),
-              Expanded(
-                child: Text(
-                  '$n selected',
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  textScaler: MediaQuery.textScalerOf(context).clamp(maxScaleFactor: 1.3),
-                  style: const TextStyle(color: Colors.white, fontSize: 17, fontWeight: FontWeight.w600),
-                ),
-              ),
-              BarButton(Icons.shelves, 'Put on a shelf', () async {
-                final to = await pickPlace(context, '');
-                if (to != null) await run({'location': to});
-              }),
-              BarButton(Icons.sell_outlined, 'Tags', () async {
-                final some = app.items.where((i) => app.picked.contains(i.id)).toList();
-                final change = await showDialog<Map<String, dynamic>>(context: context, builder: (_) => LabelDialog(app, some));
-                if (change != null) await run(change);
-              }),
-              PopupMenuButton<String>(
-                iconColor: Colors.white,
-                color: look.sheet,
-                tooltip: 'More',
-                onSelected: (v) async {
-                  switch (v) {
-                    case 'all':
-                      app.go(() => app.picked.addAll([for (final i in all()) i.id]));
-                    case 'edit':
-                      final change = await showDialog<Map<String, dynamic>>(context: context, builder: (_) => _EditMany(l, n));
-                      if (change != null) await run(change);
-                    case 'move':
-                      final to = await pick(context, 'Move to', {for (final l in app.libraries) l.id: l.name}, l.id);
-                      if (to != null && to != l.id) await run({'library_id': to});
-                    case 'delete':
-                      final yes = await showDialog<bool>(
-                        context: context,
-                        builder: (c) => AlertDialog(
-                          title: Text('Delete ${plural(n, 'item')}?'),
-                          content: const Text('Their dates, notes and copies go too. This can’t be undone.'),
-                          actions: [
-                            TextButton(onPressed: () => Navigator.pop(c), child: const Text('Keep')),
-                            TextButton(
-                              onPressed: () => Navigator.pop(c, true),
-                              child: Text('Delete $n', style: const TextStyle(color: Color(0xFFD23B2F))),
-                            ),
-                          ],
+    return TopBar(
+      color: look.dark ? const Color(0xFF16293D) : look.accent,
+      child: Row(
+        children: [
+          BarButton(Icons.close, 'Stop selecting', app.stopPicking),
+          Expanded(
+            child: Text(
+              '$n selected',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              textScaler: MediaQuery.textScalerOf(context).clamp(maxScaleFactor: 1.3),
+              style: const TextStyle(color: Colors.white, fontSize: 17, fontWeight: FontWeight.w600),
+            ),
+          ),
+          BarButton(Icons.shelves, 'Put on a shelf', () async {
+            final to = await pickPlace(context, '');
+            if (to != null) await run({'location': to});
+          }),
+          BarButton(Icons.sell_outlined, 'Tags', () async {
+            final some = app.items.where((i) => app.picked.contains(i.id)).toList();
+            final change = await showDialog<Map<String, dynamic>>(context: context, builder: (_) => LabelDialog(app, some));
+            if (change != null) await run(change);
+          }),
+          PopupMenuButton<String>(
+            iconColor: Colors.white,
+            color: look.sheet,
+            tooltip: 'More',
+            onSelected: (v) async {
+              switch (v) {
+                case 'all':
+                  app.go(() => app.picked.addAll([for (final i in all()) i.id]));
+                case 'edit':
+                  final change = await showDialog<Map<String, dynamic>>(context: context, builder: (_) => _EditMany(l, n));
+                  if (change != null) await run(change);
+                case 'move':
+                  final to = await pick(context, 'Move to', {for (final l in app.libraries) l.id: l.name}, l.id);
+                  if (to != null && to != l.id) await run({'library_id': to});
+                case 'delete':
+                  final yes = await showDialog<bool>(
+                    context: context,
+                    builder: (c) => AlertDialog(
+                      title: Text('Delete ${plural(n, 'item')}?'),
+                      content: const Text('Their dates, notes and copies go too. This can’t be undone.'),
+                      actions: [
+                        TextButton(onPressed: () => Navigator.pop(c), child: const Text('Keep')),
+                        TextButton(
+                          onPressed: () => Navigator.pop(c, true),
+                          child: Text('Delete $n', style: const TextStyle(color: Color(0xFFD23B2F))),
                         ),
-                      );
-                      if (yes == true) await run({'delete': true});
-                  }
-                },
-                itemBuilder: (_) => const [
-                  PopupMenuItem(value: 'all', child: Text('Select all')),
-                  PopupMenuItem(value: 'edit', child: Text('Edit')),
-                  PopupMenuItem(value: 'move', child: Text('Move to another library')),
-                  PopupMenuItem(value: 'delete', child: Text('Delete')),
-                ],
-              ),
+                      ],
+                    ),
+                  );
+                  if (yes == true) await run({'delete': true});
+              }
+            },
+            itemBuilder: (_) => const [
+              PopupMenuItem(value: 'all', child: Text('Select all')),
+              PopupMenuItem(value: 'edit', child: Text('Edit')),
+              PopupMenuItem(value: 'move', child: Text('Move to another library')),
+              PopupMenuItem(value: 'delete', child: Text('Delete')),
             ],
           ),
-        ),
+        ],
       ),
     );
   }

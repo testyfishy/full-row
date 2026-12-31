@@ -366,9 +366,14 @@ class Series {
 
 /// A volume that came out, or is announced, after the last one owned.
 class Later {
-  Later(Map<String, dynamic> j) : volume = (j['volume'] as num).toInt(), released = j['released'] ?? '', title = j['title'] ?? '';
+  Later(Map<String, dynamic> j)
+    : volume = (j['volume'] as num).toInt(),
+      released = j['released'] ?? '',
+      title = j['title'] ?? '',
+      cover = j['cover'] ?? '';
   final int volume;
   final String released, title; // the date may be only a year and month
+  final String cover; // its own, once there is one
 
   /// Out already. The server leaves the date out when nobody gives one. With no day given, it counts from the end of that month.
   bool get out {

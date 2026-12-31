@@ -2,6 +2,7 @@ import 'dart:ui' show PlatformDispatcher;
 
 import 'package:material_ui/material_ui.dart';
 
+import 'bar.dart';
 import 'main.dart';
 import 'model.dart';
 import 'state.dart';
@@ -71,36 +72,20 @@ class TitleBar extends StatelessWidget {
   final List<Widget> actions;
 
   @override
-  Widget build(BuildContext context) {
-    final look = Look.of(context);
-    return DecoratedBox(
-      decoration: BoxDecoration(
-        color: look.bar,
-        border: look.dark ? Border(bottom: BorderSide(color: look.line)) : null,
+  Widget build(BuildContext context) => TopBar(
+    child: NavigationToolbar(
+      leading: leading,
+      middle: Text(
+        title,
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+        style: const TextStyle(color: Colors.white, fontSize: 17, fontWeight: FontWeight.w600),
       ),
-      child: Padding(
-        padding: EdgeInsets.only(top: MediaQuery.paddingOf(context).top),
-        child: SizedBox(
-          height: 48,
-          child: IconTheme(
-            data: const IconThemeData(color: Colors.white, size: 24),
-            child: NavigationToolbar(
-              leading: leading,
-              middle: Text(
-                title,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: const TextStyle(color: Colors.white, fontSize: 17, fontWeight: FontWeight.w600),
-              ),
-              trailing: Row(mainAxisSize: MainAxisSize.min, children: actions),
-              centerMiddle: true,
-              middleSpacing: 8,
-            ),
-          ),
-        ),
-      ),
-    );
-  }
+      trailing: Row(mainAxisSize: MainAxisSize.min, children: actions),
+      centerMiddle: true,
+      middleSpacing: 8,
+    ),
+  );
 }
 
 class BarButton extends StatelessWidget {
@@ -287,6 +272,35 @@ class Cover extends StatelessWidget {
       ),
     );
   }
+}
+
+/// The cover of a volume that isn't here. Until it has one of its own there is nothing, since another volume's would mislead.
+class VolumeCover extends StatelessWidget {
+  const VolumeCover(this.file, {super.key, required this.width});
+  final String file;
+  final double width;
+  @override
+  Widget build(BuildContext context) => SizedBox(
+    width: width,
+    height: width * 1.48,
+    child: file.isEmpty
+        ? null
+        : FutureBuilder(
+            future: AppScope.of(context).cover(file),
+            builder: (context, got) => got.hasData
+                ? ClipRRect(
+                    borderRadius: BorderRadius.circular(3),
+                    child: Image.memory(
+                      got.data!,
+                      fit: BoxFit.cover,
+                      gaplessPlayback: true,
+                      cacheWidth: (width * MediaQuery.devicePixelRatioOf(context)).round(),
+                      errorBuilder: (_, _, _) => const SizedBox(),
+                    ),
+                  )
+                : const SizedBox(),
+          ),
+  );
 }
 
 /// A console nobody has a photo of yet. Its name is beside it, so this only keeps its place.

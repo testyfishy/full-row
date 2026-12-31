@@ -6,6 +6,7 @@ import 'package:http/http.dart' show Response;
 import 'package:http/testing.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:local_auth_platform_interface/local_auth_platform_interface.dart';
+import 'package:personal_library/bar.dart';
 import 'package:personal_library/box.dart';
 import 'package:personal_library/cover.dart';
 import 'package:personal_library/detail.dart';
@@ -228,6 +229,57 @@ void main() {
     );
   });
 
+  testWidgets('the shopping list shows the cover of the volume itself, or none', (tester) async {
+    TestWidgetsFlutterBinding.ensureInitialized();
+    SharedPreferences.setMockInitialValues({});
+    final app = withBox(state())..extra = 'shopping';
+    (app.summary['wants'] as List).first['cover'] = 'three.webp';
+    await tester.pumpWidget(LibraryApp(app));
+    final covers = tester.widgetList<VolumeCover>(find.byType(VolumeCover));
+    expect(covers.map((c) => c.file), unorderedEquals(['three.webp', '']));
+    expect(find.byType(Cover), findsNothing);
+  });
+
+  test('a bar goes beside the clock only where there is room for it', () {
+    const duo = Size(669, 951);
+    expect(besideClock(duo, 82, null)?.right, 144);
+    expect(besideClock(duo, 82, (top: 24, left: 16, right: 230))?.right, 230); // a timer runs beside the clock
+    expect(besideClock(duo, 82, (top: 82, left: 0, right: 0)), null); // iOS says it belongs below
+    expect(besideClock(const Size(393, 852), 59, null), null);
+    expect(besideClock(const Size(820, 1180), 32, null), null); // an iPad
+    expect(besideClock(const Size(951, 669), 0, null), null);
+  });
+
+  testWidgets('open and upright, every bar shares the row of the clock and stays clear of it', (tester) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(669, 951);
+    tester.view.padding = const FakeViewPadding(top: 82, bottom: 34);
+    addTearDown(tester.view.reset);
+    SharedPreferences.setMockInitialValues({});
+    final app = withBox(state())..look = 'dark';
+    await tester.pumpWidget(LibraryApp(app));
+    for (final (go, right) in <(void Function(), Finder)>[
+      (() {}, find.byTooltip('Search')),
+      (() => app.openLibrary(app.libraries.first), find.byTooltip('Search')),
+      (() => app.searching = true, find.text('Cancel')),
+      (() => app.searching = false, find.byTooltip('Search')),
+      (() => app.picked.add('Frieren1'), find.byTooltip('Stop selecting')),
+      (() => app.picked.clear(), find.byTooltip('Search')),
+      (() => app.enterSeries('Frieren'), find.byTooltip('View')),
+    ]) {
+      app.go(go);
+      await tester.pump();
+      expect(tester.takeException(), isNull);
+      expect(tester.getSize(find.byType(TopBar)).height, inInclusiveRange(82, 83));
+      expect(tester.getCenter(right).dy, inInclusiveRange(40, 56));
+      expect(tester.getRect(right).right, lessThanOrEqualTo(669 - 144));
+    }
+    barSpot.value = (top: 24, left: 16, right: 250);
+    await tester.pump();
+    expect(tester.getRect(find.byTooltip('View')).right, lessThanOrEqualTo(669 - 250));
+    barSpot.value = null;
+  });
+
   test('back closes one thing at a time', () {
     final app = state()
       ..inside = true
@@ -277,7 +329,11 @@ void main() {
         tester.view.physicalSize = size;
         tester.platformDispatcher.textScaleFactorTestValue = scale;
         final tall = name == 'open rotated' || name == 'ordinary iPhone';
-        tester.view.padding = tall ? const FakeViewPadding(top: 59, bottom: 34) : const FakeViewPadding(right: 84, bottom: 34);
+        tester.view.padding = name == 'open rotated'
+            ? const FakeViewPadding(top: 82, bottom: 34)
+            : tall
+            ? const FakeViewPadding(top: 59, bottom: 34)
+            : const FakeViewPadding(right: 84, bottom: 34);
         addTearDown(tester.view.reset);
         addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
         final app = withBox(state());

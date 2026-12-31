@@ -9,6 +9,7 @@ import 'series.dart';
 import 'shelf.dart';
 import 'shelves.dart';
 import 'arrange.dart';
+import 'bar.dart';
 import 'state.dart';
 import 'ui.dart';
 
@@ -74,69 +75,58 @@ class _LibraryBar extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final app = AppScope.of(context), look = Look.of(context), l = app.library, filtered = app.filtered;
-    return Container(
-      padding: EdgeInsets.only(top: MediaQuery.paddingOf(context).top),
-      decoration: BoxDecoration(
-        color: look.bar,
-        border: look.dark ? Border(bottom: BorderSide(color: look.line)) : null,
-      ),
-      child: IconTheme(
-        data: const IconThemeData(color: Colors.white, size: 24),
-        child: SizedBox(
-          height: 48,
-          child: NavigationToolbar(
-            leading: BarButton(filtered.isEmpty ? Icons.tune : Icons.filter_alt, 'Sort and filter', () => arrange(context)),
-            middleSpacing: 4,
-            middle: InkWell(
-              onTap: () async {
-                final id = await pick(context, 'Library', {for (final l in app.libraries) l.id: '${l.name}  ${app.inLibrary(l).length}'}, l.id);
-                if (id != null) app.openLibrary(app.libraries.firstWhere((l) => l.id == id));
-              },
-              child: MediaQuery.withClampedTextScaling(
-                maxScaleFactor: 1.3, // two lines have to fit the bar
-                child: Column(
-                  mainAxisAlignment: MainAxisAlignment.center,
+    final app = AppScope.of(context), l = app.library, filtered = app.filtered;
+    return TopBar(
+      child: NavigationToolbar(
+        leading: BarButton(filtered.isEmpty ? Icons.tune : Icons.filter_alt, 'Sort and filter', () => arrange(context)),
+        middleSpacing: 4,
+        middle: InkWell(
+          onTap: () async {
+            final id = await pick(context, 'Library', {for (final l in app.libraries) l.id: '${l.name}  ${app.inLibrary(l).length}'}, l.id);
+            if (id != null) app.openLibrary(app.libraries.firstWhere((l) => l.id == id));
+          },
+          child: MediaQuery.withClampedTextScaling(
+            maxScaleFactor: 1.3, // two lines have to fit the bar
+            child: Column(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                Row(
+                  mainAxisSize: MainAxisSize.min,
                   children: [
-                    Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Flexible(
-                          child: Text(
-                            l.name,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(color: Colors.white, fontSize: 17, height: 1.2, fontWeight: FontWeight.w600),
-                          ),
-                        ),
-                        const Icon(Icons.arrow_drop_down, size: 20, semanticLabel: 'Change library'),
-                      ],
-                    ),
-                    if (filtered.isNotEmpty)
-                      Text(
-                        'Filtered: $filtered',
+                    Flexible(
+                      child: Text(
+                        l.name,
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(color: Colors.white, fontSize: 12, height: 1.2),
+                        style: const TextStyle(color: Colors.white, fontSize: 17, height: 1.2, fontWeight: FontWeight.w600),
                       ),
+                    ),
+                    const Icon(Icons.arrow_drop_down, size: 20, semanticLabel: 'Change library'),
                   ],
                 ),
-              ),
-            ),
-            trailing: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
                 if (filtered.isNotEmpty)
-                  TextButton(
-                    onPressed: () => app.go(app.resetFilters),
-                    child: const Text('Reset', style: TextStyle(color: Colors.white, fontSize: 16)),
-                  )
-                else
-                  const _Sync(),
-                _search(app),
+                  Text(
+                    'Filtered: $filtered',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(color: Colors.white, fontSize: 12, height: 1.2),
+                  ),
               ],
             ),
           ),
+        ),
+        trailing: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (filtered.isNotEmpty)
+              TextButton(
+                onPressed: () => app.go(app.resetFilters),
+                child: const Text('Reset', style: TextStyle(color: Colors.white, fontSize: 16)),
+              )
+            else
+              const _Sync(),
+            _search(app),
+          ],
         ),
       ),
     );
@@ -149,10 +139,10 @@ class _SearchBar extends StatelessWidget {
   Widget build(BuildContext context) {
     final app = AppScope.of(context);
     final look = Look.of(context);
-    return ColoredBox(
-      color: look.bar,
+    return TopBar(
+      line: false,
       child: Padding(
-        padding: EdgeInsets.fromLTRB(12, MediaQuery.paddingOf(context).top + 6, 4, 6),
+        padding: const EdgeInsets.fromLTRB(12, 6, 4, 6),
         child: Row(
           children: [
             Expanded(

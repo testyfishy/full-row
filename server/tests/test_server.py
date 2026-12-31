@@ -36,6 +36,8 @@ def api(monkeypatch):
     monkeypatch.setattr(backup, "start", lambda: None)
     monkeypatch.setattr(main, "save_cover", lambda *a, **k: None)
     monkeypatch.setattr(main, "cover_from", lambda *a: None)
+    monkeypatch.setattr(main, "real_previews", main.preview_covers, raising=False)
+    monkeypatch.setattr(main, "preview_covers", lambda: None)
     book = lookup._book("Demon Slayer", "Kimetsu no Yaiba, Vol. 1", "Koyoharu Gotouge", cats="Manga")
     monkeypatch.setattr(lookup, "by_code", lambda con, code, hint="": (dict(book) if code == MANGA else None, False))
     signin.FILE.unlink(missing_ok=True)
@@ -1123,6 +1125,41 @@ def test_kodansha_knows_when_a_series_has_ended(sites, monkeypatch):
         m.setattr(lookup, "google_feed", busy)  # what the publisher said still counts
         assert [v["volume"] for v in volumes.later(None, [own], ["manga"], pause=0)] == [3]
     assert [v["released"] for v in volumes.later(None, [own | {"isbn": "9780000000002"}], ["manga"], pause=0)] == ["2019"]  # another edition, so theirs says nothing about it
+
+
+def test_a_volume_to_buy_shows_its_own_cover_or_none(api, monkeypatch):
+    home = lib(api, "Manga")
+    for n in (1, 3):
+        api.post("/api/items", json={"library_id": home, "title": f"Blue, Vol. {n}", "series": "Blue", "volume": n})
+    api.put("/api/wants", json={"library_id": home, "series": "Blue", "volume": 2, "state": "ordered"})
+    noise = lambda seed: Image.effect_noise((300, 440), 90).convert("RGB")
+    def file(img):
+        img.save(out := BytesIO(), "PNG")
+        return out.getvalue()
+    pictures, asked = {"9780000000002": file(noise(1)), "9780000000004": file(noise(2))}, []
+    with db.session() as con:
+        con.execute("DELETE FROM lookup_cache WHERE code LIKE 'newer:%'")
+        con.execute("INSERT INTO lookup_cache VALUES(?,?,?)", (f"newer:{home}:blue", json.dumps([dict(volume=n, released="2999-01-01", title="", isbn=f"978000000000{n}") for n in (4, 5)]), "2999"))
+    monkeypatch.setattr(volumes, "numbers", lambda client, mine, kinds, n: [f"978000000000{n}"])
+    monkeypatch.setattr(main, "better_cover", lambda client, me, isbns, kind: asked.append(isbns[0]) or (pictures.get(isbns[0]), ""))
+    main.real_previews(pause=0)
+    assert asked == ["9780000000002", "9780000000004", "9780000000005"]
+    s = api.get("/api/summary").json()
+    two, (four, five) = s["wants"][0], s["newer"][home]["blue"]
+    assert two["cover"] and four["cover"] and two["cover"] != four["cover"] and "cover" not in five
+    assert (db.COVERS / two["cover"]).is_file()
+    main.real_previews(pause=0)
+    assert len(asked) == 3  # not asked again for some days
+    api.post("/api/items", json={"library_id": home, "title": "Blue, Vol. 2", "series": "Blue", "volume": 2})
+    main.real_previews(pause=0)
+    assert not (db.COVERS / two["cover"]).exists() and (db.COVERS / four["cover"]).is_file()
+    # The same picture as a volume that is here says nothing about this one, and a square one is of an audiobook.
+    with db.session() as con:
+        con.execute("DELETE FROM previews")
+        con.execute("UPDATE items SET cover=? WHERE volume=1", (four["cover"],))
+    pictures["9780000000005"] = file(Image.effect_noise((400, 400), 90).convert("RGB"))
+    main.real_previews(pause=0)
+    assert all("cover" not in v for v in api.get("/api/summary").json()["newer"][home]["blue"])
 
 
 def test_a_series_is_known_by_its_name_edition_and_maker(sites, monkeypatch):

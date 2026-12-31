@@ -82,13 +82,13 @@ Future<void> goShopping(BuildContext context, Library l, String series, int volu
   if (to != null && context.mounted) await visit(context, to, words);
 }
 
-/// One volume that isn't here, with its series' cover.
+/// One volume that isn't here, with its own cover if there is one.
 class _VolumeRow extends StatelessWidget {
-  const _VolumeRow(this.library, this.name, this.volume, this.under, {this.series, this.later, this.end});
+  const _VolumeRow(this.library, this.name, this.volume, this.under, {this.cover = '', this.later, this.end});
   final Library library;
   final String name, under;
   final int volume;
-  final Series? series;
+  final String cover;
   final Later? later;
   final Widget? end;
   @override
@@ -104,7 +104,7 @@ class _VolumeRow extends StatelessWidget {
         ),
         child: Row(
           children: [
-            if (series != null && series!.items.isNotEmpty) Cover(series!.face, width: 40) else const SizedBox(width: 40, height: 56),
+            VolumeCover(cover, width: 40),
             const SizedBox(width: 12),
             Expanded(
               child: Column(
@@ -192,7 +192,7 @@ class ShoppingScreen extends StatelessWidget {
                 s?.name ?? w['series'],
                 v,
                 later != null && !later.out ? 'Comes out ${later.when}' : l.name,
-                series: s,
+                cover: w['cover'] ?? '',
                 later: later,
                 end: state == 'want'
                     ? Row(
@@ -253,7 +253,7 @@ class _ReleasesScreenState extends State<ReleasesScreen> {
   bool _set = false;
 
   String _date(Later v) => v.day == null ? v.when : '${_days[v.day!.weekday - 1]}, ${v.when}';
-  Widget _row(Release r) => _VolumeRow(r.library, r.series.name, r.later.volume, _date(r.later), series: r.series, later: r.later);
+  Widget _row(Release r) => _VolumeRow(r.library, r.series.name, r.later.volume, _date(r.later), cover: r.later.cover, later: r.later);
 
   @override
   Widget build(BuildContext context) {

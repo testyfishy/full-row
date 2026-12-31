@@ -14,5 +14,6 @@ import UserNotifications
 
   func didInitializeImplicitFlutterEngine(_ engineBridge: FlutterImplicitEngineBridge) {
     GeneratedPluginRegistrant.register(with: engineBridge.pluginRegistry)
+    if let messenger = engineBridge.pluginRegistry.registrar(forPlugin: "BarSpot")?.messenger() { BarSpot.register(messenger) }
   }
 }
