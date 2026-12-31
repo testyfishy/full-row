@@ -18,4 +18,4 @@ body:
       label: Barcode or card number, if it is about a lookup
   - type: markdown
     attributes:
-      value: Please leave out your access key and server address.
+      value: Please leave out your server's address, sign-in and API keys, also in screenshots.

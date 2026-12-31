@@ -1,46 +1,18 @@
-# Contributing
+# Ideas, problems and changes
 
-Bug reports, fixes and ideas are welcome. For anything large, open an issue first so we can agree on the approach.
+**Please open an issue, not a pull request.** I read every issue and I'm happy to add features people ask for. Once we agree on a change in an issue, a pull request can follow from it. Pull requests can only be opened by people I have added to the project.
 
-## What this project tries to be
+## What helps
 
-- **Light.** One small container and few dependencies. Prefer a few clear lines to a new package.
-- **Yours.** No accounts, tracking or paid features. Lookups go to public sources or use the person's own keys.
-- **Dependable offline.** Anything that matters in a shop must work with no signal, and nothing done offline may be lost.
+- **Something is wrong:** say what happened, what you expected, and your phone and app version. A barcode or card number helps if it is about a lookup.
+- **An idea:** say what you collect and what you are trying to do.
+- **A fix you have in mind:** describe it in the issue, with a few lines of code if that is easier.
+- **A security problem:** do not open an issue. See [SECURITY.md](SECURITY.md).
 
-## Where things are
+Leave out your server's address, your sign-in and your API keys. Check screenshots for them too.
 
-| Part | What it does |
-| --- | --- |
-| `server/app/main.py` | The API |
-| `server/app/db.py` | Tables, kinds and default libraries |
-| `server/app/lookup.py` | Turns a barcode, card number or title into details |
-| `server/app/codes.py` | One form for every barcode and card number |
-| `server/app/cards.py` | The list of every card, and reading lists from other apps |
-| `server/app/keys.py` | API keys typed into Settings |
-| `server/app/backup.py` | Backups and restore |
-| `server/app/web/index.html` | The web page |
-| `app/lib/state.dart` | The phone's copy of the catalog, sync, and work done offline |
-| `app/lib/reader.dart` | Names a card from the text the camera sees |
-| `app/lib/*.dart` | One file per screen |
+## Your own version
 
-## Running it
+You are welcome to fork this and make it yours, under the [license](LICENSE). [For developers](docs/development.md) explains how the code is laid out.
 
-```sh
-cd server
-pip install -r requirements.txt pytest
-python -m pytest
-API_TOKEN=dev-key-0123456789 DATA_DIR=/tmp/library BACKUP_DIR=/tmp/backups uvicorn app.main:app --reload --port 8080
-```
-
-```sh
-cd app
-flutter analyze && flutter test
-dart format -l 150 lib test
-```
-
-Please add a test for anything you fix. Do not include real cover or card images in the repository.
-
-## License of contributions
-
-Contributions are licensed under the AGPL-3.0, like the rest of the project. You also allow the maintainer to include them in official builds of this app on the App Store and Google Play, whose terms add their own restrictions.
+If code of yours is taken in, it is licensed under the AGPL-3.0 like the rest, and you also allow the maintainer to include it in official builds on the App Store and Google Play, whose terms add their own restrictions.

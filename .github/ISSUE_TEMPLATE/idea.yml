@@ -1,0 +1,19 @@
+name: An idea
+description: Something you would like it to do
+labels: [enhancement]
+body:
+  - type: textarea
+    attributes:
+      label: What would you like to do?
+      description: Say what you collect, and what is missing or awkward today.
+    validations:
+      required: true
+  - type: textarea
+    attributes:
+      label: How could it work?
+  - type: input
+    attributes:
+      label: Does another app do this well?
+  - type: markdown
+    attributes:
+      value: Please leave out your server's address, sign-in and API keys, also in screenshots.

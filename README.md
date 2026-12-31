@@ -139,9 +139,8 @@ git pull && docker compose up -d --build
 
 - Japanese cards
 - Importing from Libib and GAMEYE
-- Lending: who has what, and since when
 
-Ideas and fixes are welcome. Start with [CONTRIBUTING.md](CONTRIBUTING.md).
+Ideas are welcome, as [an issue](https://github.com/testyfishy/personal-library/issues/new/choose). Please don't open pull requests. [Why, and what helps](CONTRIBUTING.md).
 
 ## Thanks
 

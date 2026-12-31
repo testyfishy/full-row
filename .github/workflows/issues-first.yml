@@ -1,0 +1,21 @@
+# Changes start as an issue. A pull request from anyone who hasn't been added to the project is closed with a pointer there.
+# This runs from the main branch and never touches the code in the pull request.
+name: Issues first
+on:
+  pull_request_target:
+    types: [opened, reopened]
+permissions: {}
+jobs:
+  close:
+    if: ${{ !contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.pull_request.author_association) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      pull-requests: write
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          gh pr close "$NUMBER" --comment "Thanks for taking the time. Changes here start as an issue, so this pull request was closed automatically. Please describe the problem or idea in an issue: https://github.com/$GH_REPO/issues/new/choose. If we agree on it there, a pull request can follow. For a security problem, see https://github.com/$GH_REPO/blob/main/SECURITY.md."
