@@ -69,6 +69,7 @@ CREATE TABLE IF NOT EXISTS previews(  -- covers of volumes that aren't here: on 
   library_id TEXT NOT NULL REFERENCES libraries(id) ON DELETE CASCADE, family TEXT NOT NULL, volume INTEGER NOT NULL,
   cover TEXT DEFAULT '', at TEXT NOT NULL, isbn TEXT DEFAULT '', PRIMARY KEY(library_id, family, volume));
 CREATE TABLE IF NOT EXISTS places(name TEXT PRIMARY KEY);
+CREATE TABLE IF NOT EXISTS steam(app INTEGER PRIMARY KEY);  -- games of a Steam library that were added, so that one taken out stays out
 CREATE TABLE IF NOT EXISTS decks(  -- decks bought ready to play, with what is in them. One that was removed stays, so it isn't found again
   library_id TEXT NOT NULL REFERENCES libraries(id) ON DELETE CASCADE, file TEXT NOT NULL, name TEXT NOT NULL, about TEXT DEFAULT '',
   credit TEXT DEFAULT '', cover TEXT DEFAULT '', cards TEXT NOT NULL, gone INTEGER DEFAULT 0, PRIMARY KEY(library_id, file));

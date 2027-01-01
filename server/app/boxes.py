@@ -29,7 +29,7 @@ def _kept(name: str, make) -> dict:
 
 def called(title: str) -> str:
     """A title without what sources write differently: editions in brackets, "The", and punctuation."""
-    t = re.sub(r"\s*[\[(].*", "", html.unescape(title))
+    t = re.sub(r"\s*[\[(].*", "", re.sub(r"\bdot hack\b", ".hack", html.unescape(title), flags=re.I))
     return db.plain(re.sub(r"^(?:the|a|an) |, (?:the|a|an)\b", "", t.strip(), flags=re.I)) or db.plain(title)
 
 

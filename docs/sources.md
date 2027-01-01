@@ -23,5 +23,6 @@
 | [Nintendo Life](https://www.nintendolife.com/guides/every-nintendo-switch-2-game-key-card-release) | Which Switch 2 games are on their card, and which cards are only a key | None |
 | [IGDB](https://www.igdb.com) | Game details, title search, their posters, and when they come out | Your own, free |
 | [TheGamesDB](https://thegamesdb.net) | The boxes of PlayStation 4 and 5, Xbox and Switch 2 games | Your own, free, optional |
+| [Steam](https://steamcommunity.com/dev) | The games in your Steam library, added under PC | Your own, free, optional |
 
 Add keys in the app's Settings or on the web page. They stay on your server in their own file and are not in the backups.

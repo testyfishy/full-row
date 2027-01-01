@@ -7,7 +7,8 @@ import httpx
 from . import db
 
 FILE = db.DATA / "keys.json"
-SERVICES = {"google_books": ["GOOGLE_BOOKS_KEY"], "igdb": ["IGDB_CLIENT_ID", "IGDB_CLIENT_SECRET"], "thegamesdb": ["THEGAMESDB_KEY"]}
+SERVICES = {"google_books": ["GOOGLE_BOOKS_KEY"], "igdb": ["IGDB_CLIENT_ID", "IGDB_CLIENT_SECRET"], "thegamesdb": ["THEGAMESDB_KEY"],
+            "steam": ["STEAM_KEY", "STEAM_PROFILE"]}
 
 
 class Rejected(Exception):
@@ -47,6 +48,14 @@ def verify(service: str, values: dict) -> bool:
                 raise Rejected("Google knows this key, but the Books API isn't turned on for it.")
             if r.status_code in (400, 401):
                 raise Rejected("Google says this key isn't valid.")
+        elif service == "steam":
+            from . import lookup, steam
+            try:
+                with httpx.Client(timeout=20) as client:
+                    steam.owned(client, values["STEAM_KEY"], values["STEAM_PROFILE"])
+            except lookup.SourceBusy:
+                return False
+            return True
         elif service == "thegamesdb":
             r = httpx.get("https://api.thegamesdb.net/v1/Platforms", timeout=12, params={"apikey": values["THEGAMESDB_KEY"]})
             if r.status_code in (400, 401, 403):

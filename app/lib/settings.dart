@@ -23,10 +23,7 @@ class SettingsScreen extends StatelessWidget {
     Widget page(String p) => switch (p) {
       'libraries' => const LibrariesPage(),
       'matches' => const MatchesPage(),
-      final p when p.startsWith('match:') && app.libraries.any((l) => 'match:${l.id}' == p) => CheckPage(
-        app.libraries.firstWhere((l) => 'match:${l.id}' == p),
-        key: ValueKey(p),
-      ),
+      final p when p.startsWith('match:') && app.libraries.any((l) => 'match:${l.id}' == p) => CheckPage(app.libraries.firstWhere((l) => 'match:${l.id}' == p), key: ValueKey(p)),
       'devices' => const DevicesPage(),
       'browsing' => const _Browsing(),
       'moving' => const _Moving(),
@@ -281,18 +278,10 @@ class _Browsing extends StatelessWidget {
       _Switch('Which platform it is for', d['platforms'], (on) => app.setDefault('platforms', on)),
       _Switch('PHY, KEY or DIGI', d['media'], (on) => app.setDefault('media', on)),
       _Switch('What you have of it', d['conditions'], (on) => app.setDefault('conditions', on)),
-      _note(
-        context,
-        'PHY is a disc or cartridge, KEY a game-key card that only unlocks a download, and DIGI a download or a code in a box. +C is a collector’s edition.',
-      ),
+      _note(context, 'PHY is a disc or cartridge, KEY a game-key card that only unlocks a download, and DIGI a download or a code in a box. +C is a collector’s edition.'),
       _sizes(context, false),
       _head(context, 'Sort by'),
-      _oneOf(
-        context,
-        const {'title': 'Series or name', 'creator': 'Author or developer', 'added': 'Newest first'},
-        d['sort'],
-        (v) => app.setDefault('sort', v),
-      ),
+      _oneOf(context, const {'title': 'Series or name', 'creator': 'Author or developer', 'added': 'Newest first'}, d['sort'], (v) => app.setDefault('sort', v)),
       _head(context, 'Start with only'),
       _Switch('Not read or played', statuses.contains('unread'), (on) => flip('unread', on)),
       _Switch('Reading or playing', statuses.contains('in_progress'), (on) => flip('in_progress', on)),
@@ -315,8 +304,7 @@ Widget _sizes(BuildContext context, bool inside) => Column(
   crossAxisAlignment: CrossAxisAlignment.start,
   children: [
     for (final (shape, name) in const [('covers', 'Size of covers'), ('cards', 'Size of cards')])
-      for (final (outer, where)
-          in AppScope.of(context).defaults['folds'] == true ? const [(true, ', outer screen'), (false, ', inner screen')] : const [(null, '')]) ...[
+      for (final (outer, where) in AppScope.of(context).defaults['folds'] == true ? const [(true, ', outer screen'), (false, ', inner screen')] : const [(null, '')]) ...[
         _head(context, '$name$where'),
         Material(
           color: Look.of(context).row,
@@ -354,12 +342,7 @@ class _Moving extends StatelessWidget {
     final homes = {'': 'All libraries', 'scan': 'Scan', for (final l in app.libraries) l.id: l.name};
     return _Page('Preview and navigation', [
       _head(context, 'Preview at the side, on a large screen'),
-      _oneOf(
-        context,
-        const {'series': 'When a series or item is open', 'always': 'Always', 'never': 'Never'},
-        d['pane'],
-        (v) => app.setDefault('pane', v),
-      ),
+      _oneOf(context, const {'series': 'When a series or item is open', 'always': 'Always', 'never': 'Never'}, d['pane'], (v) => app.setDefault('pane', v)),
       _note(context, switch (d['pane']) {
         'always' => 'One tap shows a series in the preview. Tap it again to open it.',
         'never' => 'An item opens on its own page.',
@@ -401,12 +384,8 @@ class _Buying extends StatelessWidget {
     return _Page('Releases and shopping', [
       const Following(),
       _head(context, 'Find what you want at'),
-      for (final MapEntry(:key, :value) in stores.entries)
-        _Switch(value.name, on.contains(key), (yes) => app.setDefault('stores', [...on.where((s) => s != key), if (yes) key])),
-      _note(
-        context,
-        'Touch something you don’t have to see it there. These are plain searches: nobody earns anything from them. Games are searched at Amazon.',
-      ),
+      for (final MapEntry(:key, :value) in stores.entries) _Switch(value.name, on.contains(key), (yes) => app.setDefault('stores', [...on.where((s) => s != key), if (yes) key])),
+      _note(context, 'Touch something you don’t have to see it there. These are plain searches: nobody earns anything from them. Games are searched at Amazon.'),
       _head(context, 'Show releases as'),
       _oneOf(context, const {'list': 'A list', 'month': 'A month'}, d['releases'], (v) => app.setDefault('releases', v)),
       if (app.reminders != null) ...[
@@ -414,9 +393,7 @@ class _Buying extends StatelessWidget {
         _Switch('Notify me the day a volume comes out', d['remind'], (yes) async {
           final messenger = ScaffoldMessenger.of(context);
           if (!await app.remind(yes)) {
-            messenger.showSnackBar(
-              const SnackBar(content: Text('Your phone doesn’t allow it. Turn on notifications for Library in the phone’s settings.')),
-            );
+            messenger.showSnackBar(const SnackBar(content: Text('Your phone doesn’t allow it. Turn on notifications for Library in the phone’s settings.')));
           }
         }),
         if (d['remind'] == true)
@@ -464,11 +441,7 @@ class _Security extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final app = AppScope.of(context);
-    return _Page('Security', [
-      const SizedBox(height: 14),
-      _Row('Devices and password', '', onTap: () => app.go(() => app.page = 'devices'), arrow: true),
-      const LockSwitch(),
-    ]);
+    return _Page('Security', [const SizedBox(height: 14), _Row('Devices and password', '', onTap: () => app.go(() => app.page = 'devices'), arrow: true), const LockSwitch()]);
   }
 }
 
@@ -485,8 +458,7 @@ class _Server extends StatelessWidget {
       if (app.queue.isNotEmpty) _Row('Waiting to send', '${app.queue.length}'),
       _Row(app.syncing ? 'Refreshing' : 'Refresh now', '', onTap: app.sync),
       if (app.error.isNotEmpty) _note(context, app.error),
-      if (app.summary['log'] == true)
-        _note(context, 'Your server keeps a log of errors and misread cards. It stays there and is deleted after 30 days.'),
+      if (app.summary['log'] == true) _note(context, 'Your server keeps a log of errors and misread cards. It stays there and is deleted after 30 days.'),
     ]);
   }
 }
@@ -522,10 +494,7 @@ class _Backups extends StatelessWidget {
       _note(context, 'Your server makes one every night. It keeps daily ones for two weeks, then weekly and monthly ones for a year.'),
       _head(context, 'Spreadsheet'),
       _Row('Export as a spreadsheet', '', onTap: () => _export(context)),
-      _note(
-        context,
-        'A CSV file with everything you own, which opens in Excel, Numbers and Google Sheets. Your server also keeps a fresh one with each backup.',
-      ),
+      _note(context, 'A CSV file with everything you own, which opens in Excel, Numbers and Google Sheets. Your server also keeps a fresh one with each backup.'),
     ]);
   }
 }
@@ -600,6 +569,19 @@ const keyServices = <KeyService>[
     ],
     copy: {'Address': 'https://api.thegamesdb.net/key.php'},
     fields: {'THEGAMESDB_KEY': 'Public key'},
+  ),
+  (
+    id: 'steam',
+    name: 'Steam',
+    use: 'Adds the games in your Steam library under PC, marked as digital, and looks for new ones once a day.',
+    steps: [
+      'Sign in at the address below. Steam gives keys to accounts that have spent at least 5 dollars.',
+      'For the domain name, type localhost. It is never used, but the form wants one.',
+      'Copy the key into the box here, and the address of your Steam profile into the other.',
+      'To stop, remove the key. The games stay until you delete them.',
+    ],
+    copy: {'Address': 'https://steamcommunity.com/dev/apikey'},
+    fields: {'STEAM_KEY': 'Web API key', 'STEAM_PROFILE': 'Address of your profile'},
   ),
 ];
 

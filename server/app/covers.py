@@ -157,6 +157,25 @@ def tile(img: Image.Image, dark=False) -> Image.Image:
     return back
 
 
+def trim(img: Image.Image) -> Image.Image:
+    """A picture without the white bars a shop adds to make it square. Only bars that end in a straight edge go: white that belongs to the cover stays."""
+    gray = img.convert("L")
+    w, h = gray.size
+    for lying in (True, False):
+        if not lying:
+            gray = gray.transpose(Image.Transpose.ROTATE_90)
+        long, across = gray.size[1], gray.size[0]
+        px = gray.resize((60, long), Image.Resampling.BOX).load()
+        white = lambda y: all(px[x, y] >= 247 for x in range(60))
+        first = next((y for y in range(long) if not white(y)), 0)
+        last = next((y for y in range(long - 1, -1, -1) if not white(y)), long - 1)
+        edge = lambda y: sum(px[x, y] < 235 for x in range(60)) >= 54
+        if min(first, long - 1 - last) > long * .05 and last - first > long * .2 and edge(min(first + 2, last)) and edge(max(last - 2, first)):
+            first, last = first + 2, last - 1
+            return img.crop((0, first, w, last) if lying else (w - last, 0, w - first, h))
+    return img
+
+
 CARDS = ((198, 0, 17), (111, 190, 70))  # Nintendo eShop's red, for a game that was never boxed, and Yen Press' green "Cover to come"
 
 

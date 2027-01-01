@@ -27,7 +27,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from PIL import Image, ImageOps
 from pydantic import BaseModel, Field
 
-from . import boxes, backup, cards, codes, covers, db, decks, gear, keys, lists, lookup, problems, sheet, signin, soon, volumes
+from . import boxes, backup, cards, codes, covers, db, decks, gear, keys, lists, lookup, problems, sheet, signin, soon, steam, volumes
 from .gate import Gate
 
 TOKEN = os.environ.get("API_TOKEN", "")
@@ -313,7 +313,7 @@ def fill_blanks(con, item_id: str, details: dict) -> None:
         con.execute(f"UPDATE items SET {','.join(f'{k}=?' for k in new)} WHERE id=?", [*new.values(), item_id])
 
 
-COVER_HOSTS = re.compile(r"(^|\.)(google\.com|penguinrandomhouse\.com|googleusercontent\.com|openlibrary\.org|archive\.org|hachettebookgroup\.com|igdb\.com|gametdb\.com|libretro\.com|thegamesdb\.net|yenpress\.com|ranobedb\.org|staticflickr\.com|scryfall\.io|tcgdex\.net|openbd\.jp|hanmoto\.com|wikimedia\.org)$|^dw9to29mmj727\.cloudfront\.net$")
+COVER_HOSTS = re.compile(r"(^|\.)(google\.com|penguinrandomhouse\.com|googleusercontent\.com|openlibrary\.org|archive\.org|hachettebookgroup\.com|igdb\.com|gametdb\.com|libretro\.com|thegamesdb\.net|yenpress\.com|ranobedb\.org|staticflickr\.com|scryfall\.io|tcgdex\.net|openbd\.jp|steamstatic\.com|hanmoto\.com|wikimedia\.org)$|^dw9to29mmj727\.cloudfront\.net$")
 
 
 MOST_BYTES, MOST_PIXELS = 8_000_000, 16_000_000  # a picture is unpacked in memory, and the container has 256 MB
@@ -368,6 +368,8 @@ def shrink(data: bytes, book=False, corners=None, ratio=1.48, wide="") -> bytes:
             img = covers.tile(img, dark=wide == "logo")
         elif book:
             img = covers.flat(img.convert("RGB"))
+        else:
+            img = covers.trim(img.convert("RGB"))
         img = img.convert("RGB")
         if not wide and covers.stand_in(img):
             raise NoPicture
@@ -1057,7 +1059,8 @@ def game_names(title: str):
     """A game's name, then without what a shop adds to it, which the game list doesn't know."""
     bare = re.sub(r"\s*[\[(][^\])]*[\])]", "", title).strip()
     short = re.sub(r"[\s:,–-]+(?:(?:the|a|digital|day|one|first|launch|limited|special|standard|deluxe|premium|collector['’]?s|steelbook|ultimate|complete|gold|definitive|anniversary|\d+th)\s+)+edition\b.*$", "", bare, flags=re.I)
-    return dict.fromkeys(filter(None, (title, bare, short)))
+    digits = re.sub(r"\b(I{1,3}|IV|VI{0,3}|IX)\b", lambda m: str(("I", "II", "III", "IV", "V", "VI", "VII", "VIII", "IX").index(m[0]) + 1), short)
+    return dict.fromkeys(filter(None, (title, bare, short, digits)))
 
 
 def game_called(client, name: str) -> dict | None:
@@ -1116,9 +1119,17 @@ def tend(item_id: str, client) -> None:
                 con.execute("UPDATE items SET front='', updated_at=? WHERE id=?", (db.now(), item_id))
                 con.commit()
                 drop(con, me["front"])
-    if lib["format"] == "game" and not me["cover"] and keys.status()["igdb"]["on"]:
+    shop = lib["format"] == "game" and me["cover"] and not chosen and lies(me["cover"])  # a shop's photo of all that is in the box
+    if lib["format"] == "game" and (not me["cover"] or shop) and keys.status()["igdb"]["on"]:
         for name in game_names(me["title"]):
             if hit := game_called(client, name):
+                if shop:
+                    try:
+                        keep_cover(item_id, me["cover"], shrink(download(hit["cover_url"], False)))
+                        did.append("cover")
+                    except (NoPicture, httpx.HTTPError, httpx.InvalidURL):
+                        pass
+                    break
                 with db.session() as con:
                     fill_blanks(con, item_id, {**hit, "platform": ""})
                 save_cover(item_id)
@@ -1129,6 +1140,15 @@ def tend(item_id: str, client) -> None:
             con.execute("""INSERT INTO checks(item_id, at, about, saw, cover, fault, did) VALUES(?,?,?,?,?,?,?) ON CONFLICT(item_id) DO UPDATE SET
                            at=excluded.at, about=excluded.about, saw=excluded.saw, cover=excluded.cover, fault=excluded.fault, did=excluded.did""",
                         (item_id, db.now(), about(now), saw, now["cover"], fault, " ".join(did)))
+
+
+def lies(cover: str) -> bool:
+    """Whether a picture is as wide as it is high, or wider. No poster of a game is."""
+    try:
+        w, h = covers.trim(Image.open(db.COVERS / cover).convert("RGB")).size
+    except OSError:
+        return False
+    return h < w * 1.05
 
 
 def sharper(client, cover: str, isbns: list[str]) -> bytes | None:
@@ -1769,7 +1789,7 @@ def catch_up_loop() -> None:
     while True:
         time.sleep(60 if first else 900)
         first = False
-        for job in (catch_up, console_photos, enrich, refresh_cards, spot_decks, set_faces, tend_new, box_all, newer, preview_covers, soon.look):
+        for job in (catch_up, console_photos, enrich, refresh_cards, spot_decks, set_faces, tend_new, box_all, newer, preview_covers, soon.look, steam_now):
             try:
                 job()
             except Exception:  # one failing source must not stop the others
@@ -2231,6 +2251,14 @@ def library_delete(library_id: str, move_to=""):
         return {"libraries": libraries(con)}
 
 
+def steam_now() -> None:
+    try:
+        if steam.look():
+            catch_up()
+    except Exception as e:  # tried again with everything else, and never with the key in the log
+        log.warning("Steam: %s", type(e).__name__)
+
+
 @app.put("/api/keys/{service}")
 def key_save(service: str, values: dict[str, str]):
     """Check a key with its service, then save it. Empty values remove it."""
@@ -2250,6 +2278,8 @@ def key_save(service: str, values: dict[str, str]):
             con.execute("DELETE FROM lookup_cache")
     keys.save(values)
     lookup.forget_session()
+    if service == "steam":
+        threading.Thread(target=steam_now, daemon=True).start()
     return {"checked": checked, "keys": keys.status()}
 
 

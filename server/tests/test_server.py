@@ -1861,3 +1861,81 @@ def test_a_game_to_come_can_be_on_the_list_until_it_is_here(api):
     assert api.get("/api/summary").json()["wants"] == []
     assert api.put("/api/wants", json={**body, "cover": "../../etc"}).status_code == 422
     assert api.get("/api/covers/up-" + "b" * 14 + ".jpg").status_code == 404
+
+
+def test_the_white_bars_of_a_shop_go_and_white_of_the_cover_stays():
+    from PIL import Image
+    from app import covers
+    shop = Image.new("RGB", (480, 480), "white")
+    shop.paste((30, 60, 50), (0, 105, 480, 380))
+    assert abs(covers.trim(shop).height - 272) < 8 and covers.trim(shop).width == 480
+    tall = Image.new("RGB", (480, 480), "white")
+    tall.paste((30, 60, 50), (60, 0, 360, 480))
+    got = covers.trim(tall)
+    assert abs(got.width - 297) < 8 and got.height == 480 and got.getpixel((2, 200)) == got.getpixel((got.width - 3, 200)) == (30, 60, 50)
+    logo = Image.new("RGB", (480, 640), "white")
+    logo.paste((200, 20, 20), (120, 200, 360, 300))
+    assert covers.trim(logo).size == (480, 640)
+
+
+def test_a_photo_of_everything_in_the_box_gives_way_to_the_poster(api, monkeypatch):
+    from io import BytesIO
+    from PIL import Image
+    def picture(size):
+        Image.effect_noise(size, 60).convert("RGB").save(out := BytesIO(), "PNG")
+        return out.getvalue()
+    web = {"https://images.igdb.com/shop.jpg": picture((480, 300)), "https://images.igdb.com/p.jpg": picture((300, 400))}
+    monkeypatch.setattr(main, "download", lambda url, *a: web[url])
+    monkeypatch.setattr(main.boxes, "find", lambda *a, **k: [])
+    monkeypatch.setattr(lookup, "by_title", lambda *a, **k: [])
+    monkeypatch.setattr(main.keys, "status", lambda: {"igdb": {"on": True}})
+    monkeypatch.setattr(lookup, "igdb_search", lambda client, q, exact=False: [dict(title="Gate 1.5 + 2.5", cover_url="https://images.igdb.com/p.jpg")] if q == "Gate 1.5 + 2.5" else [])
+    me = api.post("/api/items", json={"library_id": lib(api, "Video Games"), "title": "Gate I.5 + II.5: SteelBook Edition", "platform": "Nintendo Switch 2"}).json()["id"]
+    was = main.keep_cover(me, "", main.shrink(web["https://images.igdb.com/shop.jpg"]))
+    main.tend(me, None)
+    now = api.get(f"/api/items/{me}").json()["cover"]
+    assert was and now != was and Image.open(main.db.COVERS / now).size == (300, 400)
+    main.tend(me, None)
+    assert api.get(f"/api/items/{me}").json()["cover"] == now
+
+
+def test_dot_hack_is_spelled_two_ways():
+    assert boxes.called(".hack//G.U. Vol. 1: Saitan") == boxes.called("Dot Hack G.U. Vol. 1 - Saitan (Japan)")
+    assert boxes.called(".hack//G.U. Vol. 3: Aruku Youna Hayasa de") == boxes.called("Dot Hack G.U. Vol. 3 - Aruku You na Hayasa de (Japan) (v1.00)")
+
+
+def test_a_steam_library_comes_in_once(api, monkeypatch):
+    import httpx
+    from app import keys, steam
+    home, games = lib(api, "Video Games"), [{"appid": 1, "name": "Quest™"}, {"appid": 2, "name": "Here Already"}, {"appid": 3, "name": "Third"}]
+    def site(request):
+        q = request.url.params
+        if q["key"] != "good":
+            return httpx.Response(403)
+        if "ResolveVanityURL" in request.url.path:
+            return httpx.Response(200, json={"response": {"steamid": "76561197972495328"} if q["vanityurl"] == "someone" else {"success": 42}})
+        assert q["steamid"] == "76561197972495328"
+        return httpx.Response(200, json={"response": {"games": games} if games else {}})
+    real = httpx.Client
+    monkeypatch.setattr(steam.httpx, "Client", lambda **k: real(transport=httpx.MockTransport(site)))
+    saved = {"STEAM_KEY": "good", "STEAM_PROFILE": "https://steamcommunity.com/id/someone/"}
+    monkeypatch.setattr(keys, "get", lambda name: saved.get(name, ""))
+    api.post("/api/items", json={"library_id": home, "title": "Here already", "platform": "PC"})
+    assert steam.look() == 2 and steam.look() == 0
+    mine = {i["title"]: i for i in api.get("/api/sync").json()["items"] if i["platform"] == "PC"}
+    assert set(mine) == {"Quest", "Third", "Here already"} and mine["Quest"]["media"] == "digital"
+    assert api.get(f"/api/items/{mine['Quest']['id']}").json()["copies"][0]["acquired_on"] is None
+    api.delete(f"/api/items/{mine['Third']['id']}")
+    games.append({"appid": 4, "name": "Bought Later"})
+    with main.db.session() as con:
+        con.execute("UPDATE meta SET value='2020-01-01 '||? WHERE key='steam'", (saved["STEAM_PROFILE"],))
+    assert steam.look() == 1  # the one taken out stays out
+    late = next(i for i in api.get("/api/sync").json()["items"] if i["title"] == "Bought Later")
+    assert api.get(f"/api/items/{late['id']}").json()["copies"][0]["acquired_on"]
+    with pytest.raises(keys.Rejected, match="valid"):
+        keys.verify("steam", saved | {"STEAM_KEY": "bad"})
+    with pytest.raises(keys.Rejected, match="profile"):
+        keys.verify("steam", saved | {"STEAM_PROFILE": "nobody"})
+    games.clear()
+    with pytest.raises(keys.Rejected, match="Game details"):
+        keys.verify("steam", saved)
