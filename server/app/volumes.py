@@ -6,6 +6,7 @@ import re
 import time
 import unicodedata
 from datetime import date, datetime, timedelta
+from urllib.parse import quote
 
 import httpx
 
@@ -214,7 +215,7 @@ def _kodansha_series(client, mine: list[dict], pause=0.4) -> tuple[str, list[int
 
 
 def kodansha(client, mine: list[dict], pause=0.4) -> list[dict] | None:
-    """None when it isn't theirs. Only volumes in print count, since some are sold as files alone."""
+    """None when it isn't theirs. A volume sold as a file alone has no day, and says under which numbers not to believe a shop that has it."""
     if not (found := _kodansha_series(client, mine, pause)):
         return None
     out = []
@@ -222,8 +223,9 @@ def kodansha(client, mine: list[dict], pause=0.4) -> list[dict] | None:
         if n > max(i["volume"] for i in mine):
             time.sleep(pause)
             v = _kodansha_volume(client, found[0], n)
-            if v.pop("all") and v["released"]:
-                out.append(v)
+            files = v.pop("all")
+            if files:
+                out.append(v if v["released"] else v | {"files": files})
     return out
 
 
@@ -289,7 +291,7 @@ def wikipedia(client, mine: list[dict]) -> list[dict] | None:
 
 # Everybody else --------------------------------------------------------------------------------------------------------------------
 
-def google(client, mine: list[dict], kinds: list[str], most=40, pause=0.4, after: int | None = None, sure=False, tries=2) -> list[dict]:
+def google(client, mine: list[dict], kinds: list[str], most=40, pause=0.4, after: int | None = None, sure=False, tries=2, never=frozenset()) -> list[dict]:
     """Looks one number at a time, and stops after two in a row that nobody lists. With `sure`, for a series whose publisher was asked and
     didn't name these: only new and coming ones count, since shops also keep volumes sold as files, and ones that were announced and never made."""
     last = max(mine, key=lambda i: i["volume"])
@@ -303,11 +305,12 @@ def google(client, mine: list[dict], kinds: list[str], most=40, pause=0.4, after
     def fits(g: dict, n: int) -> bool:
         maker, kind = house(g["publisher"], g["series"]), kind_of(g)
         return bool(g["volume"] == n and core(g["series"]) in names and bool(BIG.search(f"{g['title']} {g['subtitle']}")) == big
-                    and g["released"] and g["isbn"] and not codes.edition(g["isbn"]) and g["language"] in ("", "en")
+                    and g["released"] and g["isbn"] and g["isbn"] not in never and not codes.edition(g["isbn"]) and g["language"] in ("", "en")
                     and not REPRINTS.search(f"{g['publisher']} {g['title']}") and (not houses or not maker or maker in houses)
                     # Where both exist only one of them says what it is, so a title that doesn't is like the one here only if that doesn't either.
                     and (kind in kinds if kind else g["kind"] in kinds or not own_kind) and g["kind"] != "art_book"
                     and (not sure or g["released"] > (lately if maker else date.today().isoformat())))
+    rank = lambda g: (not house(g["publisher"], g["series"]), g["released"])  # anybody can print a book with that name, so one with a maker goes first
     out, misses, n = [], 0, int(last["volume"]) if after is None else after
     while misses < tries and len(out) < most:
         n += 1
@@ -318,7 +321,7 @@ def google(client, mine: list[dict], kinds: list[str], most=40, pause=0.4, after
         by = [f"{last['series']} Volume {n} {who} {last['publisher']}".strip()] if who or houses else []  # a short name like Aurora is lost without its maker
         for q in dict.fromkeys([*asks, f"{last['series']} Vol. {n}", f"{split_volume(last['title'])[0]} Vol. {n}", *by]):
             for g in lookup.google_feed(client, q):
-                if fits(g, n) and (hit is None or g["released"] < hit["released"]):
+                if fits(g, n) and (hit is None or rank(g) < rank(hit)):
                     hit = g
             time.sleep(pause)
             if hit:
@@ -362,10 +365,11 @@ def later(client, mine: list[dict], kinds: list[str], pause=0.4) -> list[dict]:
             out = wikipedia(client, mine)
         except SourceBusy:
             busy = True
-    out = out or []
+    files = {isbn for v in out or [] for isbn in v.pop("files", ())}
+    out = [v for v in out or [] if v["released"]]
     # Shops know of some volumes before the publisher's own site does.
     try:
-        out += google(client, mine, kinds, pause=pause, after=max((v["volume"] for v in out), default=None), sure=asked)
+        out += google(client, mine, kinds, pause=pause, after=max((v["volume"] for v in out), default=None), sure=asked, never=files)
     except SourceBusy:
         busy = True
     # One nobody lists, before one that is out, is out as well.
@@ -376,3 +380,48 @@ def later(client, mine: list[dict], kinds: list[str], pause=0.4) -> list[dict]:
     if busy:
         raise Partly(out)
     return out
+
+
+# A second look --------------------------------------------------------------------------------------------------------------------
+
+NEWS = "https://cdn.animenewsnetwork.com/encyclopedia/api.xml?manga=~"
+RELEASE = re.compile(r'<release date="([\d-]+)"[^>]*\bean="(\d{13})"[^>]*>([^<]*?)\s*\((GN|Novel) (\d+)\)</release>')
+
+
+def news_network(client, mine: list[dict]) -> list[dict] | None:
+    """What Anime News Network lists after the last volume here, in the same edition. None when it doesn't know these books.
+    Only ever compared with, never shown: they ask for a link wherever their details are."""
+    owned = {(i["isbn"], int(i["volume"])) for i in mine if i.get("isbn")}
+    names = dict.fromkeys(MARK.sub("", BIG.sub("", n)).strip(" ,:()") for i in mine for n in (i["series"], split_volume(i["title"])[0]) if n)
+    for name in list(filter(None, names))[:2]:
+        all_ = [(day, isbn, (family(html.unescape(said)), form), int(n)) for day, isbn, said, form, n in RELEASE.findall(_page(client, NEWS + quote(name)))]
+        same = {edition for _, isbn, edition, n in all_ if (isbn, n) in owned}
+        if same:
+            top = max(i["volume"] for i in mine)
+            return sorted(({"volume": n, "released": day, "isbn": isbn} for day, isbn, edition, n in all_ if edition in same and n > top), key=lambda v: v["volume"])
+        time.sleep(1)  # they ask for no more than one a second
+    return None
+
+
+def second_look(client, mine: list[dict], found: list[dict], before=()) -> dict:
+    """Holds a list against one that had no part in it, and says what doesn't add up: a list that stops early looks just like one that is complete."""
+    settled = (date.today() - timedelta(days=90)).isoformat()  # sources differ for a while about what is new
+    by = "Anime News Network"
+    if (other := news_network(client, mine)) is None:
+        by, other = "Wikipedia", wikipedia(client, mine)
+    out = lambda vs: {v["volume"] for v in vs if v["released"] and v["released"] <= settled}
+    listed = lambda ns: ", ".join(f"{n:g}" for n in sorted(ns))
+    here, doubts, alone = {v["volume"] for v in found}, [], []
+    if other is None:
+        by = ""
+        if not found:
+            doubts.append("nobody knows this series, so nothing says whether there is more")
+    else:
+        if more := out(other) - here:
+            doubts.append(f"{by} also lists {listed(more)}")
+        alone = sorted(out(found) - {v["volume"] for v in other})  # seldom wrong, since that one is often behind
+    if gone := out(before) - here:
+        doubts.append(f"{listed(gone)} was listed before and no longer is")
+    if holes := {v["volume"] for v in found if not v["released"]}:
+        doubts.append(f"nothing is known about {listed(holes)}, only that later ones are out")
+    return {"by": by, "doubts": doubts, "alone": alone}

@@ -70,6 +70,8 @@ Off unless you turn it on. Set `PROBLEM_LOG=on` in `.env` and the app quietly no
 docker compose exec library python -m app.problems
 ```
 
+Under `volumes` it also says, log or no log, which lists of newer volumes another source couldn't confirm. Looked at one and it is right? `python -m app.problems handled <key>` keeps it away until something about it changes.
+
 ## Updating
 
 Update the server first, then the app. Each [release](https://github.com/testyfishy/personal-library/releases) says what changed.

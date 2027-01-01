@@ -1141,6 +1141,47 @@ def test_wikipedia_knows_series_that_shops_forgot(sites, monkeypatch):
         volumes.later(Web(), mine, ["manga"], pause=0)
 
 
+def test_a_book_with_a_maker_goes_before_one_without(sites, monkeypatch):
+    book = lambda who, day, isbn: dict(lookup._book("House Cat, Vol. 2", publisher=who, released=day, cats="Comics", language="en"), isbn=isbn)
+    monkeypatch.setattr(lookup, "google_feed", lambda *a: [book("", "2020-07-27", "9798670065368"), book("VIZ Media LLC", "2020-09-15", "9781974717675")])
+    mine = [dict(title="House Cat, Vol. 1", series="House Cat", volume=1, publisher="VIZ Media LLC", isbn="9781974709403")]
+    assert [v["isbn"] for v in volumes.later(None, mine, ["manga"], pause=0)] == ["9781974717675"]
+
+
+def test_a_list_that_stops_early_is_noticed(api, sites, monkeypatch):
+    """How Kekkaishi stopped at 16 of 35, Drops of God went on to 41 and Zelda showed nothing, without anybody knowing."""
+    sold = lambda n, form="GN", name="Kekkai": f'<release date="2009-01-{n:02d}" href="https://x" ean="97800000000{n:02d}">{name} ({form} {n})</release>'
+    at = volumes.NEWS + "Kekkai"
+    sites[at] = "".join(map(sold, range(1, 6))) + sold(6, "eBook") + sold(7, name="Kekkai [UK]")
+    mine = [dict(title="Kekkai, Vol. 1", series="Kekkai", volume=1, publisher="VIZ", isbn="9780000000001")]
+    v = lambda *ns, day="2009-01-01": [{"volume": n, "released": day, "title": "", "isbn": "x"} for n in ns]
+    look = lambda found, before=(): volumes.second_look(None, mine, found, before)
+    assert look(v(2, 3, 4, 5)) == {"by": "Anime News Network", "doubts": [], "alone": []}
+    assert look(v(2, 3))["doubts"] == ["Anime News Network also lists 4, 5"]
+    assert look(v(2, 3, 4, 5, 6))["alone"] == [6]
+    assert look(v(2, 3, 4, 5) + v(6, day="2999-01-01"))["doubts"] == []  # announced
+    assert look(v(2, 3, 4, 5), v(2, 8))["doubts"] == ["8 was listed before and no longer is"]
+    assert look(v(2, 4, 5) + v(3, day=""))["doubts"] == ["nothing is known about 3, only that later ones are out"]
+    mine[0]["volume"] = 2  # counted differently there, so nothing can be said
+    assert look([]) == {"by": "", "doubts": ["nobody knows this series, so nothing says whether there is more"], "alone": []}
+    home = lib(api, "Manga")
+    made = api.post("/api/items", json={"library_id": home, "title": "Kekkai, Vol. 1", "series": "Kekkai", "volume": 1}).json()
+    with db.session() as con:
+        con.execute("INSERT INTO barcodes(code, item_id) VALUES('9780000000002', ?)", (made["id"],))
+    sites[at] = sites[at].replace('0001"', '0002"', 1)
+    monkeypatch.setattr(volumes, "later", lambda *a, **k: v(2))
+    main.newer(pause=0)
+    told = lambda: [s["doubts"] for s in problems.volume_lists()["in_doubt"] if s["series"] == "Kekkai"]
+    assert told() == [["Anime News Network also lists 3, 4, 5"]]
+    problems.handle(next(s["key"] for s in problems.volume_lists()["in_doubt"] if s["series"] == "Kekkai"))  # seen, and it is right
+    assert told() == []
+    monkeypatch.setattr(volumes, "later", lambda *a, **k: v(2, 3, 4, 5))
+    with db.session() as con:
+        con.execute("UPDATE lookup_cache SET at='2020' WHERE code LIKE 'newer:%:kekkai'")
+    main.newer(pause=0)
+    assert told() == [] and problems.volume_lists()["confirmed"] >= 1
+
+
 def test_an_answer_that_was_cut_short_is_asked_for_again(api, monkeypatch):
     home = lib(api, "Manga")
     api.post("/api/items", json={"library_id": home, "title": "Blue, Vol. 1", "series": "Blue", "volume": 1})
@@ -1180,6 +1221,13 @@ def test_kodansha_knows_when_a_series_has_ended(sites, monkeypatch):
     sites[at + "series/cells/"] = listed(1, 2, 3)
     sites[at + "series/cells/volume-3/"] = volume("01.26.2999", "9798888779880")
     assert volumes.later(None, [own], ["manga"], pause=0) == [{"volume": 3, "released": "2999-01-26", "title": "", "isbn": "9798888779880"}]
+    sites[at + "series/cells/"] = listed(1, 2, 3, 4, 5)
+    for n in (4, 5):  # sold as files so far, which a shop has as if they were books
+        sites[at + f"series/cells/volume-{n}/"] = f"<p>Digital Release 11.24.2026 ISBN 979889830330{n}</p>"
+    soon = datetime.now().date().isoformat()
+    with monkeypatch.context() as m:
+        m.setattr(lookup, "google_feed", lambda *a: [dict(lookup._book(f"Cells {n}", publisher="Kodansha", released=soon, cats="Manga", language="en"), isbn=f"979889830330{n}") for n in (4, 5)])
+        assert [v["volume"] for v in volumes.later(None, [own], ["manga"], pause=0)] == [3]
     def busy(*a):
         raise lookup.SourceBusy("no answer")
     with monkeypatch.context() as m:

@@ -11,6 +11,7 @@
 | [Wikimedia Commons](https://commons.wikimedia.org) | Photos of consoles, free to use, most of them by Evan Amos | None |
 | [Yen Press](https://yenpress.com), [Seven Seas](https://sevenseasentertainment.com) and [Kodansha](https://kodansha.us) | Which volumes of a series are out or announced | None |
 | [Wikipedia](https://en.wikipedia.org) | The same for everybody else's series, mostly older ones that shops have forgotten | None |
+| [Anime News Network](https://www.animenewsnetwork.com/encyclopedia/) | Only to check those lists once a week. What it says is compared and not shown | None |
 | [Penguin Random House](https://www.penguinrandomhouse.com) and Google | Book covers by ISBN | None |
 | [VIZ](https://www.viz.com) and [Hachette](https://www.hachettebookgroup.com) (Yen Press) | Their own books' covers by ISBN | None |
 | [Google Books](https://developers.google.com/books) | Longer descriptions. Books are found without it | Your own, free, optional |

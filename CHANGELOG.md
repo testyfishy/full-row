@@ -5,6 +5,8 @@
 - Older series show all the volumes that came out. Google doesn't know many of them, and the search gave up after two it couldn't find. Your server now also reads Wikipedia's lists, found by the barcode of a volume you own
 - When a source is too busy to answer, your server asks again the next day. Until now it took half an answer for the whole one, and kept it for a week
 - Volumes that are only sold as ebooks, guide books and volumes that were announced and never made no longer count as missing
+- Every week, each series' list is compared with a source that had no part in making it, Anime News Network or else Wikipedia. A list that stops early, loses a volume or that nobody can confirm is noted, for whoever looks after the server
+- Volumes Kodansha sells only as a file no longer count as out when a shop lists them like a book, and a book with a known publisher goes before one without
 - "Vol. 18+1" counts as the one after 18, and series with a very short name are searched for with their author and publisher
 
 ## 1.12.0

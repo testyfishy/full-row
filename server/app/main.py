@@ -1138,13 +1138,28 @@ def newer(most=25, pause=0.4) -> None:
             except volumes.Partly as e:
                 # Keep what is known by now, never less than before, and ask again tomorrow.
                 found, at = e.found, datetime.fromtimestamp(time.time() - 6 * 86400, timezone.utc).isoformat(timespec="seconds")
+            partly = at < db.now()[:10]
             with db.session() as con:
-                before = con.execute("SELECT body FROM lookup_cache WHERE code=?", (k,)).fetchone()
-                if at < db.now()[:10] and before:
-                    found = sorted({v["volume"]: v for v in [*json.loads(before["body"]), *found]}.values(), key=lambda v: v["volume"])
+                row = con.execute("SELECT body FROM lookup_cache WHERE code=?", (k,)).fetchone()
+            before = json.loads(row["body"]) if row else []
+            if partly:
+                found = sorted({v["volume"]: v for v in [*before, *found]}.values(), key=lambda v: v["volume"])
+            try:
+                seen = {"by": "", "alone": [], "doubts": ["a source was too busy to answer"]} if partly else volumes.second_look(client, groups[k], found, before)
+            except lookup.SourceBusy:
+                seen = None  # the last look still stands
+            with db.session() as con:
                 con.execute("INSERT OR REPLACE INTO lookup_cache VALUES(?,?,?)", (k, json.dumps(found), at))
-            if at < db.now()[:10]:
+                if seen:
+                    look_again(con, k, groups[k][0]["series"], seen)
+            if partly:
                 return
+
+
+def look_again(con, k: str, series: str, seen: dict) -> None:
+    """Keeps what a second look said of a series' volumes, with the day a doubt first came up. Read with python -m app.problems."""
+    code, body = k.replace("newer:", "seen:", 1), json.dumps({"series": series, **seen}, ensure_ascii=False)
+    con.execute("INSERT INTO lookup_cache VALUES(?,?,?) ON CONFLICT(code) DO UPDATE SET at=CASE WHEN body=excluded.body THEN at ELSE excluded.at END, body=excluded.body", (code, body, db.now()))
 
 
 _one_preview = threading.Lock()

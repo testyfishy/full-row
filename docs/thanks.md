@@ -19,7 +19,7 @@ Libib, GAMEYE, Cascade and Dex.
 
 ## Lists
 
-Many volume lists come from [Wikipedia](https://en.wikipedia.org), kept up by its volunteers.
+Many volume lists come from [Wikipedia](https://en.wikipedia.org), kept up by its volunteers. They are checked against the encyclopedia of [Anime News Network](https://www.animenewsnetwork.com/encyclopedia/).
 
 ## Pictures
 
