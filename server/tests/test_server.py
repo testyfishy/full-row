@@ -1666,7 +1666,7 @@ def test_a_game_shows_the_box_it_was_sold_in(sites, monkeypatch):
 
 def test_the_english_box_goes_first_and_a_shop_card_is_no_box(monkeypatch):
     from PIL import Image
-    from app import boxes
+    from app import boxes, covers
     have = {"JA/FIRSTA", "US/SECNDB"}
     def get(client, url, missing=()):
         if url.endswith("LANG=EN"):
@@ -1675,11 +1675,13 @@ def test_the_english_box_goes_first_and_a_shop_card_is_no_box(monkeypatch):
     monkeypatch.setattr(lookup, "_picture", get)
     monkeypatch.setattr(boxes, "_lists", {})
     assert next(boxes.find(None, "Two Worlds", "Nintendo Switch"))[0].endswith("/US/SECNDB.jpg")
+    have.remove("US/SECNDB")
+    assert not list(boxes.find(None, "Two Worlds", "Nintendo Switch")) and len(list(boxes.find(None, "Two Worlds", "Nintendo Switch", anywhere=True))) == 1
     card = Image.new("RGB", (160, 260), (198, 0, 17))
     card.paste((90, 220, 220), (20, 80, 140, 150))  # the eShop's card, with a small picture in it
-    assert boxes.stand_in(card)
+    assert covers.stand_in(card)
     card.paste((240, 240, 240), (0, 0, 160, 120))
-    assert not boxes.stand_in(card)
+    assert not covers.stand_in(card)
 
 
 def test_a_game_has_a_box_and_a_poster(api, monkeypatch):

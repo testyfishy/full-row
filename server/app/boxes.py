@@ -7,7 +7,7 @@ from urllib.parse import quote, unquote
 from . import db, keys, lookup
 
 # Each source, and what it calls a console.
-GAMETDB = {"Nintendo Switch": "switch", "Nintendo Switch 2": "switch", "Nintendo 3DS": "3ds", "Nintendo DS": "ds", "Wii U": "wiiu", "Wii": "wii", "GameCube": "wii", "PlayStation 3": "ps3"}
+GAMETDB = {"Nintendo Switch": "switch", "Nintendo 3DS": "3ds", "Nintendo DS": "ds", "Wii U": "wiiu", "Wii": "wii", "GameCube": "wii", "PlayStation 3": "ps3"}
 LIBRETRO = {"PSP": "Sony - PlayStation Portable", "PS Vita": "Sony - PlayStation Vita", "PlayStation": "Sony - PlayStation", "PlayStation 2": "Sony - PlayStation 2", "PlayStation 3": "Sony - PlayStation 3",
             "PlayStation 4": "Sony - PlayStation 4", "Nintendo DS": "Nintendo - Nintendo DS", "Nintendo 3DS": "Nintendo - Nintendo 3DS", "Wii": "Nintendo - Wii", "Wii U": "Nintendo - Wii U",
             "GameCube": "Nintendo - GameCube", "Nintendo 64": "Nintendo - Nintendo 64", "SNES": "Nintendo - Super Nintendo Entertainment System", "NES": "Nintendo - Nintendo Entertainment System",
@@ -37,7 +37,7 @@ def _text(client, url: str) -> str:
     return lookup._picture(client, url, missing=(403,)).decode("utf-8", "replace")
 
 
-def _gametdb(client, title: str, platform: str):
+def _gametdb(client, title: str, platform: str, anywhere=False):
     if not (console := GAMETDB.get(platform)):
         return
     def titles():
@@ -49,24 +49,15 @@ def _gametdb(client, title: str, platform: str):
         return out
     western = lambda n: (not (n[:2] in ("BL", "BC") and n[2] == "U" or len(n) != 9 and n[3:4] == "E"), n)
     numbers = sorted(_kept(console, titles).get(called(title), []), key=western)[:6]
-    for region in ("US", "EN", "JA"):  # a game can have a number for each part of the world, and the box here goes before any other
+    there = lambda url: len(lookup._picture(client, url, missing=(403,))) > 2000
+    for region in ("US", "EN", *(("JA",) if anywhere else ())):  # a game can have a number for each part of the world
         for number in numbers:
-            for size in ("coverHQ", "coverM"):
-                url = f"https://art.gametdb.com/{console}/{size}/{region}/{number}.jpg"
-                if len(lookup._picture(client, url, missing=(403,))) > 2000:
-                    yield url, "GameTDB"
-                    break
+            at = f"https://art.gametdb.com/{console}/{{}}/{region}/{number}.jpg".format
+            if there(at("coverM")):
+                yield at("coverHQ") if there(at("coverHQ")) else at("coverM"), "GameTDB"
 
 
-def stand_in(img) -> bool:
-    """Nintendo eShop's red card, which is put where a game was never boxed: red all around, and little else."""
-    small = img.convert("RGB").resize((40, 60))
-    red = lambda p: p[0] > 170 and p[1] < 45 and p[2] < 45
-    dots = [small.getpixel((x, y)) for x in range(40) for y in range(60)]
-    return sum(map(red, dots)) > 0.55 * len(dots) and all(red(small.getpixel((x, y))) for x in (1, 38) for y in (20, 40, 58))
-
-
-def _libretro(client, title: str, platform: str):
+def _libretro(client, title: str, platform: str, anywhere=False):
     if not (console := LIBRETRO.get(platform)):
         return
     at = f"https://thumbnails.libretro.com/{quote(console)}/Named_Boxarts/"
@@ -80,7 +71,7 @@ def _libretro(client, title: str, platform: str):
         yield at + quote(name), "Libretro"
 
 
-def _thegamesdb(client, title: str, platform: str):
+def _thegamesdb(client, title: str, platform: str, anywhere=False):
     if not (key := keys.get("THEGAMESDB_KEY")):
         return
     ask = lambda path, **more: lookup._get(client, f"https://api.thegamesdb.net/v1{path}", params={"apikey": key, **more}) or {}
@@ -98,7 +89,7 @@ def _thegamesdb(client, title: str, platform: str):
                     yield art["base_url"]["original"] + picture["filename"], "TheGamesDB"
 
 
-def find(client, title: str, platform: str):
-    """(address, whose it is), best first."""
+def find(client, title: str, platform: str, anywhere=False):
+    """(address, whose it is), best first. A Japanese box only when asked for boxes from [anywhere]: the poster in English is closer to the one on the shelf."""
     for source in (_gametdb, _libretro, _thegamesdb):
-        yield from source(client, title, platform)
+        yield from source(client, title, platform, anywhere)

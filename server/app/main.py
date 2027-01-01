@@ -369,6 +369,8 @@ def shrink(data: bytes, book=False, corners=None, ratio=1.48, wide="") -> bytes:
         elif book:
             img = covers.flat(img.convert("RGB"))
         img = img.convert("RGB")
+        if not wide and covers.stand_in(img):
+            raise NoPicture
         img.thumbnail(covers.WIDE if wide else (480, 720))  # enough for the largest size the app draws
         out = BytesIO()
         img.save(out, "WEBP", quality=80)
@@ -577,7 +579,7 @@ def cover_choices(item_id: str, place: str = ""):
     if lib["format"] == "game":
         try:
             with httpx.Client(timeout=20, headers=lookup.UA, follow_redirects=True) as client:
-                sold = [("", url, f"The box, {who}") for url, who in boxes.find(client, me["title"], me["platform"])]
+                sold = [("", url, f"The box, {who}") for url, who in boxes.find(client, me["title"], me["platform"], anywhere=True)]
         except lookup.SourceBusy:
             pass
     others = [f for f in found if not lookup.disagree(me, f) and (me["volume"] is None or f.get("volume") in (None, me["volume"]))][:8]
@@ -1160,8 +1162,7 @@ def box_art(client, me: dict) -> bytes | None:
     for url, source in boxes.find(client, me["title"], me["platform"]):
         try:
             picture = shrink(download(url, False))
-            if not boxes.stand_in(Image.open(BytesIO(picture))):
-                break
+            break
         except (NoPicture, httpx.HTTPError):
             pass
         picture, source = b"", ""
@@ -2280,6 +2281,8 @@ def soon_picture(name: str) -> Path:
                 for url in places():
                     try:
                         img = Image.open(BytesIO(download(url, False)))
+                        if covers.stand_in(img):
+                            continue
                         img.thumbnail((480, 720))
                         soon.PICTURES.mkdir(exist_ok=True)
                         img.convert("RGB").save(path, "JPEG", quality=82)

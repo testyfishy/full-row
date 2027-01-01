@@ -155,3 +155,16 @@ def tile(img: Image.Image, dark=False) -> Image.Image:
     else:
         back.paste(img, at, img)
     return back
+
+
+CARDS = ((198, 0, 17), (111, 190, 70))  # Nintendo eShop's red, for a game that was never boxed, and Yen Press' green "Cover to come"
+
+
+def stand_in(img) -> bool:
+    """A plain card in the place of a cover: one known color all around, and little else."""
+    small = img.convert("RGB").resize((40, 60))
+    for card in CARDS:
+        same = lambda x, y: all(abs(a - b) < 24 for a, b in zip(small.getpixel((x, y)), card))
+        if all(same(x, y) for x in (1, 38) for y in (20, 40, 58)) and sum(same(x, y) for x in range(40) for y in range(60)) > 1200:
+            return True
+    return False
