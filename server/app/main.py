@@ -27,7 +27,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from PIL import Image, ImageOps
 from pydantic import BaseModel, Field
 
-from . import backup, cards, codes, covers, db, decks, gear, keys, lists, lookup, problems, sheet, signin, volumes
+from . import boxes, backup, cards, codes, covers, db, decks, gear, keys, lists, lookup, problems, sheet, signin, volumes
 from .gate import Gate
 
 TOKEN = os.environ.get("API_TOKEN", "")
@@ -110,6 +110,8 @@ class ItemIn(BaseModel):
 
 
 class CopyIn(BaseModel):
+    media: str | None = None  # physical, a key card, or digital
+    collector: bool | None = None
     acquired_on: date | None = None
     completeness: str | None = None
     region: str | None = None
@@ -181,7 +183,7 @@ def tagged(text: str | None) -> list[str]:
 
 def check(body) -> dict:
     data = body.model_dump(exclude_unset=True, mode="json")
-    for key, allowed in (("format", db.FORMATS), ("view", db.VIEWS), ("status", db.STATUSES), ("completeness", db.COMPLETENESS), ("duplicate", db.DUPLICATE)):
+    for key, allowed in (("format", db.FORMATS), ("view", db.VIEWS), ("status", db.STATUSES), ("completeness", db.COMPLETENESS), ("media", db.MEDIA), ("duplicate", db.DUPLICATE)):
         if data.get(key) is not None and data[key] not in allowed:
             raise HTTPException(422, f"{key} must be one of: {', '.join(filter(None, allowed))}")
     for key in ("library_id", "title", "status", "name", "format", "view"):
@@ -311,7 +313,7 @@ def fill_blanks(con, item_id: str, details: dict) -> None:
         con.execute(f"UPDATE items SET {','.join(f'{k}=?' for k in new)} WHERE id=?", [*new.values(), item_id])
 
 
-COVER_HOSTS = re.compile(r"(^|\.)(google\.com|penguinrandomhouse\.com|googleusercontent\.com|openlibrary\.org|archive\.org|hachettebookgroup\.com|igdb\.com|scryfall\.io|tcgdex\.net|openbd\.jp|hanmoto\.com|wikimedia\.org)$|^dw9to29mmj727\.cloudfront\.net$")
+COVER_HOSTS = re.compile(r"(^|\.)(google\.com|penguinrandomhouse\.com|googleusercontent\.com|openlibrary\.org|archive\.org|hachettebookgroup\.com|igdb\.com|gametdb\.com|libretro\.com|thegamesdb\.net|yenpress\.com|staticflickr\.com|scryfall\.io|tcgdex\.net|openbd\.jp|hanmoto\.com|wikimedia\.org)$|^dw9to29mmj727\.cloudfront\.net$")
 
 
 MOST_BYTES, MOST_PIXELS = 8_000_000, 16_000_000  # a picture is unpacked in memory, and the container has 256 MB
@@ -415,7 +417,7 @@ def summary():
             for v in (*wants, *later.get(r["library_id"], {}).get(r["family"], ())):
                 if v["volume"] == r["volume"] and v.get("family", r["family"]) == r["family"] and v.get("library_id", r["library_id"]) == r["library_id"]:
                     v["cover"] = r["cover"]
-        spots, owned = places(con), decks.kept(con)
+        spots, owned, left = places(con), decks.kept(con), con.execute("SELECT count(*) FROM gone").fetchone()[0]
         faces: dict[str, dict] = {}
         for r in con.execute("SELECT * FROM faces WHERE cover<>''"):
             faces.setdefault(r["library_id"], {})[r["family"]] = r["cover"]
@@ -423,7 +425,7 @@ def summary():
         for r in con.execute(CHECKED):
             if doubts(r):
                 look[r["library_id"]] = look.get(r["library_id"], 0) + 1
-    return dict(libraries=[{**x, "count": counts.get(x["id"], 0)} for x in libs], needs_review=review, duplicates=twice, newer=later, unsure=unsure, never=never, look=look, wants=wants, places=spots, decks=owned, faces=faces,
+    return dict(libraries=[{**x, "count": counts.get(x["id"], 0)} for x in libs], needs_review=review, duplicates=twice, newer=later, unsure=unsure, never=never, look=look, wants=wants, places=spots, gone=left, decks=owned, faces=faces,
                 keys=keys.status(), backup=backup.state(), log=problems.ON,
                 backups=[dict(name=f.name, bytes=f.stat().st_size) for f in backup.files()[:10]])
 
@@ -434,7 +436,9 @@ ROW = """id,library_id,title,subtitle,series,volume,creators,publisher,platform,
             (SELECT group_concat(code,' ') FROM barcodes b WHERE b.item_id=items.id) barcodes,
             (SELECT count(*) FROM copies c WHERE c.item_id=items.id) copies,
             (SELECT max(acquired_on) FROM copies c WHERE c.item_id=items.id) acquired_on,
-            (SELECT completeness FROM copies c WHERE c.item_id=items.id ORDER BY acquired_on LIMIT 1) completeness"""
+            (SELECT completeness FROM copies c WHERE c.item_id=items.id ORDER BY acquired_on LIMIT 1) completeness,
+            (SELECT group_concat(DISTINCT media) FROM copies c WHERE c.item_id=items.id) media,
+            (SELECT max(collector) FROM copies c WHERE c.item_id=items.id) collector"""
 SORTS = {"title": "CASE WHEN series='' OR number<>'' THEN title ELSE series END COLLATE NOCASE, volume, title COLLATE NOCASE",
          "added": "acquired_on DESC, created_at DESC", "creator": "creators COLLATE NOCASE, series, volume",
          "finished": "finished_on DESC"}
@@ -494,7 +498,7 @@ def create(body: ItemIn):
     on = data.pop("acquired_on", None)
     with db.session() as con:
         home = library(con, data["library_id"])
-        if home["format"] == "hardware" and "console" in home["sorts"] and not data.get("cover_url"):
+        if home["format"] == "hardware" and "console" in home["sorts"] and not data.get("cover_url") and gear.plainly(data["title"]):
             data["cover_url"] = gear.photo(data["title"], data.get("platform") or "")
         if code and (hit := con.execute("SELECT item_id FROM barcodes WHERE code=?", (code,)).fetchone()):
             raise HTTPException(409, f"That barcode already belongs to an item ({hit['item_id']})")
@@ -569,6 +573,13 @@ def cover_choices(item_id: str):
             pass
     wide = "photo" if lib["format"] == "hardware" else ""
     isbns = [c for c in me["barcodes"] if codes.is_isbn(c)]
+    sold = []
+    if lib["format"] == "game":
+        try:
+            with httpx.Client(timeout=20, headers=lookup.UA, follow_redirects=True) as client:
+                sold = [("", url, f"The box, {who}") for url, who in boxes.find(client, me["title"], me["platform"])]
+        except lookup.SourceBusy:
+            pass
     others = [f for f in found if not lookup.disagree(me, f) and (me["volume"] is None or f.get("volume") in (None, me["volume"]))][:8]
     named = lambda f: ", ".join(filter(None, [f["title"] if lib["format"] == "game" else f["publisher"], (f["released"] or "")[:4]])) or "Another edition"
 
@@ -580,13 +591,13 @@ def cover_choices(item_id: str):
                 urls = [*lookup.isbn_covers(client, isbn), lookup.open_library_cover(isbn)] if isbn else [url]
             for u in urls:
                 try:
-                    out.append((u, name, *looks(download(u, False), wide)))
+                    out.append((u, name, *looks(download(u, bool(wide)), wide)))
                 except (NoPicture, httpx.HTTPError):
                     pass
         except lookup.SourceBusy:
             pass
         return out
-    jobs = [(c, "", "This edition") for c in isbns] + [(f.get("isbn") or "", f.get("cover_url") or "", named(f)) for f in others if f.get("isbn") not in isbns]
+    jobs = [(c, "", "This edition") for c in isbns] + sold + [(f.get("isbn") or "", f.get("cover_url") or "", named(f)) for f in others if f.get("isbn") not in isbns]
     if wide:
         jobs = [("", gear.photo(me["title"], me["platform"]), "Usual photo")]
         try:
@@ -625,7 +636,7 @@ def set_cover(item_id: str, body: CoverIn):
         if body.photo:
             data = base64.b64decode(body.photo, validate=True)
         elif body.url:
-            data = download(body.url, False)
+            data = download(body.url, format_ == "hardware")  # shops photograph every edition, each on its own host
         else:
             data = (db.COVERS / me["cover"]).read_bytes() if me["cover"] else b""
         picture = shrink(data, corners=body.corners, ratio=RATIOS[format_], wide="photo" if format_ == "hardware" else "")
@@ -682,7 +693,76 @@ def erase(con, ids: list[str]) -> None:
     con.executemany("DELETE FROM items WHERE id=?", [(i,) for i in ids])
     con.commit()
     for c in old:
-        if not con.execute("SELECT 1 FROM items WHERE cover=?", (c,)).fetchone():
+        if not con.execute("SELECT 1 FROM items WHERE cover=:c UNION SELECT 1 FROM previews WHERE cover=:c UNION SELECT 1 FROM gone WHERE json_extract(item,'$.cover')=:c", {"c": c}).fetchone():
+            (db.COVERS / c).unlink(missing_ok=True)
+
+
+# What isn't here any more -----------------------------------------------------------------------------------------------------
+
+
+class GoneIn(BaseModel):
+    how: str
+    left_on: date | None = None
+    note: str = Field("", max_length=500)
+
+
+def leave(con, item_id: str, copy_id: str | None, how: str, on=None, note="") -> None:
+    """One copy, or all of them, leaves the collection and stays on record. With the last copy goes the item, so nothing counts it, and it can come back as it was."""
+    if how not in db.LEFT:
+        raise HTTPException(422, f"how must be one of: {', '.join(db.LEFT)}")
+    me = full(con, item_id)
+    going = [c for c in me["copies"] if copy_id in (None, c["id"])]
+    for c in going:
+        con.execute("INSERT INTO gone VALUES(?,?,?,?,?,?,?)", (db.new_id(), json.dumps({k: v for k, v in me.items() if k != "copies"}), json.dumps(c), how, str(on or date.today()), note, db.now()))
+        con.execute("DELETE FROM copies WHERE id=?", (c["id"],))
+    if len(going) == len(me["copies"]):
+        erase(con, [item_id])
+
+
+@app.post("/api/copies/{copy_id}/gone")
+def copy_gone(copy_id: str, body: GoneIn):
+    with db.session() as con:
+        row = con.execute("SELECT item_id FROM copies WHERE id=?", (copy_id,)).fetchone()
+        if not row:
+            raise HTTPException(404, "No such copy")
+        leave(con, row["item_id"], copy_id, body.how, body.left_on, body.note)
+    return {"ok": True}
+
+
+@app.get("/api/gone")
+def gone_list():
+    with db.session() as con:
+        rows = con.execute("SELECT * FROM gone ORDER BY left_on DESC, at DESC").fetchall()
+    return {"gone": [{**dict(r), "item": json.loads(r["item"]), "copy": json.loads(r["copy"])} for r in rows]}
+
+
+@app.post("/api/gone/{gone_id}/back")
+def gone_back(gone_id: str):
+    """It is here again, with everything that was known about it."""
+    with db.session() as con:
+        row = con.execute("SELECT * FROM gone WHERE id=?", (gone_id,)).fetchone()
+        if not row:
+            raise HTTPException(404, "That isn't on the list any more")
+        me, copy = json.loads(row["item"]), json.loads(row["copy"])
+        numbers = me.pop("barcodes")
+        if not con.execute("SELECT 1 FROM items WHERE id=?", (me["id"],)).fetchone():
+            if not con.execute("SELECT 1 FROM libraries WHERE id=?", (me["library_id"],)).fetchone():
+                raise HTTPException(409, "Its library was removed. Make one first, then try again.")
+            have = [r["name"] for r in con.execute("PRAGMA table_info(items)") if r["name"] in me]
+            con.execute(f"INSERT INTO items({','.join(have)}) VALUES({','.join('?' * len(have))})", [me[k] for k in have])
+            con.executemany("INSERT OR IGNORE INTO barcodes VALUES(?,?)", [(n, me["id"]) for n in numbers])
+        add_copy(con, me["id"], copy.pop("acquired_on", None), **{k: v for k, v in copy.items() if k not in ("id", "item_id")})
+        con.execute("DELETE FROM gone WHERE id=?", (gone_id,))
+        return full(con, me["id"])
+
+
+@app.delete("/api/gone/{gone_id}", status_code=204)
+def gone_forget(gone_id: str):
+    with db.session() as con:
+        row = con.execute("SELECT json_extract(item,'$.cover') cover FROM gone WHERE id=?", (gone_id,)).fetchone()
+        con.execute("DELETE FROM gone WHERE id=?", (gone_id,))
+        c = row and row["cover"]
+        if c and not con.execute("SELECT 1 FROM items WHERE cover=:c UNION SELECT 1 FROM gone WHERE json_extract(item,'$.cover')=:c", {"c": c}).fetchone():
             (db.COVERS / c).unlink(missing_ok=True)
 
 
@@ -723,6 +803,10 @@ def copy_delete(copy_id: str):
 def scan(body: ScanIn):
     began = time.monotonic()
     r = look_up(body)
+    if r["result"] in ("found", "added") or r.get("details"):
+        with db.session() as con:
+            if was := con.execute("SELECT how, left_on FROM gone WHERE EXISTS(SELECT 1 FROM json_each(item,'$.barcodes') WHERE value=?) ORDER BY at DESC", (r["code"],)).fetchone():
+                r["gone"] = dict(was)  # it was here before
     d = r.get("details") or r.get("item") or {}
     problems.note("scan", f"{r['result']}: {body.code} {d.get('title', '')}".strip(), {
         "result": r["result"], "code": r["code"], "title": d.get("title", ""), "volume": d.get("volume"), "source": d.get("source", ""), "mine": r.get("similar", ""),
@@ -1000,9 +1084,14 @@ def tend(item_id: str, client) -> None:
                 did += ["details"] if any(full(con, item_id)[k] for k in blanks if k not in ("pages", "description")) else []
     if lib["format"] == "print" and not chosen and not saw:
         picture, fault = better_cover(client, me, isbns, hint(lib))
+        if not picture and not fault:
+            picture = sharper(client, me["cover"], isbns)
         if picture:
             me["cover"] = keep_cover(item_id, me["cover"], picture)
             did.append("cover")
+    if lib["format"] == "game" and not chosen and (picture := box_art(client, me)):
+        me["cover"] = keep_cover(item_id, me["cover"], picture)
+        did.append("cover")
     if lib["format"] == "game" and not me["cover"] and keys.status()["igdb"]["on"]:
         for name in game_names(me["title"]):
             if hit := game_called(client, name):
@@ -1016,6 +1105,55 @@ def tend(item_id: str, client) -> None:
             con.execute("""INSERT INTO checks(item_id, at, about, saw, cover, fault, did) VALUES(?,?,?,?,?,?,?) ON CONFLICT(item_id) DO UPDATE SET
                            at=excluded.at, about=excluded.about, saw=excluded.saw, cover=excluded.cover, fault=excluded.fault, did=excluded.did""",
                         (item_id, db.now(), about(now), saw, now["cover"], fault, " ".join(did)))
+
+
+def sharper(client, cover: str, isbns: list[str]) -> bytes | None:
+    """The same picture, only larger."""
+    try:
+        have = Image.open(db.COVERS / cover).convert("RGB") if cover else None
+    except OSError:
+        return None
+    if not have or have.width >= 440:
+        return None
+    for url in (u for isbn in isbns for u in lookup.publisher_covers(client, isbn)):
+        try:
+            picture = shrink(download(url, False), book=True)
+        except (NoPicture, httpx.HTTPError):
+            continue
+        new = Image.open(BytesIO(picture))
+        if new.width >= have.width * 1.1 and (lookup.fingerprint(new) ^ lookup.fingerprint(have)).bit_count() <= 8:
+            return picture
+    return None
+
+
+def box_art(client, me: dict) -> bytes | None:
+    """The box it was sold in, looked for once, and again when the title, the console or the keys change."""
+    asked = f"{me['title']}|{me['platform']}|{bool(keys.get('THEGAMESDB_KEY'))}"
+    k = f"box:{me['id']}"
+    with db.session() as con:
+        row = con.execute("SELECT body FROM lookup_cache WHERE code=?", (k,)).fetchone()
+    if row and json.loads(row["body"])["asked"] == asked:
+        return None
+    picture, source = None, ""
+    for url, source in boxes.find(client, me["title"], me["platform"]):
+        try:
+            picture = shrink(download(url, False))
+            break
+        except (NoPicture, httpx.HTTPError):
+            source = ""
+    with db.session() as con:
+        con.execute("INSERT OR REPLACE INTO lookup_cache VALUES(?,?,?)", (k, json.dumps({"asked": asked, "from": source}), db.now()))
+    return picture
+
+
+def box_all(most=40) -> None:
+    """Games that were here before boxes were looked for."""
+    with db.session() as con:
+        ids = [r[0] for r in con.execute("""SELECT i.id FROM items i JOIN libraries l ON l.id=i.library_id JOIN checks k ON k.item_id=i.id WHERE l.format='game' AND k.at<>''
+                                            AND NOT EXISTS(SELECT 1 FROM lookup_cache c WHERE c.code='box:'||i.id AND json_extract(c.body,'$.asked')=i.title||'|'||i.platform||'|'||?) LIMIT ?""",
+                                         (str(bool(keys.get("THEGAMESDB_KEY"))), most))]
+    if ids and not _checking:
+        tend_all(ids, pause=1)
 
 
 _checking: dict[str, dict] = {}  # library: how far along
@@ -1259,20 +1397,22 @@ _one_preview = threading.Lock()
 
 
 def preview_covers(most=60, pause=0.5) -> None:
-    """The covers of volumes that aren't here, for the shopping list and the releases. A volume gets its own or none. New ones often have no
-    cover until close to the day, so those are tried again after a few days."""
+    """The covers of volumes that aren't here, for the shopping list and the releases. A volume gets its own or none. Before the day, publishers show
+    nothing, the Japanese cover or one marked as not final, so those are looked at again until it has been out for a while."""
     if not _one_preview.acquire(blocking=False):
         return
     try:
         since = date.fromtimestamp(time.time() - 100 * 86400).isoformat()
-        old = datetime.fromtimestamp(time.time() - 3 * 86400, timezone.utc).isoformat(timespec="seconds")
+        ago = lambda days: datetime.fromtimestamp(time.time() - days * 86400, timezone.utc).isoformat(timespec="seconds")
+        old, week, settled = ago(3), ago(7), ago(60)[:10]
+        out: dict[tuple, str] = {}
         with db.session() as con:
             want = {(w["library_id"], w["family"], w["volume"]): "" for w in wanted(con)}
             for (home, name), found in lists.newer(con).items():
                 for v in found:
                     key = (home, name, v["volume"])
                     if key in want or v["released"] >= since:
-                        want[key] = v["isbn"]
+                        want[key], out[key] = v["isbn"], v["released"]
             groups: dict[tuple, list] = {}
             for r in con.execute("""SELECT i.*, l.sorts, (SELECT code FROM barcodes b WHERE b.item_id=i.id AND code LIKE '97%' LIMIT 1) AS isbn
                                     FROM items i JOIN libraries l ON l.id=i.library_id WHERE l.format='print' AND i.volume IS NOT NULL AND i.holds=''"""):
@@ -1284,7 +1424,12 @@ def preview_covers(most=60, pause=0.5) -> None:
                 name = known[k]["cover"]
                 if name and not con.execute("SELECT 1 FROM items WHERE cover=:n UNION SELECT 1 FROM previews WHERE cover=:n", {"n": name}).fetchone():
                     (db.COVERS / name).unlink(missing_ok=True)
-        due = [k for k in want if k not in gone and groups.get(k[:2]) and (k not in known or not known[k]["cover"] and known[k]["at"] < old)][:most]
+        def waits(k: tuple) -> bool:
+            """Nothing is known yet, its number is new, or what is known may get better."""
+            if (r := known.get(k)) is None or want[k] and r["isbn"] != want[k]:
+                return True
+            return r["at"] < old if not r["cover"] else r["at"] < week and bool(out.get(k)) and out[k] > settled
+        due = sorted((k for k in want if k not in gone and groups.get(k[:2]) and waits(k)), key=lambda k: bool(known.get(k) and known[k]["cover"]))[:most]
         with httpx.Client(timeout=20, headers=lookup.UA, follow_redirects=True) as client:
             for key in due:
                 mine, n, name = groups[key[:2]], key[2], ""
@@ -1302,8 +1447,11 @@ def preview_covers(most=60, pause=0.5) -> None:
                     # A square is an audiobook. The very same picture as another volume's is a stand-in.
                     if 1.2 < img.height / img.width < 1.8 and all((mark ^ lookup.fingerprint(Image.open(db.COVERS / o))).bit_count() > 1 for o in others):
                         name = store(picture)
+                had = known[key]["cover"] if key in known else ""
                 with db.session() as con:
-                    con.execute("INSERT OR REPLACE INTO previews VALUES(?,?,?,?,?)", (*key, name, db.now()))
+                    con.execute("INSERT OR REPLACE INTO previews VALUES(?,?,?,?,?,?)", (*key, name or had, db.now(), want[key]))
+                    if name and had and name != had and not con.execute("SELECT 1 FROM items WHERE cover=:n UNION SELECT 1 FROM previews WHERE cover=:n", {"n": had}).fetchone():
+                        (db.COVERS / had).unlink(missing_ok=True)
                 time.sleep(pause)
     finally:
         _one_preview.release()
@@ -1446,7 +1594,7 @@ def console_photos(most=60, pause=1.0) -> None:
                               AND NOT EXISTS(SELECT 1 FROM lookup_cache c WHERE c.code='photo:'||i.id||i.title) LIMIT ?""", (most,)).fetchall()
         for r in bare:
             con.execute("INSERT OR REPLACE INTO lookup_cache VALUES(?,'null',?)", (f"photo:{r['id']}{r['title']}", db.now()))
-            if "console" in r["sorts"].split() and (url := gear.photo(r["title"], r["platform"])):
+            if "console" in r["sorts"].split() and gear.plainly(r["title"]) and (url := gear.photo(r["title"], r["platform"])):
                 con.execute("UPDATE items SET cover_url=?, updated_at=? WHERE id=?", (url, db.now(), r["id"]))
     for r in bare:
         save_cover(r["id"])
@@ -1596,7 +1744,7 @@ def catch_up_loop() -> None:
     while True:
         time.sleep(60 if first else 900)
         first = False
-        for job in (catch_up, console_photos, enrich, refresh_cards, spot_decks, set_faces, tend_new, newer, preview_covers):
+        for job in (catch_up, console_photos, enrich, refresh_cards, spot_decks, set_faces, tend_new, box_all, newer, preview_covers):
             try:
                 job()
             except Exception:  # one failing source must not stop the others
@@ -1947,6 +2095,11 @@ class ManyIn(BaseModel):
     location: str | None = Field(None, max_length=80)
     tag: list[str] = []
     untag: list[str] = []
+    completeness: str | None = None
+    media: str | None = None
+    collector: bool | None = None
+    gone: str | None = None  # sold, traded, given or lost
+    left_on: date | None = None
     delete: bool = False
 
 
@@ -1958,11 +2111,17 @@ def many(body: ManyIn):
         con.execute("BEGIN IMMEDIATE")
         if "library_id" in data:
             library(con, data["library_id"])
-        whole = body.delete or "library_id" in data or body.location is not None
+        whole = body.delete or body.gone or "library_id" in data or body.location is not None
+        mine = check(CopyIn(**body.model_dump(exclude_none=True, include={"completeness", "media", "collector"})))
         ids = [i for i in (with_boxes(con, body.ids) if whole else body.ids) if con.execute("SELECT 1 FROM items WHERE id=?", (i,)).fetchone()]
         if body.delete:
             erase(con, ids)
+        elif body.gone:
+            for i in ids:
+                leave(con, i, None, body.gone, body.left_on)
         else:
+            for k, v in mine.items():
+                con.executemany(f"UPDATE copies SET {k}=? WHERE item_id=?", [(v, i) for i in ids])
             for i in ids:
                 change(con, i, dict(data))
                 if body.tag or body.untag:

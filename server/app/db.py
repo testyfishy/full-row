@@ -28,6 +28,10 @@ DUPLICATE = ("", "wanted", "accident", "no")
 COMPLETENESS = ("", "loose", "no_manual", "no_box", "complete", "sealed",
                 "mint", "near_mint", "light", "moderate", "heavy", "damaged", "graded")
 
+# A game on a disc or cartridge, a card that only unlocks a download, or the download itself.
+MEDIA = ("", "physical", "key_card", "digital")
+LEFT = ("sold", "traded", "given", "lost")
+
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS libraries(
   id TEXT PRIMARY KEY, name TEXT NOT NULL, format TEXT NOT NULL, icon TEXT DEFAULT '', view TEXT DEFAULT 'list',
@@ -45,9 +49,11 @@ CREATE TABLE IF NOT EXISTS items(
 CREATE TABLE IF NOT EXISTS copies(
   id TEXT PRIMARY KEY, item_id TEXT NOT NULL REFERENCES items(id) ON DELETE CASCADE,
   acquired_on TEXT, completeness TEXT DEFAULT '', region TEXT DEFAULT '',
-  location TEXT DEFAULT '', note TEXT DEFAULT '');
+  location TEXT DEFAULT '', note TEXT DEFAULT '', media TEXT DEFAULT '', collector INTEGER DEFAULT 0);
 CREATE TABLE IF NOT EXISTS barcodes(
   code TEXT PRIMARY KEY, item_id TEXT NOT NULL REFERENCES items(id) ON DELETE CASCADE);
+CREATE TABLE IF NOT EXISTS gone(  -- what was sold, given away or lost: the whole item and its copy as they were, so it can come back
+  id TEXT PRIMARY KEY, item TEXT NOT NULL, copy TEXT NOT NULL, how TEXT NOT NULL, left_on TEXT DEFAULT '', note TEXT DEFAULT '', at TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS lookup_cache(code TEXT PRIMARY KEY, body TEXT NOT NULL, at TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS checks(
   item_id TEXT PRIMARY KEY REFERENCES items(id) ON DELETE CASCADE, at TEXT DEFAULT '', about TEXT DEFAULT '', saw TEXT,
@@ -60,7 +66,7 @@ CREATE TABLE IF NOT EXISTS rulings(  -- what the person says of a series' volume
   PRIMARY KEY(library_id, family));
 CREATE TABLE IF NOT EXISTS previews(  -- covers of volumes that aren't here: on the shopping list, or about to come out
   library_id TEXT NOT NULL REFERENCES libraries(id) ON DELETE CASCADE, family TEXT NOT NULL, volume INTEGER NOT NULL,
-  cover TEXT DEFAULT '', at TEXT NOT NULL, PRIMARY KEY(library_id, family, volume));
+  cover TEXT DEFAULT '', at TEXT NOT NULL, isbn TEXT DEFAULT '', PRIMARY KEY(library_id, family, volume));
 CREATE TABLE IF NOT EXISTS places(name TEXT PRIMARY KEY);
 CREATE TABLE IF NOT EXISTS decks(  -- decks bought ready to play, with what is in them. One that was removed stays, so it isn't found again
   library_id TEXT NOT NULL REFERENCES libraries(id) ON DELETE CASCADE, file TEXT NOT NULL, name TEXT NOT NULL, about TEXT DEFAULT '',
@@ -127,10 +133,10 @@ def init() -> None:
         con.execute("PRAGMA journal_mode=WAL")
         upgrade(con)
         con.executescript(SCHEMA)
-        have = {r["name"] for r in con.execute("PRAGMA table_info(items)")}
-        for column in ("duplicate", "number", "finish", "labels", "box", "holds"):  # added since the first version
-            if column not in have:
-                con.execute(f"ALTER TABLE items ADD COLUMN {column} TEXT DEFAULT ''")
+        for table, column, kind in (*(("items", c, "TEXT DEFAULT ''") for c in ("duplicate", "number", "finish", "labels", "box", "holds")), ("copies", "media", "TEXT DEFAULT ''"),
+                                    ("copies", "collector", "INTEGER DEFAULT 0"), ("previews", "isbn", "TEXT DEFAULT ''")):  # added since the first version
+            if column not in {r["name"] for r in con.execute(f"PRAGMA table_info({table})")}:
+                con.execute(f"ALTER TABLE {table} ADD COLUMN {column} {kind}")
         con.execute(BOXES)
         con.execute("INSERT OR IGNORE INTO meta VALUES('epoch',?)", (new_id(),))
         if not con.execute("SELECT 1 FROM libraries").fetchone():

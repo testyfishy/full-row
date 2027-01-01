@@ -272,18 +272,34 @@ OWN = (("https://dw9to29mmj727.cloudfront.net/products/{}.jpg", ("9781421", "978
 
 
 def publisher_covers(client, isbn: str):
-    """The addresses of a book's cover as its own publisher or distributor shows it."""
+    """The addresses of a book's cover as its own publisher or distributor shows it, the sharpest first."""
+    found = []
+    def see(url: str, got: bytes) -> None:
+        if len(got) > 2000:
+            try:
+                found.append((Image.open(BytesIO(got), formats=("JPEG", "PNG", "WEBP", "GIF")).width, url, got))
+            except Exception:
+                pass  # not a picture
     url = COVERS[0]
     blank = _no_cover.get("publisher") or _no_cover.setdefault("publisher", _picture(client, url.format("9789999999991")))
-    got = _picture(client, url.format(isbn))
-    if len(got) > 2000 and got != blank:  # it answers with a stand-in when it has none
-        yield url.format(isbn)
-    for url, starts, number in OWN:
+    if (got := _picture(client, url.format(isbn))) != blank:  # it answers with a stand-in when it has none
+        see(url.format(isbn), got)
+    from . import volumes  # which looks things up here
+    for find in (*((lambda u=u, number=number: u.format(number(isbn))) for u, starts, number in OWN if isbn.startswith(starts)), lambda: volumes.yen_cover(client, isbn)):
         try:
-            if isbn.startswith(starts) and len(_picture(client, url.format(number(isbn)), missing=(403,))) > 2000:  # VIZ says 403 when it has none
-                yield url.format(number(isbn))
+            if at := find():
+                see(at, _picture(client, at, missing=(403,)))  # VIZ says 403 when it has none
         except SourceBusy:
             pass  # one more to try is a bonus, not a reason to wait
+    found.sort(key=lambda f: -f[0])
+    if found and found[0][0] < 480:  # the original may be at Google, and only the original
+        large = COVERS[1].format(isbn).replace("zoom=1", "zoom=0")
+        try:
+            if _same_but_larger(_picture(client, large), found[0][2]):
+                yield large
+        except SourceBusy:
+            pass
+    yield from (url for _, url, _ in found)
 
 
 def isbn_covers(client, isbn: str):
@@ -320,9 +336,9 @@ def fingerprint(img: Image.Image) -> int:
 def _same_but_larger(large: bytes, small: bytes) -> bool:
     try:
         a, b = (Image.open(BytesIO(d), formats=("JPEG", "PNG", "WEBP", "GIF")) for d in (large, small))
+        a.draft("RGB", (960, 1440))  # an original can be huge, and needn't be unpacked whole
         if a.width * a.height > 16_000_000 or a.width <= b.width or abs(a.height / a.width - b.height / b.width) > .08:
             return False
-        a.draft("RGB", (480, 720))
         return (fingerprint(a) ^ fingerprint(b)).bit_count() <= 8
     except Exception:
         return False

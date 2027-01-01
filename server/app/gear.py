@@ -49,10 +49,33 @@ def photo(title: str, platform="") -> str:
     return next((address(p) for text in (title, platform) for words, p in PHOTOS if words.search(text or "")), "")
 
 
+# Words that say which one of a model it is.
+EDITION = re.compile(r"\b(white|black|red|blue|silver|gold|pink|gr[ae]y|green|purple|yellow|orange|ceramic|pearl|crystal|limited|special|edition|bundle|luigi|zelda|pok[eé]mon|pikachu)\b", re.I)
+
+
+def plainly(title: str) -> bool:
+    """Whether the usual photo of the model will do. A special edition or a color of its own needs its own picture."""
+    return not EDITION.search(title)
+
+
 def more(client, title: str) -> list[tuple[str, str]]:
-    """Other photos of it to choose from: (address, name)."""
-    words = re.sub(r"\s*[\[(].*", "", title)
-    found = lookup._get(client, "https://commons.wikimedia.org/w/api.php", params={
-        "action": "query", "format": "json", "list": "search", "srsearch": f"{words} filetype:bitmap", "srnamespace": 6, "srlimit": 12}) or {}
-    names = [r["title"].removeprefix("File:") for r in (found.get("query") or {}).get("search", [])]
-    return [(address(n), n.rsplit(".", 1)[0].replace("-", " ")[:60]) for n in names if n.lower().endswith((".png", ".jpg", ".jpeg"))]
+    """Photos to choose from, of this very edition where there are any: (address, name). From shops, then from people who let others use theirs."""
+    words = " ".join(re.sub(r"[\[\](){}]", " ", title).split())
+    model = re.sub(r"\s*[\[(].*", "", title)
+    out = []
+    def ask(url: str, **params) -> dict:
+        """One that is busy doesn't keep the others from answering."""
+        try:
+            return lookup._get(client, url, params=params) or {}
+        except lookup.SourceBusy:
+            return {}
+    shops = ask("https://api.upcitemdb.com/prod/trial/search", s=words, match_mode=1, type="product")
+    for item in shops.get("items", [])[:6]:
+        out += [(u.replace("http://", "https://"), item["title"][:60]) for u in item.get("images", [])[:2]]
+    people = ask("https://api.openverse.org/v1/images/", q=words, page_size=8)
+    out += [(p["url"], f"{p['title'] or model} by {p['creator'] or 'someone'}"[:60]) for p in people.get("results", []) if p.get("url")]
+    for name in dict.fromkeys((words, model)):
+        found = ask("https://commons.wikimedia.org/w/api.php", action="query", format="json", list="search", srsearch=f"{name} filetype:bitmap", srnamespace=6, srlimit=8)
+        names = [r["title"].removeprefix("File:") for r in (found.get("query") or {}).get("search", [])]
+        out += [(address(n), n.rsplit(".", 1)[0].replace("-", " ")[:60]) for n in names if n.lower().endswith((".png", ".jpg", ".jpeg"))]
+    return list({u: (u, n) for u, n in reversed(out)}.values())[::-1]

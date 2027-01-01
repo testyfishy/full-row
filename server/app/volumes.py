@@ -106,6 +106,14 @@ def _yen_same(client, isbns: list[str]) -> tuple[dict[int, list[str]], list[int]
     return out, [int(m[3]) for m in mine]
 
 
+def yen_cover(client, isbn: str) -> str:
+    """The address of a cover on Yen Press's own page of the book. It is signed, so it can't be made up."""
+    if not isbn.startswith(("9781975", "9780316", "9780759", "9798855", "97984009")) or not (title := _yen_titles(client).get(isbn)):
+        return ""
+    found = re.search(rf"https://images\.yenpress\.com/imgs/{isbn}[^\"' )]+", _page(client, f"{YEN}/titles/{title}"))
+    return html.unescape(found[0]) if found else ""
+
+
 def yen(client, isbns: list[str], after: float, pause=0.4) -> list[dict] | None:
     """None when none of these are theirs."""
     same = _yen_same(client, isbns)

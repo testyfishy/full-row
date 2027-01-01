@@ -24,7 +24,7 @@ import pytest
 from fastapi.testclient import TestClient
 from PIL import Image
 
-from app import backup, codes, covers, db, decks, gate, gear, keys, lists, lookup, main, problems, signin, volumes
+from app import boxes, backup, codes, covers, db, decks, gate, gear, keys, lists, lookup, main, problems, signin, volumes
 
 KEY = "test-token-0123456789"
 ME = {"username": "Aki", "password": "correct horse battery", "device": "Test phone"}
@@ -1608,3 +1608,113 @@ def test_guides_and_lore_go_with_the_art_books():
         assert lookup.book_kind(title, "Games", publisher) == "art_book", title
     assert lookup.book_kind("The Hitchhiker's Guide to the Galaxy", "Fiction", "Del Rey") == "book"
     assert lookup.book_kind("NieR:Automata World Guide", "Comics & Graphic Novels / Manga", "Dark Horse") == "manga"
+
+
+def test_what_was_sold_leaves_and_can_come_back(api):
+    home = lib(api, "Consoles")
+    made = api.post("/api/items", json={"library_id": home, "title": "Deck [64 GB]", "notes": "bigger drive", "code": "0711719556817", "cover_url": ""}).json()
+    two = api.post(f"/api/items/{made['id']}/copies", json={"completeness": "sealed"}).json()
+    count = lambda: next(x["count"] for x in api.get("/api/summary").json()["libraries"] if x["id"] == home)
+    before = count()
+    assert api.post(f"/api/copies/{two['copies'][0]['id']}/gone", json={"how": "eaten"}).status_code == 422
+    api.post(f"/api/copies/{two['copies'][0]['id']}/gone", json={"how": "sold", "left_on": "2026-12-01"})
+    assert len(api.get(f"/api/items/{made['id']}").json()["copies"]) == 1 and count() == before
+    assert api.post("/api/items/many", json={"ids": [made["id"]], "gone": "given"}).json()["changed"] == 1
+    assert api.get(f"/api/items/{made['id']}").status_code == 404 and count() == before - 1 and api.get("/api/summary").json()["gone"] == 2
+    left = api.get("/api/gone").json()["gone"]
+    assert {g["how"] for g in left} == {"sold", "given"} and left[0]["item"]["title"] == "Deck [64 GB]"
+    seen = api.post("/api/scan", json={"code": "0711719556817", "add": False}).json()
+    assert seen["result"] != "owned"
+    for g in left:
+        back = api.post(f"/api/gone/{g['id']}/back").json()
+    assert back["notes"] == "bigger drive" and back["barcodes"] == ["0711719556817"] and sorted(c["completeness"] for c in back["copies"]) == ["", "sealed"]
+    assert count() == before and api.get("/api/gone").json()["gone"] == [] and api.post(f"/api/gone/{g['id']}/back").status_code == 404
+
+
+def test_what_there_is_of_a_game(api):
+    home = lib(api, "Video Games")
+    ids = [api.post("/api/items", json={"library_id": home, "title": f"Quest {n}", "platform": "Nintendo Switch 2"}).json()["id"] for n in (1, 2)]
+    row = lambda i: next(x for x in api.get("/api/items", params={"library": home, "limit": 1000}).json()["items"] if x["id"] == i)
+    assert row(ids[0])["media"] == "" and not row(ids[0])["collector"]
+    api.post("/api/items/many", json={"ids": ids, "media": "key_card", "completeness": "no_manual"})
+    api.post("/api/items/many", json={"ids": ids[:1], "media": "digital", "collector": True})
+    assert (row(ids[0])["media"], row(ids[0])["collector"], row(ids[0])["completeness"]) == ("digital", 1, "no_manual")
+    assert (row(ids[1])["media"], row(ids[1])["collector"]) == ("key_card", 0)
+    assert api.post("/api/items/many", json={"ids": ids, "media": "stone"}).status_code == 422
+
+
+def test_a_game_shows_the_box_it_was_sold_in(sites, monkeypatch):
+    boxes._lists.clear()
+    jpg = b"x" * 3000
+    web = {"https://www.gametdb.com/switchtdb.txt?LANG=EN": "TITLES\nABCDA = The Legend of Quest: Dawn\nABCDB = Legend of Quest - Dawn".encode(), "https://art.gametdb.com/switch/coverM/EN/ABCDA.jpg": jpg,
+           "https://thumbnails.libretro.com/Sony%20-%20PlayStation%20Portable/Named_Boxarts/": b'<a href="Quest%20(Europe).png"><a href="Quest%20(USA).png"><a href="Quest%202%20(USA).png">'}
+    monkeypatch.setattr(lookup, "_picture", lambda client, url, missing=(): web.get(url, b""))
+    monkeypatch.setattr(boxes.keys, "get", lambda name: "")
+    assert list(boxes.find(None, "Legend of Quest: Dawn [Day One Edition]", "Nintendo Switch")) == [("https://art.gametdb.com/switch/coverM/EN/ABCDA.jpg", "GameTDB")]
+    assert [u.rsplit("/", 1)[1] for u, _ in boxes.find(None, "Quest", "PSP")] == ["Quest%20%28USA%29.png"]
+    assert list(boxes.find(None, "Quest", "PlayStation 5")) == []
+    monkeypatch.setattr(boxes.keys, "get", lambda name: "k")
+    def ask(client, url, params=None, **k):
+        if url.endswith("/Platforms"):
+            return {"data": {"platforms": {"4980": {"name": "Sony Playstation 5"}}}}
+        assert params["filter[platform]"] == "4980" and params["name"] == "Quest"
+        return {"data": {"games": [{"id": 1, "game_title": "Quest II"}, {"id": 2, "game_title": "Quest"}]},
+                "include": {"boxart": {"base_url": {"original": "https://cdn.thegamesdb.net/images/original/"}, "data": {"2": [{"side": "back", "filename": "b.jpg"}, {"side": "front", "filename": "f.jpg"}]}}}}
+    monkeypatch.setattr(lookup, "_get", ask)
+    assert list(boxes.find(None, "Quest [Deluxe]", "PlayStation 5")) == [("https://cdn.thegamesdb.net/images/original/f.jpg", "TheGamesDB")]
+
+
+def test_the_sharpest_of_a_publishers_pictures_comes_first(monkeypatch):
+    from io import BytesIO
+    from PIL import Image
+    def picture(width, color=(200, 30, 30)):
+        img = Image.effect_noise((width, round(width * 1.5)), 90).convert("RGB")
+        img.paste(color, (0, 0, width, width // 2))
+        img.save(out := BytesIO(), "JPEG")
+        return out.getvalue()
+    web = {"https://images.penguinrandomhouse.com/cover/700jpg/9781974771950": picture(267), "https://dw9to29mmj727.cloudfront.net/products/1974771954.jpg": picture(320)}
+    monkeypatch.setattr(lookup, "_picture", lambda client, url, missing=(): web.get(url, b""))
+    monkeypatch.setattr(lookup, "_no_cover", {"publisher": b"none"})
+    monkeypatch.setattr(volumes, "yen_cover", lambda *a: "")
+    assert ["cloudfront" in u for u in lookup.publisher_covers(None, "9781974771950")] == [True, False]
+
+
+def test_a_cover_to_come_is_looked_at_again(api, monkeypatch):
+    from io import BytesIO
+    from PIL import Image
+    home = lib(api, "Manga")
+    api.post("/api/items", json={"library_id": home, "title": "Soon, Vol. 1", "series": "Soon", "volume": 1})
+    later_ = [{"volume": 2, "released": "2999-01-01", "title": "", "isbn": "a"}, {"volume": 3, "released": "2020-01-01", "title": "", "isbn": "b"}]
+    monkeypatch.setattr(lists, "newer", lambda con: {(home, "soon"): later_})
+    shade, asked = [40], []
+    def cover(client, me, isbns, kind=""):
+        asked.append((me["volume"], isbns))
+        img = Image.new("RGB", (400, 600), (shade[0], 90, 200))
+        img.paste((255, 255, shade[0]), (0, 0, shade[0], 300))
+        img.save(out := BytesIO(), "WEBP")
+        return out.getvalue(), ""
+    monkeypatch.setattr(main, "better_cover", cover)
+    with db.session() as con:
+        con.execute("DELETE FROM previews")
+        con.execute("INSERT OR REPLACE INTO wants VALUES(?,?,?,?,?,?)", (home, "soon", 3, "Soon", "want", db.now()))
+    get = lambda: {r["volume"]: r["cover"] for r in db.connect().execute("SELECT * FROM previews WHERE family='soon'")}
+    main.real_previews(pause=0)
+    first = get()
+    assert first[2] and first[3] and len(asked) == 2
+    main.real_previews(pause=0)
+    assert len(asked) == 2
+    with db.session() as con:
+        con.execute("UPDATE previews SET at='2020'")
+    shade[0] = 200
+    main.real_previews(pause=0)
+    assert asked[2:] == [(2.0, ["a"])] and get()[2] != first[2] and get()[3] == first[3]  # one that has been out for long is settled
+    later_[1]["isbn"] = "c"
+    main.real_previews(pause=0)
+    assert asked[3:] == [(3.0, ["c"])]  # its number is known only now
+    with db.session() as con:
+        con.execute("DELETE FROM wants WHERE family='soon'")
+        con.execute("DELETE FROM previews")
+
+
+def test_a_special_edition_never_gets_the_picture_of_the_plain_one():
+    assert gear.plainly("PlayStation 3 System 80GB") and not gear.plainly("PSP-1000 Ceramic White") and not gear.plainly("Nintendo 3DS Silver Mario & Luigi Limited Edition")
