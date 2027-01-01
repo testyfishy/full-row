@@ -195,7 +195,7 @@ class Shell extends StatelessWidget {
                     Expanded(child: body),
                     SideTabs(
                       width: sideWidth,
-                      back: aside ? (room) => BackTab(fits: fits, room: room) : null,
+                      back: aside ? (named) => BackTab(fits: fits, named: named, aside: true) : null,
                     ),
                   ],
                 )
@@ -218,8 +218,8 @@ Iterable<(int, IconData, String)> _shownTabs(BuildContext context) =>
     _tabs.where((t) => t.$1 != 1 || AppScope.of(context).defaults['progress'] == true);
 
 class _Tab extends StatelessWidget {
-  const _Tab(this.index, this.icon, this.label, {this.named = true});
-  final bool named;
+  const _Tab(this.index, this.icon, this.label, {this.named = true, this.aside = false});
+  final bool named, aside;
   final int index;
   final IconData icon;
   final String label;
@@ -246,8 +246,9 @@ class _Tab extends StatelessWidget {
           app.page = '';
           app.tab = index;
         }),
-        child: SizedBox(
+        child: Container(
           width: 84,
+          padding: EdgeInsets.only(right: aside ? SideTabs.inward : 0),
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
@@ -265,9 +266,12 @@ class _Tab extends StatelessWidget {
                 Icon(icon, color: color, size: 26 * by),
               if (named) ...[
                 const SizedBox(height: 3),
-                Text(
-                  label,
-                  style: TextStyle(fontSize: 12 * by, color: index == 3 ? look.accent : color, fontWeight: on ? FontWeight.w600 : FontWeight.w400),
+                FittedBox(
+                  fit: BoxFit.scaleDown,
+                  child: Text(
+                    label,
+                    style: TextStyle(fontSize: 12 * by, color: index == 3 ? look.accent : color, fontWeight: on ? FontWeight.w600 : FontWeight.w400),
+                  ),
                 ),
               ],
             ],
@@ -280,13 +284,12 @@ class _Tab extends StatelessWidget {
 
 /// The way back, with the tabs at the right, where the thumb is. It keeps its place, and is only faint while there is nowhere to go back to.
 class BackTab extends StatelessWidget {
-  const BackTab({super.key, required this.fits, this.room = 58});
-  final bool fits;
-  final double room; // as high as it may be
+  const BackTab({super.key, required this.fits, this.named = true, this.aside = false});
+  final bool fits, named, aside;
   @override
   Widget build(BuildContext context) {
-    final app = AppScope.of(context), look = Look.of(context), high = math.min(58 * app.layout('tabs'), room);
-    final go = app.backOn(fits: fits, split: settingsSplit(context));
+    final app = AppScope.of(context), look = Look.of(context), by = app.layout('tabs');
+    final go = app.backOn(fits: fits, split: settingsSplit(context)), color = go == null ? look.line : look.text;
     return Semantics(
       button: true,
       enabled: go != null,
@@ -295,19 +298,32 @@ class BackTab extends StatelessWidget {
       onTap: go,
       child: InkWell(
         onTap: go,
-        child: SizedBox(
+        child: Container(
           width: 84,
-          height: high,
-          child: Center(
-            child: Container(
-              width: high * .8,
-              height: high * .8,
-              decoration: BoxDecoration(
-                shape: BoxShape.circle,
-                border: Border.all(color: go == null ? look.line : look.accent, width: 1.5),
+          padding: EdgeInsets.only(right: aside ? SideTabs.inward : 0),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Container(
+                width: 46 * by,
+                height: 40 * by,
+                decoration: BoxDecoration(
+                  color: look.text.withValues(alpha: go == null ? .05 : .15),
+                  borderRadius: BorderRadius.circular(10),
+                ),
+                child: Icon(CupertinoIcons.chevron_back, size: 24 * by, color: color),
               ),
-              child: Icon(Icons.arrow_back_ios_new, size: high * .36, color: go == null ? look.line : look.accent),
-            ),
+              if (named) ...[
+                const SizedBox(height: 3),
+                FittedBox(
+                  fit: BoxFit.scaleDown,
+                  child: Text(
+                    'Back',
+                    style: TextStyle(fontSize: 12 * by, color: go == null ? look.line : look.dim),
+                  ),
+                ),
+              ],
+            ],
           ),
         ),
       ),
@@ -320,7 +336,8 @@ class BackTab extends StatelessWidget {
 class SideTabs extends StatelessWidget {
   const SideTabs({super.key, required this.width, this.back});
   final double width;
-  final Widget Function(double room)? back;
+  final Widget Function(bool named)? back;
+  static const inward = 12.0; // Apple's clock and camera sit 6 points nearer the screen than the middle of the strip, and the tabs line up with them
   @override
   Widget build(BuildContext context) {
     final look = Look.of(context), tabs = _shownTabs(context);
@@ -344,12 +361,12 @@ class SideTabs extends StatelessWidget {
             if (back != null)
               Padding(
                 padding: EdgeInsets.only(bottom: named ? (each - label).clamp(0, 14) : 0),
-                child: back!(each),
+                child: back!(named),
               ),
             for (final (i, icon, name) in tabs)
               Padding(
                 padding: EdgeInsets.only(top: named ? (each - label).clamp(0, 20) : 16),
-                child: _Tab(i, icon, name, named: named),
+                child: _Tab(i, icon, name, named: named, aside: true),
               ),
           ],
         ),

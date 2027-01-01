@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:ui' as ui;
 
+import 'package:cupertino_ui/cupertino_ui.dart' show CupertinoIcons;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' show Response;
 import 'package:http/testing.dart';
@@ -1613,6 +1614,14 @@ void main() {
       final back = find.byType(BackTab);
       expect(tester.getCenter(back).dx, greaterThan(size.width * .8));
       expect(tester.getCenter(back).dy, greaterThan(220)); // clear of the clock and the camera
+      final arrow = tester.getCenter(find.byIcon(CupertinoIcons.chevron_back)),
+          scan = tester.getCenter(find.byIcon(CupertinoIcons.barcode_viewfinder));
+      if (pad.right > 0) {
+        expect(arrow.dx, closeTo(size.width - 47.7, 1)); // in line with Apple's clock and camera
+        expect(scan.dx, arrow.dx);
+      } else {
+        expect(arrow.dy, closeTo(scan.dy, 1));
+      }
       await tester.tap(back); // nowhere to go yet
       await tester.pumpAndSettle();
       app.openLibrary(app.libraries.first);
