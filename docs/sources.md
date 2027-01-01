@@ -26,3 +26,15 @@
 | [Steam](https://steamcommunity.com/dev) | The games in your Steam library, added under PC | Your own, free, optional |
 
 Add keys in the app's Settings or on the web page. They stay on your server in their own file and are not in the backups.
+
+## How a game is recognised
+
+A scan, a typed title and the regular check all ask the same place, `server/app/games.py`:
+
+1. The name is compared without accents, punctuation, articles and editions, and with its numbers written one way, so "HD I.5" is "HD 1.5". The other names that IGDB lists for a game count as well.
+2. The console has to be right. Two games of one name, such as a remake and its original, are never mixed up, and a cover that belongs to the other one is replaced.
+3. When it isn't certain, nothing is guessed. The game is listed under **Needs a look** in the Library tab, with the name that comes closest.
+
+Also listed there: a game that is here twice under two editions, and a shop's photo in the place of a cover. What nobody else can know, such as a game you sold or only have as a download, is up to you.
+
+Is a cover still missing after that? It is looked for again every month, because IGDB and GameTDB keep growing.

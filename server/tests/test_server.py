@@ -946,6 +946,13 @@ def test_an_unknown_game_says_what_comes_closest(real_games, api, monkeypatch):
     assert not any("is here too" in w for j in api.get(f"/api/libraries/{home}/check").json()["left"] if j["id"] == a for w in j["why"])
 
 
+def test_without_a_key_it_says_what_is_missing(api, monkeypatch):
+    monkeypatch.setattr(main.keys, "status", lambda: {"igdb": {"on": False}})
+    home = lib(api, "Video Games")
+    api.post("/api/items", json={"library_id": home, "title": "Quest", "platform": "PSP"})
+    assert "IGDB key" in api.get(f"/api/libraries/{home}/check").json()["left"][0]["why"][0]
+
+
 def test_the_cover_of_a_namesake_is_replaced(api, monkeypatch):
     from io import BytesIO
     from PIL import Image

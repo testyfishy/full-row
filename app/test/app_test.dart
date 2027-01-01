@@ -1220,6 +1220,20 @@ void main() {
     expect(find.text('Shopping list'), findsOneWidget);
   });
 
+  testWidgets('what the server is not sure about shows beside the libraries', (tester) async {
+    final app = state();
+    app.summary = {
+      'look': {app.libraries.first.id: 2},
+    };
+    await open(tester, with_: app);
+    app.go(() => app.inside = false);
+    await tester.pumpAndSettle();
+    expect(find.text('Needs a look'), findsOneWidget);
+    await tester.tap(find.text('Needs a look'));
+    await tester.pumpAndSettle();
+    expect(find.text('2 to look at'), findsWidgets);
+  });
+
   testWidgets('a list of volumes that is wrong can be set straight', (tester) async {
     final said = <Map<String, dynamic>>[];
     var ruling = <String, dynamic>{'last': null, 'ended': false, 'never': [], 'own': {}, 'right': []};

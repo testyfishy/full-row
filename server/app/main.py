@@ -985,8 +985,11 @@ def doubts(r, twice: dict[str, str] = {}) -> dict[str, str]:
         elif r["saw"] is None and r["codes"] and not r["box"]:
             out[f"unknown:{r['codes']}"] = "No source knows its barcode"
     if not r["cover"] and not r["front"]:
-        known = r["format"] != "game" or not r["at"] or r["about"] != about(r) or r["saw"] == "" or not keys.status()["igdb"]["on"]
-        out["cover:"] = "It has no cover" if known else "It has no cover, and the list of games doesn’t know this name" + (f". The closest is “{r['saw']}”" if r["saw"] else "")
+        lost = r["format"] == "game" and r["at"] and r["about"] == about(r) and r["saw"] != ""
+        if r["format"] == "game" and not keys.status()["igdb"]["on"]:
+            out["cover:"] = "It has no cover. With a free IGDB key, under Settings, Covers and details, your server finds it"
+        else:
+            out["cover:"] = "It has no cover" if not lost else "It has no cover, and the list of games doesn’t know this name" + (f". The closest is “{r['saw']}”" if r["saw"] else "")
     elif r["fault"] in FAULTS and r["seen"] == r["cover"]:
         out[f"cover:{r['cover']}"] = FAULTS[r["fault"]]
     if r["id"] in twice:

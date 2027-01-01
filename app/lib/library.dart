@@ -270,15 +270,10 @@ class LibrariesView extends StatelessWidget {
         if (app.defaults['duplicates'] == true && app.duplicates.isNotEmpty)
           line(Icons.copy_all_outlined, 'Duplicates', app.duplicates.length, () => app.showDuplicates = true),
         if (app.defaults['lookLine'] == true && unsure > 0)
-          line(
-            Icons.fact_check_outlined,
-            'Needs a look',
-            unsure,
-            () => app.go(() {
-              app.tab = 2;
-              app.page = 'matches';
-            }),
-          ),
+          line(Icons.fact_check_outlined, 'Needs a look', unsure, () {
+            app.tab = 2;
+            app.page = 'matches';
+          }),
         if (app.defaults['goneLine'] == true && app.goneCount > 0) line(Icons.logout, 'No longer here', app.goneCount, () => app.extra = 'gone'),
         if (app.libraries.isEmpty)
           Padding(
