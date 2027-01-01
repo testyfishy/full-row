@@ -6,6 +6,7 @@
 - When a source is too busy to answer, your server asks again the next day. Until now it took half an answer for the whole one, and kept it for a week
 - Volumes that are only sold as ebooks, guide books and volumes that were announced and never made no longer count as missing
 - Every week, each series' list is compared with a source that had no part in making it, Anime News Network or else Wikipedia. A list that stops early, loses a volume or that nobody can confirm is noted, for whoever looks after the server
+- Some Wikipedia pages number a series as in Japan. Their numbers are now held against the title of the English book first
 - Volumes Kodansha sells only as a file no longer count as out when a shop lists them like a book, and a book with a known publisher goes before one without
 - "Vol. 18+1" counts as the one after 18, and series with a very short name are searched for with their author and publisher
 

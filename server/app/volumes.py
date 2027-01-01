@@ -286,7 +286,15 @@ def wikipedia(client, mine: list[dict]) -> list[dict] | None:
                 break  # the next series on the page, or not out in English
             run.append({"volume": v["volume"], "released": v["released"], "title": "", "isbn": v["isbn"]})
         best = rows[k]["volume"], run
-    return None if best is None else [v for v in best[1] if v["volume"] > max(i["volume"] for i in mine)]
+    return None if best is None or _counts_otherwise(client, best[1]) else [v for v in best[1] if v["volume"] > max(i["volume"] for i in mine)]
+
+
+def _counts_otherwise(client, run: list[dict]) -> bool:
+    """Some pages number a series as in Japan and put the English book with that text beside it. The book's own title has the last word."""
+    for v in {v["isbn"]: v for v in (run[:1] + run[-1:])}.values():
+        if any(g["isbn"] == v["isbn"] and g["volume"] not in (None, v["volume"]) for g in lookup.google_feed(client, v["isbn"])):
+            return True
+    return False
 
 
 # Everybody else --------------------------------------------------------------------------------------------------------------------
@@ -422,6 +430,13 @@ def second_look(client, mine: list[dict], found: list[dict], before=()) -> dict:
         alone = sorted(out(found) - {v["volume"] for v in other})  # seldom wrong, since that one is often behind
     if gone := out(before) - here:
         doubts.append(f"{listed(gone)} was listed before and no longer is")
+    today = date.today().isoformat()
+    last = max((v["volume"] for v in found if v["released"] and v["released"] <= today), default=0)
+    if late := {v["volume"] for v in found if v["released"] > today and v["volume"] < last}:
+        doubts.append(f"{listed(late)} is still to come while {last:g} is out")
+    books = [v["isbn"] for v in found if v["isbn"]]
+    if twice := {v["volume"] for v in found if books.count(v["isbn"]) > 1}:
+        doubts.append(f"{listed(twice)} are one and the same book")
     if holes := {v["volume"] for v in found if not v["released"]}:
         doubts.append(f"nothing is known about {listed(holes)}, only that later ones are out")
     return {"by": by, "doubts": doubts, "alone": alone}

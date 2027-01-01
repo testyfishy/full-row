@@ -1136,6 +1136,11 @@ def test_wikipedia_knows_series_that_shops_forgot(sites, monkeypatch):
     page = "".join(row(n, "May 3, 2003", i) for n, i in ((1, "978-1-59116-968-0"), (2, "978-1-59116-968-0"), (3, "978-1-59116-970-3"), (4, "978-1-59116-970-3")))
     assert volumes.later(Web(), mine, ["manga"], pause=0) == []  # two in one, so the next is not their second
     assert volumes.wiki_rows(row(1, "June 10, 2006 (digital)", "978-1-59116-973-4"))[0]["isbn"] == ""
+    # Numbered as in Japan, with every other English book beside it: their third is the fifth here.
+    page = "".join(row(n, f"June 10, {2024 + n}", i) for n, i in ((1, "978-1-59116-968-0"), (2, "978-1-59116-970-3"), (3, "978-1-59116-971-0")))
+    shop = [dict(lookup._book("Kekkai, Vol. 5", publisher="VIZ Media LLC", released="2026", cats="Comics", language="en"), isbn="9781591169710")]
+    monkeypatch.setattr(lookup, "google_feed", lambda client, q: shop if q == "9781591169710" else [])
+    assert volumes.later(Web(), mine, ["manga"], pause=0) == []
     status = 429
     with pytest.raises(volumes.Partly):
         volumes.later(Web(), mine, ["manga"], pause=0)
@@ -1154,7 +1159,7 @@ def test_a_list_that_stops_early_is_noticed(api, sites, monkeypatch):
     at = volumes.NEWS + "Kekkai"
     sites[at] = "".join(map(sold, range(1, 6))) + sold(6, "eBook") + sold(7, name="Kekkai [UK]")
     mine = [dict(title="Kekkai, Vol. 1", series="Kekkai", volume=1, publisher="VIZ", isbn="9780000000001")]
-    v = lambda *ns, day="2009-01-01": [{"volume": n, "released": day, "title": "", "isbn": "x"} for n in ns]
+    v = lambda *ns, day="2009-01-01": [{"volume": n, "released": day, "title": "", "isbn": str(n)} for n in ns]
     look = lambda found, before=(): volumes.second_look(None, mine, found, before)
     assert look(v(2, 3, 4, 5)) == {"by": "Anime News Network", "doubts": [], "alone": []}
     assert look(v(2, 3))["doubts"] == ["Anime News Network also lists 4, 5"]
@@ -1162,6 +1167,8 @@ def test_a_list_that_stops_early_is_noticed(api, sites, monkeypatch):
     assert look(v(2, 3, 4, 5) + v(6, day="2999-01-01"))["doubts"] == []  # announced
     assert look(v(2, 3, 4, 5), v(2, 8))["doubts"] == ["8 was listed before and no longer is"]
     assert look(v(2, 4, 5) + v(3, day=""))["doubts"] == ["nothing is known about 3, only that later ones are out"]
+    same = [{"volume": n, "released": day, "title": "", "isbn": isbn} for n, day, isbn in ((2, "2009-01-01", "a"), (3, "2999-01-01", "b"), (4, "2009-01-01", "c"), (5, "2009-01-01", "b"))]
+    assert look(same)["doubts"] == ["3 is still to come while 5 is out", "3, 5 are one and the same book"]
     mine[0]["volume"] = 2  # counted differently there, so nothing can be said
     assert look([]) == {"by": "", "doubts": ["nobody knows this series, so nothing says whether there is more"], "alone": []}
     home = lib(api, "Manga")
