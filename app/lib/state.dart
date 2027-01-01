@@ -478,7 +478,9 @@ class AppState extends ChangeNotifier {
         }
       }
     }
-    int order(Release a, Release b) => a.later.released.compareTo(b.later.released);
+    // What only has a year or a month comes after the days in it.
+    String by(Release r) => r.later.released.padRight(10, '~');
+    int order(Release a, Release b) => by(a).compareTo(by(b));
     all.sort(order);
     final since = isoDate(DateTime.now().subtract(const Duration(days: 92)));
     return (

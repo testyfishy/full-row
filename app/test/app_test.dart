@@ -1338,11 +1338,12 @@ void main() {
       'frieren': [
         {'volume': 6, 'released': isoDate(now.subtract(const Duration(days: 20))), 'title': '', 'isbn': ''},
         {'volume': 7, 'released': isoDate(next), 'title': '', 'isbn': ''},
+        {'volume': 9, 'released': '2999', 'title': '', 'isbn': ''},
         {'volume': 8, 'released': '2999-03', 'title': '', 'isbn': ''},
       ],
     };
     final (:coming, :lately, unsure: _) = app.releases;
-    expect([...coming, ...lately].map((r) => r.later.volume), [7, 8, 6]);
+    expect([...coming, ...lately].map((r) => r.later.volume), [7, 8, 9, 6]);
     app.go(() => app.extra = 'releases');
     await tester.pumpAndSettle();
     expect(find.text('March 2999'), findsOneWidget);
@@ -1367,7 +1368,10 @@ void main() {
       'cover': 'up-${'a' * 14}.jpg', 'url': 'https://example.com', 'source': source, 'publisher': '', 'isbn': '',
     };
     app.libraries = [
-      Library({...app.libraries.first.json, 'sorts': ['manga']}),
+      Library({
+        ...app.libraries.first.json,
+        'sorts': ['manga'],
+      }),
       ...app.libraries.skip(1),
       lib('g', 'Games', 'game', 'covers'),
     ];

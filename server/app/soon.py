@@ -110,7 +110,7 @@ def news(client) -> list[dict]:
     out = []
     for id_, name, who, day in ANN_ROW.findall(_get(client, "https://www.animenewsnetwork.com/encyclopedia/releases.php").text):
         name = _words(name)
-        if m := re.search(r"\s*(?:- \[[^\]]*\] )?\((GN|Novel)(?: (\d+)(?:-\d+)?(?: of \d+)?)?\)$", name):
+        if m := re.search(r"\s*(?:(?:- )?\[[^\]]*\] )?\((GN|Novel)(?: (\d+(?:-\d+)?)(?: of \d+)?)?\)$", name):
             out.append(_book("manga" if m[1] == "GN" else "light_novel", name[:m.start()] + (f", Vol. {m[2]}" if m[2] else ""), day, "Anime News Network",
                              f"https://www.animenewsnetwork.com/encyclopedia/releases.php?id={id_}", publisher=_words(who)))
     return out
@@ -270,6 +270,8 @@ def look_games(client, platform: str) -> None:
         for i in found:
             if c := known.pop(name_of(i["title"]), None):
                 i |= {"media": c["media"], "url": c["url"], "source": "IGDB, Nintendo Life"}
+                if len(c["released"]) > len(i["released"]):  # a quarter says more than a year
+                    i |= {"released": c["released"], "human": c["human"]}
         today = (date.today() - timedelta(92)).isoformat()
         found += [{"kind": "game", "volume": 0, "isbn": "", "platform": platform, "cover": "", "hypes": 0, "source": "Nintendo Life", **c}
                   for c in known.values() if c["released"] >= today[:len(c["released"])] and c["released"]]
