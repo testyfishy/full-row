@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 import 'box.dart';
 import 'cover.dart';
 import 'detail.dart';
+import 'hold.dart';
 import 'main.dart';
 import 'match.dart';
 import 'model.dart';
@@ -145,6 +146,7 @@ class _CheckPageState extends State<CheckPage> {
                 if (l.isPrint && !item.inBox) ('box', Icons.inventory_2_outlined, 'It is a box set'),
                 if (!l.isCard) ('match', Icons.search, 'Find the right match'),
                 ('edit', Icons.edit_outlined, 'Edit details'),
+                ('gone', Icons.remove_circle_outline, 'I don’t have this'),
                 if (!fixed) ('fine', Icons.check, 'It is right as it is'),
               ])
                 ListTile(
@@ -161,6 +163,8 @@ class _CheckPageState extends State<CheckPage> {
     switch (what) {
       case 'fine':
         await settle(() => state.call('POST', '/api/items/${item.id}/fine'));
+      case 'gone':
+        if (await sureToDelete(context, [item]) && mounted) await settle(() => state.remove(item.id));
       case 'cover':
         await changeCover(context, state, item);
         if (mounted) await ask();

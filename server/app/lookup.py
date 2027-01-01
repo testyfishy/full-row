@@ -411,9 +411,9 @@ def igdb(client, what: str, ask: str) -> list[dict]:
 
 
 def igdb_search(client, title: str, platform="", exact=False) -> list[dict]:
-    """Games by name, likeliest first. A search for a popular game can come back full of its extras; `exact` finds the game itself."""
+    """Games by name, likeliest first. A search for a popular game can come back full of its extras, and doesn't always know its other names; `exact` finds the game itself by any of them."""
     q = title.replace("\\", "").replace('"', "")
-    found = igdb(client, "games", (f'where name ~ "{q}"; ' if exact else f'search "{q}"; ') + 'limit 10; fields name,summary,first_release_date,cover.image_id,'
+    found = igdb(client, "games", (f'where name ~ "{q}" | alternative_names.name ~ "{q}"; ' if exact else f'search "{q}"; ') + 'limit 20; fields name,alternative_names.name,summary,first_release_date,cover.image_id,'
                  "platforms.name,involved_companies.company.name,involved_companies.publisher,involved_companies.developer;")
     out = []
     for g in found:
@@ -426,7 +426,7 @@ def igdb_search(client, title: str, platform="", exact=False) -> list[dict]:
             released=time.strftime("%Y-%m-%d", time.gmtime(g["first_release_date"])) if g.get("first_release_date") else "",
             pages=None, description=g.get("summary", ""), language="",
             cover_url=f"https://images.igdb.com/igdb/image/upload/t_cover_big_2x/{g['cover']['image_id']}.jpg" if g.get("cover") else "",
-            platform=platform or (names[0] if len(names) == 1 else ""), platforms=names, source="IGDB"))
+            platform=platform or (names[0] if len(names) == 1 else ""), platforms=names, names=[a["name"] for a in g.get("alternative_names", [])], source="IGDB"))
     return out
 
 
@@ -573,9 +573,10 @@ def by_code(con, code: str, hint="") -> tuple[dict | None, bool]:
                 pass
         if found and found["kind"] == "game":
             try:
-                match = next(iter(igdb_search(client, found["title"], found["platform"])), None)
-                if match and match["title"].lower()[:8] == found["title"].lower()[:8]:
-                    found = {**found, **{k: v for k, v in match.items() if v and k != "platforms"}}
+                from . import games
+                match, _ = games.find(client, found["title"], found["platform"])
+                if match:
+                    found = {**found, **{k: v for k, v in match.items() if v and k not in ("platforms", "platform", "names")}, "title": games.with_edition(match["title"], found["title"])}
             except SourceBusy:
                 pass
     if not busy:  # a firm 'no match' is noted too, so the catch-up loop skips it
@@ -593,7 +594,8 @@ def by_title(con, q: str, kind="") -> list[dict]:
         if kind == "game":
             if not keys.get("IGDB_CLIENT_ID"):
                 raise SourceBusy("Game search needs an IGDB key. Add one in Settings, or add this as typed.")
-            return igdb_search(client, q)
+            found = igdb_search(client, q)
+            return found or igdb_search(client, q, exact=True)
         try:
             found = google(client, q, kind)
         except SourceBusy:

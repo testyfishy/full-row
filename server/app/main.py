@@ -27,7 +27,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from PIL import Image, ImageOps
 from pydantic import BaseModel, Field
 
-from . import boxes, backup, cards, codes, covers, db, decks, gear, keys, lists, lookup, problems, sheet, signin, soon, steam, volumes
+from . import boxes, backup, cards, codes, covers, db, decks, games, gear, keys, lists, lookup, problems, sheet, signin, soon, steam, volumes
 from .gate import Gate
 
 TOKEN = os.environ.get("API_TOKEN", "")
@@ -426,8 +426,9 @@ def summary():
         for r in con.execute("SELECT * FROM faces WHERE cover<>''"):
             faces.setdefault(r["library_id"], {})[r["family"]] = r["cover"]
         look: dict[str, int] = {}
+        pairs = twins(con)
         for r in con.execute(CHECKED):
-            if doubts(r):
+            if doubts(r, pairs):
                 look[r["library_id"]] = look.get(r["library_id"], 0) + 1
     return dict(libraries=[{**x, "count": counts.get(x["id"], 0)} for x in libs], needs_review=review, duplicates=twice, newer=later, unsure=unsure, never=never, look=look, wants=wants, places=spots, gone=left, decks=owned, faces=faces,
                 keys=keys.status(), backup=backup.state(), log=problems.ON,
@@ -953,14 +954,22 @@ def link_barcode(item_id: str, body: CodeIn):
 CHECKED = """SELECT i.id, i.library_id, i.title, i.volume, i.cover, i.front, i.needs_review, i.box, i.holds, l.format, c.at, c.about, c.saw, c.cover AS seen, c.fault, c.did, c.fine,
              (SELECT group_concat(code,' ') FROM barcodes b WHERE b.item_id=i.id) AS codes
              FROM items i JOIN libraries l ON l.id=i.library_id LEFT JOIN checks c ON c.item_id=i.id"""
-FAULTS = {"page": "The cover looks like a page from inside", "small": "The cover is small and blurry"}
+FAULTS = {"shop": "The picture is a shop’s photo of it, not the cover", "page": "The cover looks like a page from inside", "small": "The cover is small and blurry"}
 
 
 def about(r) -> str:
     return f"{r['title']}|{r['volume']}|{r['codes'] or ''}"
 
 
-def doubts(r) -> dict[str, str]:
+def twins(con) -> dict[str, str]:
+    """Games that are here twice for one console, under names that differ in the edition alone. Lists from other apps are full of them."""
+    groups: dict[tuple, list] = {}
+    for r in con.execute("SELECT i.id, i.title, i.library_id, i.platform FROM items i JOIN libraries l ON l.id=i.library_id WHERE l.format='game' AND i.duplicate='' AND i.needs_review=0"):
+        groups.setdefault((r["library_id"], r["platform"], games.key(games.names(r["title"])[-1])), []).append(r)
+    return {r["id"]: next(o["title"] for o in g if o["id"] != r["id"]) for g in groups.values() if len({db.plain(r["title"]) for r in g}) > 1 for r in g}
+
+
+def doubts(r, twice: dict[str, str] = {}) -> dict[str, str]:
     """What still needs a person to look at it, in words, under a key that only stays the same as long as the thing itself does.
     So a yes to "it is right as it is" lasts until the cover or the barcode changes."""
     out = {}
@@ -976,9 +985,12 @@ def doubts(r) -> dict[str, str]:
         elif r["saw"] is None and r["codes"] and not r["box"]:
             out[f"unknown:{r['codes']}"] = "No source knows its barcode"
     if not r["cover"] and not r["front"]:
-        out["cover:"] = "It has no cover"
+        known = r["format"] != "game" or not r["at"] or r["about"] != about(r) or r["saw"] == "" or not keys.status()["igdb"]["on"]
+        out["cover:"] = "It has no cover" if known else "It has no cover, and the list of games doesn’t know this name" + (f". The closest is “{r['saw']}”" if r["saw"] else "")
     elif r["fault"] in FAULTS and r["seen"] == r["cover"]:
         out[f"cover:{r['cover']}"] = FAULTS[r["fault"]]
+    if r["id"] in twice:
+        out[f"twin:{twice[r['id']]}"] = f"“{twice[r['id']]}” is here too, for the same console. Do you have both?"
     fine = (r["fine"] or "").split("\n")
     return {k: v for k, v in out.items() if k not in fine}
 
@@ -1055,25 +1067,6 @@ def better_cover(client, me: dict, isbns: list[str], kind="") -> tuple[bytes | N
     return None, wrong
 
 
-def game_names(title: str):
-    """A game's name, then without what a shop adds to it, which the game list doesn't know."""
-    bare = re.sub(r"\s*[\[(][^\])]*[\])]", "", title).strip()
-    short = re.sub(r"[\s:,–-]+(?:(?:the|a|digital|day|one|first|launch|limited|special|standard|deluxe|premium|collector['’]?s|steelbook|ultimate|complete|gold|definitive|anniversary|\d+th)\s+)+edition\b.*$", "", bare, flags=re.I)
-    digits = re.sub(r"\b(I{1,3}|IV|VI{0,3}|IX)\b", lambda m: str(("I", "II", "III", "IV", "V", "VI", "VII", "VIII", "IX").index(m[0]) + 1), short)
-    return dict.fromkeys(filter(None, (title, bare, short, digits)))
-
-
-def game_called(client, name: str) -> dict | None:
-    """The game with this name, whatever its accents and articles. A name cut short will do when only one game starts with it."""
-    key = lambda t: db.plain(re.sub(r"\bthe\b", "", "".join(c for c in unicodedata.normalize("NFKD", t) if not unicodedata.combining(c)), flags=re.I))
-    found = lookup.igdb_search(client, name)
-    if hit := next((g for g in found if key(g["title"]) == key(name)), None):
-        return hit
-    if len(found) == 1 and len(key(name)) > 12 and key(found[0]["title"]).startswith(key(name)):
-        return found[0]
-    return next(iter(lookup.igdb_search(client, name, exact=True)), None)
-
-
 def tend(item_id: str, client) -> None:
     """Check one item against the sources. What is certain is put right: blanks, and a missing or unusable cover. The rest is noted for the person."""
     with db.session() as con:
@@ -1110,36 +1103,46 @@ def tend(item_id: str, client) -> None:
         if picture:
             me["cover"] = keep_cover(item_id, me["cover"], picture)
             did.append("cover")
-    if lib["format"] == "game" and not both and f"front:{me['front']}" not in fine and (picture := box_art(client, me)) is not None:
-        if picture:
+    if lib["format"] == "game":
+        box, other = (False, False) if both or f"front:{me['front']}" in fine else box_due(me)
+        shop = bool(me["cover"]) and not chosen and lies(me["cover"])  # a shop's photo of all that is in the box
+        game = None
+        if (not me["cover"] or shop or box) and keys.status()["igdb"]["on"]:
+            game, near = games.find(client, me["title"], me["platform"])
+            saw = "" if game else near or None
+        if game:
+            with db.session() as con:
+                fill_blanks(con, item_id, {k: v for k, v in game.items() if k != "platform"})
+            if shop or not me["cover"] or not chosen and of_another(client, me["cover"], game.get("namesakes") or []):
+                try:
+                    me["cover"] = keep_cover(item_id, me["cover"], shrink(download(game["cover_url"], False)))
+                    shop = False
+                    did.append("cover")
+                except (NoPicture, httpx.HTTPError, httpx.InvalidURL):
+                    pass
+        if box and (picture := box_art(client, me, [game["title"], *game["names"]] if game else ())):
             keep_cover(item_id, me["front"], picture, "front")
             did.append("cover")
-        elif me["front"]:  # it is another game now, and nobody has the box of this one
+        elif box and other and me["front"]:  # it is another game now, and nobody has the box of this one
             with db.session() as con:
                 con.execute("UPDATE items SET front='', updated_at=? WHERE id=?", (db.now(), item_id))
                 con.commit()
                 drop(con, me["front"])
-    shop = lib["format"] == "game" and me["cover"] and not chosen and lies(me["cover"])  # a shop's photo of all that is in the box
-    if lib["format"] == "game" and (not me["cover"] or shop) and keys.status()["igdb"]["on"]:
-        for name in game_names(me["title"]):
-            if hit := game_called(client, name):
-                if shop:
-                    try:
-                        keep_cover(item_id, me["cover"], shrink(download(hit["cover_url"], False)))
-                        did.append("cover")
-                    except (NoPicture, httpx.HTTPError, httpx.InvalidURL):
-                        pass
-                    break
-                with db.session() as con:
-                    fill_blanks(con, item_id, {**hit, "platform": ""})
-                save_cover(item_id)
-                did.append("cover")
-                break
+        fault = "shop" if shop else ""
     with db.session() as con:
         if now := con.execute(CHECKED + " WHERE i.id=?", (item_id,)).fetchone():
             con.execute("""INSERT INTO checks(item_id, at, about, saw, cover, fault, did) VALUES(?,?,?,?,?,?,?) ON CONFLICT(item_id) DO UPDATE SET
                            at=excluded.at, about=excluded.about, saw=excluded.saw, cover=excluded.cover, fault=excluded.fault, did=excluded.did""",
                         (item_id, db.now(), about(now), saw, now["cover"], fault, " ".join(did)))
+
+
+def of_another(client, cover: str, namesakes: list[str]) -> bool:
+    """Whether a picture is that of another game with the same name: the original of a remake, say."""
+    try:
+        have = lookup.fingerprint(Image.open(db.COVERS / cover))
+        return any((lookup.fingerprint(Image.open(BytesIO(shrink(download(url, False))))) ^ have).bit_count() <= 6 for url in namesakes[:4])
+    except (OSError, NoPicture, httpx.HTTPError, httpx.InvalidURL):
+        return False
 
 
 def lies(cover: str) -> bool:
@@ -1170,16 +1173,26 @@ def sharper(client, cover: str, isbns: list[str]) -> bytes | None:
     return None
 
 
-def box_art(client, me: dict) -> bytes | None:
-    """The box it was sold in, looked for once, and again when the title, the console or the keys change. Empty when nobody has it, None when it was asked before."""
-    asked = f"{me['title']}|{me['platform']}|{bool(keys.get('THEGAMESDB_KEY'))}"
-    k = f"box:{me['id']}"
+def month_ago() -> str:
+    return datetime.fromtimestamp(time.time() - 30 * 86400, timezone.utc).isoformat(timespec="seconds")
+
+
+def box_due(me: dict) -> tuple[bool, bool]:
+    """Whether to look for a game's box: once, again when the title, the console or the keys change, and every month, since collectors add more all the time. And whether it was looked for under another name before."""
     with db.session() as con:
-        row = con.execute("SELECT body FROM lookup_cache WHERE code=?", (k,)).fetchone()
-    if row and json.loads(row["body"])["asked"] == asked:
-        return None
+        row = con.execute("SELECT body, at FROM lookup_cache WHERE code=?", (f"box:{me['id']}",)).fetchone()
+    was, now = json.loads(row["body"])["asked"] if row else "", asked_box(me)
+    return was != now or not me["front"] and row["at"] < month_ago(), bool(was) and was.rsplit("|", 2)[0] != now.rsplit("|", 2)[0]
+
+
+def asked_box(me: dict) -> str:
+    return f"{me['title']}|{me['platform']}|{bool(keys.get('THEGAMESDB_KEY'))}|2"
+
+
+def box_art(client, me: dict, names=()) -> bytes | None:
+    """The box it was sold in. Without a poster in English, the Japanese box is better than nothing."""
     picture, source = b"", ""
-    for url, source in boxes.find(client, me["title"], me["platform"]):
+    for url, source in boxes.find(client, me["title"], me["platform"], not me["cover"], names):
         try:
             picture = shrink(download(url, False))
             break
@@ -1187,16 +1200,16 @@ def box_art(client, me: dict) -> bytes | None:
             pass
         picture, source = b"", ""
     with db.session() as con:
-        con.execute("INSERT OR REPLACE INTO lookup_cache VALUES(?,?,?)", (k, json.dumps({"asked": asked, "from": source}), db.now()))
+        con.execute("INSERT OR REPLACE INTO lookup_cache VALUES(?,?,?)", (f"box:{me['id']}", json.dumps({"asked": asked_box(me), "from": source}), db.now()))
     return picture
 
 
 def box_all(most=40) -> None:
-    """Games that were here before boxes were looked for."""
+    """Games whose box was never looked for, or not for a month."""
     with db.session() as con:
         ids = [r[0] for r in con.execute("""SELECT i.id FROM items i JOIN libraries l ON l.id=i.library_id JOIN checks k ON k.item_id=i.id WHERE l.format='game' AND k.at<>''
-                                            AND NOT EXISTS(SELECT 1 FROM lookup_cache c WHERE c.code='box:'||i.id AND json_extract(c.body,'$.asked')=i.title||'|'||i.platform||'|'||?) LIMIT ?""",
-                                         (str(bool(keys.get("THEGAMESDB_KEY"))), most))]
+                                            AND NOT EXISTS(SELECT 1 FROM lookup_cache c WHERE c.code='box:'||i.id AND json_extract(c.body,'$.asked')=i.title||'|'||i.platform||'|'||?
+                                                           AND (i.front<>'' OR c.at>?)) LIMIT ?""", (f"{bool(keys.get('THEGAMESDB_KEY'))}|2", month_ago(), most))]
     if ids and not _checking:
         tend_all(ids, pause=1)
 
@@ -1249,10 +1262,11 @@ def check_state(library_id: str):
     with db.session() as con:
         library(con, library_id)
         last = con.execute("SELECT value FROM meta WHERE key=?", (f"checked:{library_id}",)).fetchone()
+        pairs = twins(con)
         rows = con.execute(CHECKED + " WHERE i.library_id=? ORDER BY coalesce(nullif(i.series,''),i.title) COLLATE NOCASE, i.volume", (library_id,)).fetchall()
     last, now = json.loads(last[0]) if last else {}, _checking.get(library_id)
     return {"running": now and dict(now), "at": last.get("at", ""), "whole": last.get("whole", True),
-            "left": [{"id": r["id"], "why": list(d.values()), "saw": r["saw"] or ""} for r in rows if (d := doubts(r))],
+            "left": [{"id": r["id"], "why": list(d.values()), "saw": r["saw"] or ""} for r in rows if (d := doubts(r, pairs))],
             "fixed": [{"id": r["id"], "did": r["did"].split()} for r in rows if r["did"] and (now or r["at"] >= last.get("began", ""))]}
 
 
@@ -1271,7 +1285,7 @@ def fine(item_id: str):
     """It is right as it is, whatever the check says."""
     with db.session() as con:
         full(con, item_id)
-        accept(con, item_id, doubts(con.execute(CHECKED + " WHERE i.id=?", (item_id,)).fetchone()))
+        accept(con, item_id, doubts(con.execute(CHECKED + " WHERE i.id=?", (item_id,)).fetchone(), twins(con)))
     return {"ok": True}
 
 
@@ -1541,10 +1555,10 @@ def enrich(pause=1.5) -> None:
             """SELECT i.id, min(b.code) code FROM items i JOIN barcodes b ON b.item_id=i.id
                WHERE cover='' AND cover_url='' AND needs_review=0 AND (b.code LIKE '97%' OR b.code LIKE 'mtg:%' OR b.code LIKE 'pkm:%')
                AND NOT EXISTS(SELECT 1 FROM lookup_cache c WHERE c.code=b.code) GROUP BY i.id LIMIT 400""").fetchall()
-        games = con.execute(
-            """SELECT i.id, i.title, i.platform FROM items i JOIN libraries l ON l.id=i.library_id AND l.format='game'
+        bare_games = con.execute(
+            """SELECT i.id FROM items i JOIN libraries l ON l.id=i.library_id AND l.format='game'
                WHERE cover='' AND cover_url='' AND needs_review=0
-               AND NOT EXISTS(SELECT 1 FROM lookup_cache c WHERE c.code='title:'||i.id) LIMIT 400""").fetchall()
+               AND NOT EXISTS(SELECT 1 FROM checks c WHERE c.item_id=i.id AND c.at>?) LIMIT 400""", (month_ago(),)).fetchall()
     for row in books:
         with db.session() as con:
             details, _ = lookup.by_code(con, row["code"])
@@ -1569,20 +1583,7 @@ def enrich(pause=1.5) -> None:
             time.sleep(pause / 3)
     if not keys.status()["igdb"]["on"]:
         return
-    for row in games:
-        try:
-            with db.session() as con:
-                found = lookup.by_title(con, row["title"], "game")
-        except lookup.SourceBusy:
-            return
-        match = next((g for g in found if db.plain(g["title"]) == db.plain(row["title"])), None)
-        with db.session() as con:
-            if match:
-                fill_blanks(con, row["id"], {**match, "platform": ""})
-            con.execute("INSERT OR REPLACE INTO lookup_cache VALUES(?,?,?)", (f"title:{row['id']}", "null", db.now()))
-        if match:
-            save_cover(row["id"])
-        time.sleep(pause)
+    tend_all([r["id"] for r in bare_games], pause=pause)
 
 
 def catch_up(pause=12.0) -> None:
@@ -2276,6 +2277,7 @@ def key_save(service: str, values: dict[str, str]):
             raise HTTPException(422, str(e)) from e
         with db.session() as con:  # a better source may know what the others didn't
             con.execute("DELETE FROM lookup_cache")
+            con.execute("UPDATE checks SET at='' WHERE item_id IN (SELECT id FROM items WHERE cover='')")
     keys.save(values)
     lookup.forget_session()
     if service == "steam":

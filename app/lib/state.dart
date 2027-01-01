@@ -181,6 +181,7 @@ class AppState extends ChangeNotifier {
     'outerShopSize': null,
     'outerShopRowSize': null,
     'goneLine': true,
+    'lookLine': true, // what the server isn't sure about
     'layout': <String, dynamic>{}, // what was made larger or smaller, for the inner and the outer screen
     'backAside': null, // the way back beside the tabs: on, off, or by itself on a phone that folds
     'paneLock': false, // no notch to drag the preview with

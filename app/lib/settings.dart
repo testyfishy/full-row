@@ -304,6 +304,7 @@ class _Browsing extends StatelessWidget {
       _Switch('Shopping list', d['shoppingLine'], (on) => app.setDefault('shoppingLine', on)),
       _Switch('Shelves', d['shelvesLine'], (on) => app.setDefault('shelvesLine', on)),
       _Switch('Duplicates', d['duplicates'], (on) => app.setDefault('duplicates', on)),
+      _Switch('Needs a look', d['lookLine'], (on) => app.setDefault('lookLine', on)),
       _Switch('No longer here', d['goneLine'], (on) => app.setDefault('goneLine', on)),
       _note(context, 'Beside the libraries, in the Library tab.'),
     ]);

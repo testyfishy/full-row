@@ -89,7 +89,9 @@ def _thegamesdb(client, title: str, platform: str, anywhere=False):
                     yield art["base_url"]["original"] + picture["filename"], "TheGamesDB"
 
 
-def find(client, title: str, platform: str, anywhere=False):
-    """(address, whose it is), best first. A Japanese box only when asked for boxes from [anywhere]: the poster in English is closer to the one on the shelf."""
+def find(client, title: str, platform: str, anywhere=False, names=()):
+    """(address, whose it is), best first. Collectors may have it under one of its other [names]. A Japanese box only when asked for boxes from [anywhere]: the poster in English is closer to the one on the shelf."""
+    every = list({called(n): n for n in reversed([title, *(n for n in names if n.isascii())])}.values())[::-1]
     for source in (_gametdb, _libretro, _thegamesdb):
-        yield from source(client, title, platform, anywhere)
+        for name in every[:2] if source is _thegamesdb else every:  # that one counts its questions
+            yield from source(client, name, platform, anywhere)

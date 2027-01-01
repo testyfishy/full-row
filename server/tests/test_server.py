@@ -886,18 +886,96 @@ def test_a_gray_cover_is_never_swapped_for_the_manga_of_a_novel(api, monkeypatch
     assert asked == []  # it has a cover, so other editions are not even looked at
 
 
-def test_a_games_name_is_found_without_what_shops_add(monkeypatch):
-    games = lambda *names: [dict(title=n) for n in names]
-    monkeypatch.setattr(lookup, "igdb_search", lambda client, q, exact=False: games("Persona 3 Reload") if exact and q == "Persona 3 Reload" else [] if exact else {
-        "God of War: Ragnarok": games("Ragnarok: War of Gods", "God of War Ragnarök"), "Persona 3 Reload": games("Persona 3 Reload: BGM Set", "Persona 3 Reload: Costumes"),
-        "Dragon Quest Heroes: The World Tree's Woe": games("Dragon Quest Heroes: The World Tree's Woe and the Blight Below")}.get(q, []))
-    called = lambda n: (main.game_called(None, n) or {}).get("title")
-    assert called("God of War: Ragnarok") == "God of War Ragnarök" and called("Persona 3 Reload") == "Persona 3 Reload"
-    assert called("Dragon Quest Heroes: The World Tree's Woe").endswith("Blight Below") and called("Pikmin 1 + 2") is None
-    names = lambda t: list(main.game_names(t))
-    assert names("Forspoken [Digital Deluxe Edition]")[-1] == "Forspoken"
-    assert names("Persona 5 Royal: Steelbook Launch Edition")[-1] == "Persona 5 Royal"
-    assert names("Xenoblade Chronicles: Definitive Edition")[0] == "Xenoblade Chronicles: Definitive Edition"
+# What the list of games really answers, on the day each of these went wrong in a real collection: (name, other names, consoles, has a cover)
+REAL_GAMES = [
+    ("Kingdom Hearts HD 1.5 + 2.5 Remix", ["KH 1.5+2.5 ReMIX", "Kingdom Hearts HD I.5 + II.5 Remix"], ["PlayStation 4", "Xbox One"]),
+    ("Kingdom Hearts HD 1.5 + 2.5 Remix: Cloud Version", [], ["Nintendo Switch"]),
+    ("Kirby and the Forgotten Land", [], ["Game Boy Color", "Web browser"]), ("Kirby and the Forgotten Land", ["Kirby et le monde oublié"], ["Nintendo Switch"]),
+    ("Dissidia Duodecim Prologus: Final Fantasy", ["Dissidia 012 Prologus Final Fantasy", "Dissidia 012 Prologus: Final Fantasy"], ["PlayStation Portable"]),
+    ("Assassin's Creed Chronicles: Trilogy Pack", [], ["PlayStation 4", "PlayStation Vita"]), ("Assassin's Creed Chronicles: China", [], ["PlayStation 4"]),
+    ("Assassin's Creed Chronicles: India", [], ["PlayStation 4"]), ("Assassin's Creed Chronicles: Russia", [], ["PlayStation 4"]),
+    ("Taiko no Tatsujin: Rhythmic Adventure Pack", ["太鼓の達人 ドコどんRPGパック！"], ["Nintendo Switch"]), ("Taiko no Tatsujin: Drum 'n' Fun!", [], ["Nintendo Switch"]),
+    (".Hack//G.U. Vol. 1: Rebirth", [".hack//G.U. Vol. 1: Rebirth"], ["PlayStation 2"]), ("Steins;Gate Re:Boot", [], ["Nintendo Switch 2"]), ("Steins;Gate Re:Boot - Limited Edition", [], ["Nintendo Switch 2"]),
+    ("God of War Ragnarök", [], ["PlayStation 5"]), ("Persona 3 Reload: BGM Set", [], ["PlayStation 5"]), ("Persona 3 Reload", [], ["PlayStation 5"]),
+    ("Dragon Quest Heroes: The World Tree's Woe and the Blight Below", [], ["PlayStation 4"]), ("Pikmin²", ["Pikmin 1²"], ["Nintendo Switch"]),
+    ("Final Fantasy VII", [], ["PlayStation"]), ("Final Fantasy VII Remake", [], ["PlayStation 4"]), ("Lara Croft Tomb Raider: Anniversary", [], ["PlayStation Portable"]),
+]
+
+
+@pytest.fixture
+def real_games(monkeypatch):
+    def search(client, q, exact=False):
+        q = q.replace("Ragnarok", "Ragnarök")  # it knows accents
+        words = [w for w in re.findall(r"\w+", q.casefold()) if len(w) > 1]
+        said = lambda n: q.casefold() == n.casefold() if exact else all(w in re.findall(r"\w+", n.casefold()) for w in words)
+        return [dict(kind="game", title=n, names=more, platforms=on, cover_url=f"https://images.igdb.com/{i}.jpg", description="", publisher="", creators="", released="")
+                for i, (n, more, on) in enumerate(REAL_GAMES) if any(map(said, [n] + more * exact))]
+    monkeypatch.setattr(lookup, "igdb_search", search)
+
+
+@pytest.mark.parametrize("title, platform, game", [
+    ("Kingdom Hearts HD I.5 + II.5 Remix", "PlayStation 4", "Kingdom Hearts HD 1.5 + 2.5 Remix"), ("Dissidia 012 Prologus: Final Fantasy", "PSP", "Dissidia Duodecim Prologus: Final Fantasy"),
+    ("Assassin's Creed Chronicles", "PlayStation 4", "Assassin's Creed Chronicles: Trilogy Pack"), ("STEINS;GATE RE:BOOT: SteelBook Edition", "Nintendo Switch 2", "Steins;Gate Re:Boot"),
+    ("God of War: Ragnarok", "PlayStation 5", "God of War Ragnarök"), ("Persona 3 Reload [Digital Deluxe Edition]", "PlayStation 5", "Persona 3 Reload"),
+    ("Dragon Quest Heroes: The World Tree's Woe", "PlayStation 4", "Dragon Quest Heroes: The World Tree's Woe and the Blight Below"), ("Tomb Raider: Anniversary", "PSP", "Lara Croft Tomb Raider: Anniversary"),
+    ("Final Fantasy 7", "PlayStation", "Final Fantasy VII"), ("Pikmin 1 + 2", "Nintendo Switch", None), ("Taiko no Tatsujin: Tokoton RPG Pack", "Nintendo Switch", None)])
+def test_which_game_it_is(real_games, title, platform, game):
+    from app import games
+    assert (games.find(None, title, platform)[0] or {}).get("title") == game
+
+
+def test_two_games_of_one_name_are_told_apart_by_console(real_games):
+    from app import games
+    assert games.find(None, "Kirby and the Forgotten Land", "Nintendo Switch")[0]["platforms"] == ["Nintendo Switch"]
+    assert games.find(None, "Kirby and the Forgotten Land", "PlayStation 5")[0] is None  # neither is on it, so neither is taken
+
+
+def test_an_unknown_game_says_what_comes_closest(real_games, api, monkeypatch):
+    monkeypatch.setattr(main.boxes, "find", lambda *a, **k: [])
+    monkeypatch.setattr(main.keys, "status", lambda: {"igdb": {"on": True}})
+    home = lib(api, "Video Games")
+    add = lambda title, platform: api.post("/api/items", json={"library_id": home, "title": title, "platform": platform}).json()["id"]
+    lost = add("Taiko no Tatsujin: Tokoton RPG Pack", "Nintendo Switch")
+    main.tend(lost, None)
+    why = {j["id"]: j for j in api.get(f"/api/libraries/{home}/check").json()["left"]}
+    assert "closest is “Taiko no Tatsujin: Rhythmic Adventure Pack”" in why[lost]["why"][0] and why[lost]["saw"] == "Taiko no Tatsujin: Rhythmic Adventure Pack"
+    a, b, other = add("LocoRoco (Platinum)", "PSP"), add("LocoRoco [PSP Essentials]", "PSP"), add("LocoRoco", "PlayStation 4")
+    why = {j["id"]: j["why"] for j in api.get(f"/api/libraries/{home}/check").json()["left"]}
+    assert any("LocoRoco [PSP Essentials]" in w for w in why[a]) and any("(Platinum)" in w for w in why[b]) and not any("is here too" in w for w in why[other])
+    api.post(f"/api/items/{a}/fine")
+    assert not any("is here too" in w for j in api.get(f"/api/libraries/{home}/check").json()["left"] if j["id"] == a for w in j["why"])
+
+
+def test_the_cover_of_a_namesake_is_replaced(api, monkeypatch):
+    from io import BytesIO
+    from PIL import Image
+    def picture(seed):
+        img = Image.new("RGB", (300, 400))
+        for n in range(12):
+            img.paste(((n * 83 * seed) % 255, (n * 47 * seed) % 255, n * 20), ((n * 61 * seed) % 220, (n * 97 * seed) % 320, (n * 61 * seed) % 220 + 80, (n * 97 * seed) % 320 + 80))
+        img.save(out := BytesIO(), "PNG", compress_level=0)
+        return out.getvalue()
+    web = {"https://images.igdb.com/old.jpg": picture(3), "https://images.igdb.com/new.jpg": picture(7)}
+    monkeypatch.setattr(main, "download", lambda url, *a: web[url])
+    monkeypatch.setattr(main.boxes, "find", lambda *a, **k: [])
+    monkeypatch.setattr(main.keys, "status", lambda: {"igdb": {"on": True}})
+    game = lambda on, url: dict(title="Shadow", names=[], platforms=[on], cover_url=f"https://images.igdb.com/{url}.jpg")
+    monkeypatch.setattr(lookup, "igdb_search", lambda client, q, exact=False: [game("PlayStation 2", "old"), game("PlayStation 4", "new")])
+    home, got = lib(api, "Video Games"), {}
+    for console in ("PlayStation 4", "PlayStation 2"):
+        me = api.post("/api/items", json={"library_id": home, "title": "Shadow", "platform": console}).json()["id"]
+        was = main.keep_cover(me, "", main.shrink(web["https://images.igdb.com/old.jpg"]))
+        main.tend(me, None)
+        got[console] = api.get(f"/api/items/{me}").json()["cover"] == was
+    assert got == {"PlayStation 4": False, "PlayStation 2": True}
+
+
+def test_a_shops_title_becomes_the_games_own_name():
+    from app import games
+    assert games.with_edition("Steins;Gate Re:Boot", "STEINS;GATE RE:BOOT: SteelBook Edition") == "Steins;Gate Re:Boot [SteelBook Edition]"
+    assert games.with_edition("Xenoblade Chronicles X: Definitive Edition", "Xenoblade Chronicles X: Definitive Edition") == "Xenoblade Chronicles X: Definitive Edition"
+    assert games.with_edition("The Legend of Zelda: Ocarina of Time", "Nintendo™ The Legend of Zelda: Ocarina of Time") == "The Legend of Zelda: Ocarina of Time"
+    assert games.names("Nintendo™ The Legend of Zelda: Ocarina of Time")[1] == "The Legend of Zelda: Ocarina of Time"
 
 
 def test_publishers_name_their_pictures_by_number():
@@ -1695,7 +1773,7 @@ def test_a_game_has_a_box_and_a_poster(api, monkeypatch):
     home, web = lib(api, "Video Games"), {"https://art.gametdb.com/a.jpg": picture((20, 140, 20)), "https://images.igdb.com/p.jpg": picture((20, 20, 200), (300, 400))}
     boxes_ = {"Quest": "https://art.gametdb.com/a.jpg"}
     monkeypatch.setattr(main, "download", lambda url, *a: web[url])
-    monkeypatch.setattr(main.boxes, "find", lambda client, title, platform: [(boxes_[title], "GameTDB")] if title in boxes_ else [])
+    monkeypatch.setattr(main.boxes, "find", lambda client, title, platform, *a: [(boxes_[title], "GameTDB")] if title in boxes_ else [])
     monkeypatch.setattr(lookup, "by_title", lambda *a, **k: [])
     me = api.post("/api/items", json={"library_id": home, "title": "Quest", "platform": "Nintendo Switch", "cover_url": "https://images.igdb.com/p.jpg"}).json()
     poster = api.get(f"/api/items/{me['id']}").json()["cover"]
@@ -1889,7 +1967,7 @@ def test_a_photo_of_everything_in_the_box_gives_way_to_the_poster(api, monkeypat
     monkeypatch.setattr(main.boxes, "find", lambda *a, **k: [])
     monkeypatch.setattr(lookup, "by_title", lambda *a, **k: [])
     monkeypatch.setattr(main.keys, "status", lambda: {"igdb": {"on": True}})
-    monkeypatch.setattr(lookup, "igdb_search", lambda client, q, exact=False: [dict(title="Gate 1.5 + 2.5", cover_url="https://images.igdb.com/p.jpg")] if q == "Gate 1.5 + 2.5" else [])
+    monkeypatch.setattr(lookup, "igdb_search", lambda client, q, exact=False: [dict(title="Gate 1.5 + 2.5", names=[], platforms=["Nintendo Switch 2"], cover_url="https://images.igdb.com/p.jpg")] if q == "Gate 1.5 + 2.5" else [])
     me = api.post("/api/items", json={"library_id": lib(api, "Video Games"), "title": "Gate I.5 + II.5: SteelBook Edition", "platform": "Nintendo Switch 2"}).json()["id"]
     was = main.keep_cover(me, "", main.shrink(web["https://images.igdb.com/shop.jpg"]))
     main.tend(me, None)
@@ -1939,3 +2017,12 @@ def test_a_steam_library_comes_in_once(api, monkeypatch):
     games.clear()
     with pytest.raises(keys.Rejected, match="Game details"):
         keys.verify("steam", saved)
+
+
+def test_scanning_the_right_game_offers_to_correct_the_wrong_entry(api, monkeypatch):
+    home = lib(api, "Video Games")
+    wrong = api.post("/api/items", json={"library_id": home, "title": "Dissidia 012 Prologus: Final Fantasy", "platform": "PSP"}).json()["id"]
+    monkeypatch.setattr(lookup, "by_code", lambda con, code, hint="": (dict(kind="game", title="Dissidia 012 [duodecim] Final Fantasy", subtitle="", series="", volume=None, creators="", publisher="", released="",
+                                                                           pages=None, description="", cover_url="", language="", platform="PSP", source="UPCitemdb"), False))
+    got = api.post("/api/scan", json={"code": "662248910369", "add": True, "ask": True}).json()
+    assert got["result"] == "twin" and got["item"]["id"] == wrong
