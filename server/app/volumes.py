@@ -292,7 +292,7 @@ def wikipedia(client, mine: list[dict]) -> list[dict] | None:
 def _counts_otherwise(client, run: list[dict]) -> bool:
     """Some pages number a series as in Japan and put the English book with that text beside it. The book's own title has the last word."""
     for v in {v["isbn"]: v for v in (run[:1] + run[-1:])}.values():
-        if any(g["isbn"] == v["isbn"] and g["volume"] not in (None, v["volume"]) for g in lookup.google_feed(client, v["isbn"])):
+        if any(g["isbn"] == v["isbn"] and g["volume"] not in (None, v["volume"]) for g in lookup.google_feed(client, f"isbn:{v['isbn']}")):
             return True
     return False
 

@@ -1139,7 +1139,7 @@ def test_wikipedia_knows_series_that_shops_forgot(sites, monkeypatch):
     # Numbered as in Japan, with every other English book beside it: their third is the fifth here.
     page = "".join(row(n, f"June 10, {2024 + n}", i) for n, i in ((1, "978-1-59116-968-0"), (2, "978-1-59116-970-3"), (3, "978-1-59116-971-0")))
     shop = [dict(lookup._book("Kekkai, Vol. 5", publisher="VIZ Media LLC", released="2026", cats="Comics", language="en"), isbn="9781591169710")]
-    monkeypatch.setattr(lookup, "google_feed", lambda client, q: shop if q == "9781591169710" else [])
+    monkeypatch.setattr(lookup, "google_feed", lambda client, q: shop if q == "isbn:9781591169710" else [])
     assert volumes.later(Web(), mine, ["manga"], pause=0) == []
     status = 429
     with pytest.raises(volumes.Partly):
