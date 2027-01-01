@@ -48,13 +48,22 @@ def _gametdb(client, title: str, platform: str):
                 out.setdefault(called(name), []).append(number.strip())
         return out
     western = lambda n: (not (n[:2] in ("BL", "BC") and n[2] == "U" or len(n) != 9 and n[3:4] == "E"), n)
-    for number in sorted(_kept(console, titles).get(called(title), []), key=western)[:3]:
-        for region in ("US", "EN", "JA"):
+    numbers = sorted(_kept(console, titles).get(called(title), []), key=western)[:6]
+    for region in ("US", "EN", "JA"):  # a game can have a number for each part of the world, and the box here goes before any other
+        for number in numbers:
             for size in ("coverHQ", "coverM"):
                 url = f"https://art.gametdb.com/{console}/{size}/{region}/{number}.jpg"
                 if len(lookup._picture(client, url, missing=(403,))) > 2000:
                     yield url, "GameTDB"
-                    return
+                    break
+
+
+def stand_in(img) -> bool:
+    """Nintendo eShop's red card, which is put where a game was never boxed: red all around, and little else."""
+    small = img.convert("RGB").resize((40, 60))
+    red = lambda p: p[0] > 170 and p[1] < 45 and p[2] < 45
+    dots = [small.getpixel((x, y)) for x in range(40) for y in range(60)]
+    return sum(map(red, dots)) > 0.55 * len(dots) and all(red(small.getpixel((x, y))) for x in (1, 38) for y in (20, 40, 58))
 
 
 def _libretro(client, title: str, platform: str):

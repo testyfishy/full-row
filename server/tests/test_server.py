@@ -1664,6 +1664,24 @@ def test_a_game_shows_the_box_it_was_sold_in(sites, monkeypatch):
     assert list(boxes.find(None, "Quest [Deluxe]", "PlayStation 5")) == [("https://cdn.thegamesdb.net/images/original/f.jpg", "TheGamesDB")]
 
 
+def test_the_english_box_goes_first_and_a_shop_card_is_no_box(monkeypatch):
+    from PIL import Image
+    from app import boxes
+    have = {"JA/FIRSTA", "US/SECNDB"}
+    def get(client, url, missing=()):
+        if url.endswith("LANG=EN"):
+            return b"TITLES\nFIRSTA = Two Worlds\nSECNDB = Two Worlds"
+        return b"x" * 3000 if any(h in url for h in have) else b""
+    monkeypatch.setattr(lookup, "_picture", get)
+    monkeypatch.setattr(boxes, "_lists", {})
+    assert next(boxes.find(None, "Two Worlds", "Nintendo Switch"))[0].endswith("/US/SECNDB.jpg")
+    card = Image.new("RGB", (160, 260), (198, 0, 17))
+    card.paste((90, 220, 220), (20, 80, 140, 150))  # the eShop's card, with a small picture in it
+    assert boxes.stand_in(card)
+    card.paste((240, 240, 240), (0, 0, 160, 120))
+    assert not boxes.stand_in(card)
+
+
 def test_a_game_has_a_box_and_a_poster(api, monkeypatch):
     from io import BytesIO
     from PIL import Image
@@ -1672,7 +1690,7 @@ def test_a_game_has_a_box_and_a_poster(api, monkeypatch):
         img.paste((250, 250, 250), (20, 20, 90, 200))
         img.save(out := BytesIO(), "PNG", compress_level=0)
         return out.getvalue()
-    home, web = lib(api, "Video Games"), {"https://art.gametdb.com/a.jpg": picture((200, 20, 20)), "https://images.igdb.com/p.jpg": picture((20, 20, 200), (300, 400))}
+    home, web = lib(api, "Video Games"), {"https://art.gametdb.com/a.jpg": picture((20, 140, 20)), "https://images.igdb.com/p.jpg": picture((20, 20, 200), (300, 400))}
     boxes_ = {"Quest": "https://art.gametdb.com/a.jpg"}
     monkeypatch.setattr(main, "download", lambda url, *a: web[url])
     monkeypatch.setattr(main.boxes, "find", lambda client, title, platform: [(boxes_[title], "GameTDB")] if title in boxes_ else [])

@@ -1160,9 +1160,11 @@ def box_art(client, me: dict) -> bytes | None:
     for url, source in boxes.find(client, me["title"], me["platform"]):
         try:
             picture = shrink(download(url, False))
-            break
+            if not boxes.stand_in(Image.open(BytesIO(picture))):
+                break
         except (NoPicture, httpx.HTTPError):
-            source = ""
+            pass
+        picture, source = b"", ""
     with db.session() as con:
         con.execute("INSERT OR REPLACE INTO lookup_cache VALUES(?,?,?)", (k, json.dumps({"asked": asked, "from": source}), db.now()))
     return picture
