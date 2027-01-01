@@ -10,9 +10,9 @@ What the App Store page says, and the answers Apple asks for. Kept here so they 
 
 **Keywords:** manga,light novel,comics,library,catalog,barcode,scanner,video games,console,trading cards,self-hosted
 
-**Support:** https://github.com/testyfishy/personal-library/issues
+**Support:** https://github.com/testyfishy/full-row/issues
 
-**Privacy policy:** https://github.com/testyfishy/personal-library/blob/main/PRIVACY.md
+**Privacy policy:** https://github.com/testyfishy/full-row/blob/main/PRIVACY.md
 
 ## Description
 
@@ -40,7 +40,7 @@ What the App Store page says, and the answers Apple asks for. Kept here so they 
 >
 > The username and password are made on the person's own server and never reach us. Local network access is only used to reach that server.
 >
-> The source code is at github.com/testyfishy/personal-library.
+> The source code is at github.com/testyfishy/full-row.
 
 ## Privacy answers
 

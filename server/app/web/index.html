@@ -180,7 +180,7 @@ function server(){const b=S.backup||{};
   ${S.backups.length?`<table><thead><tr><th>File</th><th class="num">Size</th></tr></thead><tbody>${S.backups.map(f=>`<tr><td>${esc(f.name)}</td><td class="num">${mb(f.bytes)}</td></tr>`).join('')}</tbody></table>`:''}
   <div id="dev"></div><h2>API keys</h2>${Object.entries(KEYS).map(([id,[n,use,f]])=>`<form class="key" data-id="${id}"><b>${n}</b><span class="d">${use}. ${S.keys[id].on?'On, ends in '+esc(S.keys[id].hint):'Not set'}</span>${Object.entries(f).map(([k,l])=>`<input name="${k}" placeholder="${l}" aria-label="${n} ${l}" autocomplete="off" ${k.endsWith('SECRET')?'type="password"':''}>`).join('')}<button class="btn">Check and save</button><span role="status" class="w"></span></form>`).join('')}
   <p class="d">Open Library, openBD, UPCitemdb, Scryfall and TCGdex work without a key.</p>
-  <p class="d">Full Row is free software. Get the <a href="https://github.com/testyfishy/personal-library">source code</a>.</p>`;
+  <p class="d">Full Row is free software. Get the <a href="https://github.com/testyfishy/full-row">source code</a>.</p>`;
   people().catch(x=>{if(x)$('#dev').textContent=x.message});
   $('#csv').onclick=async()=>{const r=await fetch('/api/export.csv',{headers:{Authorization:'Bearer '+key}});if(!r.ok)return $('#bm').textContent='That didn’t work. Try again.';const a=document.createElement('a');a.href=URL.createObjectURL(await r.blob());a.download='collection.csv';a.click()};
   $('#bk').onclick=async()=>{$('#bk').disabled=true;try{await api('POST','/api/backup');S=await api('GET','/api/summary');server()}catch(x){$('#bm').textContent=x.message;$('#bk').disabled=false}};

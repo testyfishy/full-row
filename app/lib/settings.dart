@@ -526,7 +526,7 @@ class _About extends StatelessWidget {
   Widget build(BuildContext context) => _Page('About', [
     const SizedBox(height: 14),
     const _Row('Version', Journal.version),
-    const _Row('Source code', 'github.com/testyfishy/personal-library'),
+    const _Row('Source code', 'github.com/testyfishy/full-row'),
     _Row(
       'Licenses',
       '',

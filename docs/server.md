@@ -7,8 +7,8 @@ The app keeps your catalog on a small server that you run at home. It is one Doc
 You need a machine with Docker.
 
 ```sh
-git clone https://github.com/testyfishy/personal-library
-cd personal-library
+git clone --depth 1 https://github.com/testyfishy/full-row
+cd full-row
 cp .env.example .env
 openssl rand -hex 12        # paste the result into .env as API_TOKEN
 mkdir -p data backups && sudo chown -R 1000:1000 data backups
@@ -74,7 +74,7 @@ Under `volumes` it also says which lists of volumes need a look. Those can be pu
 
 ## Updating
 
-Update the server first, then the app. Each [release](https://github.com/testyfishy/personal-library/releases) says what changed.
+Update the server first, then the app. Each [release](https://github.com/testyfishy/full-row/releases) says what changed.
 
 ```sh
 git pull && docker compose up -d --build

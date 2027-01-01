@@ -52,7 +52,7 @@ The collection in these pictures is made up.
 
 1. **Set up the server first.** It takes one computer with Docker. [Server guide](docs/server.md)
 2. **Get the app.**
-   - **Android:** download the APK from the [latest release](https://github.com/testyfishy/personal-library/releases/latest) and open it on your phone
+   - **Android:** download the APK from the [latest release](https://github.com/testyfishy/full-row/releases/latest) and open it on your phone
    - **iPhone:** on its way to the App Store. Until then, you can [build it yourself](docs/building.md)
 3. **Open the app, type in your server's address, and start scanning.**
 
@@ -60,7 +60,7 @@ Most details and covers are found without any keys. For game covers and details,
 
 ## Ideas and problems
 
-[Open an issue](https://github.com/testyfishy/personal-library/issues/new/choose). I'm always happy to add things people ask for, so tell me what's missing.
+[Open an issue](https://github.com/testyfishy/full-row/issues/new/choose). I'm always happy to add things people ask for, so tell me what's missing.
 
 Please don't open a pull request on your own, it will be closed. Start with an issue, and we'll work it out there. [More about that](CONTRIBUTING.md)
 

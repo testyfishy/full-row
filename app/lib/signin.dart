@@ -11,7 +11,7 @@ import 'state.dart';
 import 'ui.dart';
 
 const _red = Color(0xFFD23B2F);
-const source = 'https://github.com/testyfishy/personal-library';
+const source = 'https://github.com/testyfishy/full-row';
 
 /// Find the server, then sign in. The first time, or with a lost password, the recovery key makes a new sign-in.
 class SignInScreen extends StatefulWidget {
