@@ -4,6 +4,9 @@
 
 See what you own, and what's missing. A catalog for your manga, books, games, consoles and cards, on your phone.
 
+> [!IMPORTANT]
+> **This project is vibe coded.** An AI, Claude, wrote the code, the tests and most of this page. I decide what it should do, and I use it every day for my own collection, but no person has checked the code line by line. Keep the server on your home network or a private one like Tailscale, and keep your own backups.
+
 Free and open source. No ads, no subscription, no limit on how much you add.
 
 <p align="center">
@@ -15,7 +18,7 @@ Free and open source. No ads, no subscription, no limit on how much you add.
 
 ## Why this exists
 
-I collect things, and the apps for keeping track of them wore me out. They show ads, or they ask for money. So I built my own, and I'm sharing it because I can't be the only one.
+I collect things, and the apps for keeping track of them wore me out. They show ads, or they ask for money. So I had an AI build me my own, and I'm sharing it because I can't be the only one.
 
 ## What it does
 
