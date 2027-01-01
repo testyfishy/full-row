@@ -283,7 +283,10 @@ class AppState extends ChangeNotifier {
       ((defaults[sizeKey(shape, inside: inside, outer: outer ?? !large)] ?? defaults[sizeKey(shape, inside: inside)]) as num).toDouble();
 
   /// How many things in a library the server couldn't match for certain.
-  int toLookAt(Library l) => summary['look']?[l.id] ?? 0;
+  int toLookAt(Library l) => (summary['look']?[l.id] as int? ?? 0) + (summary['unsure']?[l.id] as Map? ?? const {}).length;
+
+  /// What doesn't add up about the volumes of a series.
+  List<String> unsure(Library l, String series) => List<String>.from(summary['unsure']?[l.id]?[family(series)] ?? const []);
 
   // The preview beside a list, where the screen is wide enough for both.
   String previewed = ''; // the series it shows when no item is picked
@@ -1108,7 +1111,8 @@ class AppState extends ChangeNotifier {
       map.putIfAbsent(family(i.group), () => []).add(i);
     }
     final out = [
-      for (final items in map.values) Series(_usual([for (final i in items) i.group]), items),
+      for (final MapEntry(:key, :value) in map.entries)
+        Series(_usual([for (final i in value) i.group]), value, never: {for (final n in summary['never']?[l.id]?[key] ?? const []) n as int}),
     ];
     String latest(Series s) => s.items.map((i) => '${i.acquiredOn} ${i.createdAt}').reduce((a, b) => a.compareTo(b) > 0 ? a : b);
     int byName(Series a, Series b) => ordered(a.name).compareTo(ordered(b.name));

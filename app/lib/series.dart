@@ -11,6 +11,7 @@ import 'model.dart';
 import 'reader.dart';
 import 'shelf.dart';
 import 'ui.dart';
+import 'volumes.dart';
 
 /// "Vol. 1–18", whatever is here.
 String volumes(Series s) {
@@ -189,6 +190,13 @@ class SeriesScreen extends StatelessWidget {
                         style: TextStyle(fontSize: 15, color: look.dim),
                       ),
                     ),
+                    if (l.isPrint && s.items.any((i) => i.volume != null))
+                      IconButton(
+                        tooltip: app.unsure(l, s.name).isEmpty ? 'Correct the list of volumes' : 'The list of volumes needs a look',
+                        visualDensity: VisualDensity.compact,
+                        icon: Icon(Icons.fact_check_outlined, color: app.unsure(l, s.name).isEmpty ? look.accent : look.warn, size: 22),
+                        onPressed: () => fixVolumes(context, l, s.name),
+                      ),
                     if (sent.isNotEmpty)
                       IconButton(
                         tooltip: 'Put all missing volumes on my shopping list',

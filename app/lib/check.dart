@@ -10,6 +10,7 @@ import 'match.dart';
 import 'model.dart';
 import 'state.dart';
 import 'ui.dart';
+import 'volumes.dart';
 
 /// Every library, and how many things in it still need a look.
 class MatchesPage extends StatelessWidget {
@@ -27,7 +28,7 @@ class MatchesPage extends StatelessWidget {
               Padding(
                 padding: const EdgeInsets.fromLTRB(16, 14, 16, 12),
                 child: Text(
-                  'Your server compares each item with what the book and game sources know, fills in what is missing, and replaces bad covers. '
+                  'Your server compares each item with what the book and game sources know, fills in what is missing, replaces bad covers, and checks which volumes each series has. '
                   'What it isn’t sure about is listed for you.',
                   style: TextStyle(fontSize: 14, height: 1.35, color: look.dim),
                 ),
@@ -199,8 +200,12 @@ class _CheckPageState extends State<CheckPage> {
         style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600, color: look.dim),
       ),
     );
-    Widget row(Item i, String why, {String saw = '', bool warn = false}) => InkWell(
-      onTap: () => open(i, saw: saw, fixed: !warn),
+    final unsure = [
+      for (final s in app.seriesOf(l))
+        if (app.unsure(l, s.name).isNotEmpty) s,
+    ];
+    Widget row(Item i, String why, {String saw = '', bool warn = false, String? name, VoidCallback? onTap}) => InkWell(
+      onTap: onTap ?? () => open(i, saw: saw, fixed: !warn),
       child: Container(
         padding: const EdgeInsets.fromLTRB(12, 9, 8, 9),
         decoration: BoxDecoration(
@@ -216,7 +221,7 @@ class _CheckPageState extends State<CheckPage> {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Text(
-                    i.heading,
+                    name ?? i.heading,
                     maxLines: 2,
                     overflow: TextOverflow.ellipsis,
                     style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600, height: 1.2),
@@ -273,6 +278,8 @@ class _CheckPageState extends State<CheckPage> {
           style: TextStyle(fontSize: 14, height: 1.35, color: look.dim),
         ),
       ),
+      if (unsure.isNotEmpty) head('Lists of volumes, ${unsure.length}'),
+      for (final s in unsure) row(s.face, app.unsure(l, s.name).join('\n'), warn: true, name: s.name, onTap: () => fixVolumes(context, l, s.name)),
       if (left.isNotEmpty) head('Needs a look, ${left.length}'),
     ];
     return Column(

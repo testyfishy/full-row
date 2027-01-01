@@ -1192,6 +1192,101 @@ void main() {
     expect(find.text('Ordered, 1'), findsOneWidget);
   });
 
+  testWidgets('a list of volumes that is wrong can be set straight', (tester) async {
+    final said = <Map<String, dynamic>>[];
+    var ruling = <String, dynamic>{'last': null, 'ended': false, 'never': [], 'own': {}, 'right': []};
+    Map<String, dynamic> now() {
+      final own = ruling['own'] as Map,
+          never = ruling['never'] as List,
+          more = [
+            for (final n in [7, 8])
+              if (own['$n'] == null && !never.contains(n)) n,
+          ];
+      return {
+        'series': 'Frieren', 'have': [1, 2, 4], 'missing': [3]..removeWhere(never.contains), 'source': 'Google Books', 'by': 'Anime News Network', //
+        'url': 'https://example.com', 'at': '2026-12-31T20:00:00+00:00', 'alone': [], 'ruling': ruling, 'looking': false,
+        'later': [
+          for (final n in [5, 6, 7, 8])
+            if (n < 7 || own['$n'] != null) {'volume': n, 'released': '2020-01-0$n', 'isbn': ''},
+        ],
+        'doubts': [
+          if (more.isNotEmpty)
+            {
+              'say': 'Anime News Network also lists 7 and 8.',
+              'add': [
+                for (final n in more) {'volume': n, 'released': '2020-01-0$n'},
+              ],
+            },
+        ],
+      };
+    }
+
+    final app =
+        AppState(
+            client: MockClient((r) async {
+              if (r.url.path == '/api/summary') {
+                return Response(
+                  jsonEncode({
+                    'unsure': {
+                      'm': {
+                        if ((now()['doubts'] as List).isNotEmpty) 'frieren': ['Anime News Network also lists 7 and 8.'],
+                      },
+                    },
+                    'never': {
+                      'm': {'frieren': ruling['never']},
+                    },
+                  }),
+                  200,
+                );
+              }
+              if (r.url.path != '/api/volumes') return Response('{}', 404);
+              if (r.method == 'PUT') {
+                said.add(jsonDecode(r.body));
+                ruling = {...ruling, ...said.last};
+              }
+              return Response(jsonEncode(now()), 200);
+            }),
+          )
+          ..ready = true
+          ..server = 'https://pc.example.ts.net'
+          ..token = 't'
+          ..libraries = state().libraries
+          ..items = state().items;
+    app.summary = {
+      'unsure': {
+        app.libraries.first.id: {
+          'frieren': ['Anime News Network also lists 7 and 8.'],
+        },
+      },
+    };
+    await open(tester, with_: app);
+    expect(app.toLookAt(app.libraries.first), 1);
+    app.enterSeries('Frieren');
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('The list of volumes needs a look'));
+    await tester.pumpAndSettle();
+    expect(find.text('Anime News Network also lists 7 and 8.'), findsOneWidget);
+    await tester.tap(find.text('Add 7–8'));
+    await tester.pumpAndSettle();
+    expect(said.single['own'], {
+      '7': {'released': '2020-01-07', 'source': 'Anime News Network'},
+      '8': {'released': '2020-01-08', 'source': 'Anime News Network'},
+    });
+    expect(find.text('Anime News Network also lists 7 and 8.'), findsNothing);
+    await tester.tap(find.text('Last volume that is out'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField), '12');
+    await tester.tap(find.text('Save'));
+    await tester.pumpAndSettle();
+    expect((said.last['last'], (said.last['own'] as Map).length), (12, 2)); // the rest of what was said stays
+    await tester.tap(find.text('Vol. 3'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('There is no such book'));
+    await tester.pumpAndSettle();
+    expect(said.last['never'], [3]);
+    expect(find.text('Left out', skipOffstage: false), findsOneWidget);
+  });
+
   testWidgets('the shopping list works with no signal', (tester) async {
     final app = await open(tester, with_: served(state(), [], online: false));
     await app.want(app.library, 'Frieren', [3], 'want');

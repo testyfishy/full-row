@@ -44,8 +44,9 @@ dialog label>*{display:block;width:100%;margin-top:3px;padding:7px 9px;border:1p
 .big{font-size:44px;font-weight:700;margin:12px 0}.pick{display:flex;gap:10px}.pick .big{flex:1;height:70px;font-size:28px;margin:0}
 .key{display:grid;grid-template-columns:130px 1fr;gap:8px 14px;align-items:center;background:var(--row);border:1px solid var(--line);padding:14px;margin-bottom:10px}.key input,.key .btn,.key [role=status]{grid-column:2}.key input{height:34px;padding:0 10px;border:1px solid var(--line);border-radius:6px;background:var(--field,#fff);max-width:460px;width:100%}.key .btn{justify-self:start}
 #mv{margin-left:auto}#mv:not([hidden])+select{margin-left:0}.top select{margin-left:auto}#mv select{margin:0 0 0 8px}.ck{cursor:default}.why{height:30px;border:1px solid var(--line);border-radius:6px;background:var(--field,#fff)}
+.in{width:100%;min-width:0;padding:5px 7px;border:1px solid var(--line);border-radius:6px;background:var(--field,#fff)}
 .more{margin:14px auto;display:block}
-@media(max-width:800px){main{grid-template-columns:1fr}nav{display:flex;overflow:auto;padding:0}nav hr{display:none}nav button{white-space:nowrap;gap:6px}header input{width:50%}.hide{display:none}}
+@media(max-width:800px){main{grid-template-columns:1fr;align-content:start}nav{display:flex;overflow:auto;padding:0}nav hr{display:none}nav button{white-space:nowrap;gap:6px}header input{width:50%}.hide{display:none}}
 </style></head><body><div id="app"></div>
 <script>
 const lib=id=>S.libraries.find(l=>l.id===id)||{name:'',format:'print'};
@@ -93,11 +94,11 @@ async function people(){const r=await api('GET','/api/devices'),day=t=>fmt(new D
   $('#pw').onsubmit=async e=>{e.preventDefault();const m=$('#pw [role=status]');try{await api('POST','/api/password',Object.fromEntries(new FormData(e.target)));await people();$('#pw [role=status]').textContent='Password changed. Other devices are signed out.'}catch(x){m.textContent=x.message}}}
 async function boot(){if(!key)return login();S=await api('GET','/api/summary');listen();
   $('#app').innerHTML=`<header><b>Full Row</b><input type="search" placeholder="Search everything" aria-label="Search"></header><main><nav></nav><section></section></main><dialog></dialog>`;
-  let t;$('header input').oninput=e=>{clearTimeout(t);t=setTimeout(()=>{q=e.target.value;q?load():show(view)},200)};const at=location.hash.slice(1);show(['review','duplicates','server'].includes(at)||S.libraries.some(l=>l.id===at)?at:S.libraries[0].id)}
+  let t;$('header input').oninput=e=>{clearTimeout(t);t=setTimeout(()=>{q=e.target.value;q?load():show(view)},200)};const at=location.hash.slice(1);show(['review','duplicates','volumes','server'].includes(at)||S.libraries.some(l=>l.id===at)?at:S.libraries[0].id)}
 function nav(){$('nav').innerHTML=S.libraries.map(l=>`<button data-v="${l.id}" aria-current="${view===l.id&&!q}">${esc(l.name)}<span>${l.count}</span></button>`).join('')+
-  `<hr><button data-v="review" aria-current="${view==='review'}">Needs details<span>${S.needs_review}</span></button><button data-v="duplicates" aria-current="${view==='duplicates'}">Duplicates<span>${S.duplicates}</span></button><button data-v="server" aria-current="${view==='server'}">Server and backups</button>`;
+  `<hr><button data-v="review" aria-current="${view==='review'}">Needs details<span>${S.needs_review}</span></button><button data-v="duplicates" aria-current="${view==='duplicates'}">Duplicates<span>${S.duplicates}</span></button><button data-v="volumes" aria-current="${view==='volumes'}">Volume lists<span>${Object.values(S.unsure||{}).reduce((n,l)=>n+Object.keys(l).length,0)||''}</span></button><button data-v="server" aria-current="${view==='server'}">Server and backups</button>`;
   document.querySelectorAll('nav button').forEach(b=>b.onclick=()=>{q='';$('header input').value='';show(b.dataset.v)})}
-function show(v){view=v;history.replaceState(0,'','#'+v);nav();v==='server'?server():load()}
+function show(v){view=v;history.replaceState(0,'','#'+v);nav();v==='server'?server():v==='volumes'?volumes():load()}
 async function load(more){const p=new URLSearchParams({sort,limit:100,offset:more?rows.length:0});
   if(q)p.set('q',q);else if(view==='review')p.set('review','true');else if(view==='duplicates')p.set('duplicate','true');else p.set('library',view);
   const r=await api('GET','/api/items?'+p);rows=more?rows.concat(r.items):r.items;total=r.total;picked.clear();nav();table()}
@@ -142,6 +143,35 @@ async function edit(id){const i=await api('GET','/api/items/'+id),d=$('dialog');
   $('#del').onclick=async()=>{if($('#del').textContent!=='Delete for good'){$('#del').textContent='Delete for good';return}await api('DELETE','/api/items/'+id);d.close();S=await api('GET','/api/summary');load()};
   d.querySelector('form').onsubmit=async e=>{e.preventDefault();const b=Object.fromEntries(new FormData(e.target));b.volume=b.volume===''?null:+b.volume;for(const k of['started_on','finished_on'])b[k]=b[k]||null;
     if(b.status===i.status)delete b.status;b.needs_review=false;try{await api('PATCH','/api/items/'+id,b);d.close();S=await api('GET','/api/summary');load()}catch(x){d.querySelector('[role=alert]').textContent=x.message}}}
+const runs=ns=>{const o=[];for(const n of ns)o.length&&n===o.at(-1)[1]+1?o.at(-1)[1]=n:o.push([n,n]);return o.map(([a,b])=>a===b?a:a+'\u2060–\u2060'+b).join(', ')};
+const due=v=>v.released>new Date().toISOString().slice(0,10),day=d=>d.length===10?fmt(d):d;
+let only='';
+async function volumes(){$('section').innerHTML='<h1>Volume lists</h1><p class="d">Asking your server</p>';const all=(await api('GET','/api/volumes')).series;if(view!=='volumes'||q)return;
+  const some=all.filter(s=>only==='look'?s.doubts.length:only==='miss'?s.missing.length||s.later.some(v=>!due(v)):true),nums=(s,f)=>runs(s.later.filter(f).map(v=>v.volume));
+  $('section').innerHTML=`<div class="top"><h1>Volume lists</h1><span class="d">${some.length}</span><select id="only" aria-label="Show">${options({'':'Every series',look:'Needs a look',miss:'Missing volumes'},only)}</select></div>
+  <p class="d">Which volumes of each series are out, as your server found them. Choose a series to correct it. What you say goes before any source.</p>
+  ${some.length?`<table><thead><tr><th>Series</th><th>You have</th><th>Missing</th><th class="hide">Coming</th><th class="hide">Source</th></tr></thead><tbody>${some.map(s=>
+  `<tr data-id="${all.indexOf(s)}"><td><span class="t">${esc(s.series)}</span> <span class="d">${esc(lib(s.library_id).name)}</span>${s.doubts.map(d=>`<br><span class="w">${esc(d.say)}</span>`).join('')}</td><td>${runs(s.have)}</td><td>${[runs(s.missing),nums(s,v=>!due(v))].filter(Boolean).join(', ')}</td><td class="d hide">${s.later.filter(due).map(v=>`${v.volume}, ${day(v.released)}`).join('<br>')}</td><td class="d hide">${esc([s.source,s.by].filter(Boolean).join(', '))}</td></tr>`).join('')}</tbody></table>`:'<p class="d">Nothing here.</p>'}`;
+  $('#only').onchange=e=>{only=e.target.value;volumes()};document.querySelectorAll('tr[data-id]').forEach(r=>r.onclick=()=>fix(all[r.dataset.id]))}
+function fix(s){const d=$('dialog'),who={library_id:s.library_id,series:s.series},r=s.ruling,out=s.later.filter(v=>!due(v)),last=r.last||Math.max(...s.have,...out.map(v=>v.volume));
+  const gone=[...s.missing.map(volume=>({volume,released:'',isbn:''})),...s.later];
+  d.innerHTML=`<form><h1>${esc(s.series)}</h1><p class="d">${s.looking?'Asking every source again. This can take a minute.':!s.at?'Not looked up yet.':(s.source?`From ${esc(s.source)}. `:'No source lists any after yours. ')+`Checked ${fmt(s.at)}. `}${s.url?`<a href="${esc(s.url)}" target="_blank" rel="noopener">See it at ${esc(s.by)}</a>`:''}</p>
+  ${s.doubts.map((x,i)=>`<p class="w">${esc(x.say)}</p><p>${x.add?`<button type="button" class="btn" data-add="${i}">Add ${runs(x.add.map(v=>v.volume))}</button> <button type="button" class="btn plain" data-no="${i}">Leave ${x.add.length>1?'them':'it'} out</button>`:`<button type="button" class="btn plain" data-ok="${i}">It is right as it is</button>`}</p>`).join('')}
+  <div class="two"><label>Last volume that is out<input id="last" type="number" min="1" max="999" value="${last}"></label><label>The series<select id="ended">${options({'':'Goes on',yes:'Has ended'},r.ended?'yes':'')}</select></label></div>
+  <h2>${gone.length?`Volumes you don’t have, ${gone.length}`:'You have them all'}</h2>${gone.length?`<table><thead><tr><th>Volume</th><th>Release date</th><th>Barcode</th><th>Real</th></tr></thead><tbody>${gone.map(v=>`<tr data-n="${v.volume}"><td>${v.volume}</td><td><input class="in" name="released" value="${esc(v.released)}" placeholder="2027-03-09" aria-label="Release date of ${v.volume}"></td><td><input class="in" name="isbn" value="${esc(v.isbn)}" inputmode="numeric" aria-label="Barcode of ${v.volume}"></td><td><input type="checkbox" checked aria-label="${v.volume} is a real book"></td></tr>`).join('')}</tbody></table><p class="d">With a barcode alone, your server finds the date and the cover.</p>`:''}
+  ${r.never.length?`<p>Left out: ${runs(r.never)} <button type="button" class="btn plain" id="back">Put back</button></p>`:''}<p class="w" role="alert"></p>
+  <div class="acts"><button type="button" class="btn plain" id="look" ${s.looking?'disabled':''}>Ask the sources again</button><button type="button" class="btn plain" id="no">Close</button><button class="btn">Save</button></div></form>`;
+  if(!d.open)d.showModal();clearTimeout(fix.t);const say=t=>d.querySelector('[role=alert]').textContent=t,done=async()=>{S=await api('GET','/api/summary');nav();volumes()};$('#no').onclick=()=>{clearTimeout(fix.t);d.close()};
+  const put=async b=>{try{const n=await api('PUT','/api/volumes',{...who,last:r.last,ended:r.ended,never:r.never,own:r.own,right:r.right,...b});await done();fix(n)}catch(x){say(x.message)}},own=(vs,by)=>({...r.own,...Object.fromEntries(vs.map(v=>[v.volume,{released:v.released,isbn:v.isbn,source:by}]))});
+  d.querySelectorAll('[data-add]').forEach(b=>b.onclick=()=>{const vs=s.doubts[b.dataset.add].add;put({own:own(vs.map(v=>({...v,isbn:''})),s.by)})});
+  d.querySelectorAll('[data-no]').forEach(b=>b.onclick=()=>put({never:[...r.never,...s.doubts[b.dataset.no].add.map(v=>v.volume)]}));
+  d.querySelectorAll('[data-ok]').forEach(b=>b.onclick=()=>put({right:[...r.right,s.doubts[b.dataset.ok].say]}));
+  if($('#back'))$('#back').onclick=()=>put({never:[]});
+  const wait=()=>fix.t=setTimeout(async()=>{const n=await api('GET','/api/volumes?'+new URLSearchParams(who));if(!d.open)return;n.looking?wait():(await done(),fix(n))},2000);if(s.looking)wait();
+  $('#look').onclick=async()=>{try{fix(await api('POST','/api/volumes/look',who))}catch(x){say(x.message)}};
+  d.querySelector('form').onsubmit=e=>{e.preventDefault();const b={},ended=!!$('#ended').value,n=+$('#last').value,never=[...r.never],mine=[];
+    d.querySelectorAll('tr[data-n]').forEach((t,i)=>{const v=gone[i],[a,c,ok]=[...t.querySelectorAll('input')];if(!ok.checked)never.push(v.volume);else if(a.value!==v.released||c.value!==v.isbn)mine.push({volume:v.volume,released:c.value!==v.isbn&&a.value===v.released?'':a.value.trim(),isbn:c.value.trim()})});
+    if(ended!==r.ended||n!==last)Object.assign(b,{ended,last:n});put({...b,never,own:{...own(mine,''),...Object.fromEntries(never.map(k=>[k,undefined]))}})}}
 const KEYS={google_books:['Google Books','Better matches for books and manga',{GOOGLE_BOOKS_KEY:'API key'}],igdb:['IGDB','Game covers, details and title search',{IGDB_CLIENT_ID:'Client ID',IGDB_CLIENT_SECRET:'Client secret'}]};
 function server(){const b=S.backup||{};
   $('section').innerHTML=`<h1>Server and backups</h1><h2>Backups</h2>

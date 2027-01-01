@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.13.0
+
+- Set a series' list of volumes straight yourself. The new button on a series says how many there are, adds one that is missing, leaves out one that isn't a real book, and tells your server that a series has ended. What you say goes before every source, and stays
+- When two sources don't agree on a series, or none knows it, that button turns yellow, and Matches in Settings lists it with a question you can answer with one touch
+- Touch a missing volume to correct just that one: its date, its barcode, or that there is no such book
+- The web page has the same, with one table of every series: what you have, what is missing, what is coming, and who says so
+- Ask every source again for one series, right away
+- What comes from Anime News Network says so, with a link
+
 ## 1.12.1, server only
 
 - Older series show all the volumes that came out. Google doesn't know many of them, and the search gave up after two it couldn't find. Your server now also reads Wikipedia's lists, found by the barcode of a volume you own

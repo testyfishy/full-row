@@ -13,7 +13,7 @@ import traceback
 from contextlib import contextmanager
 from statistics import median
 
-from . import db
+from . import db, lists
 
 ON = os.environ.get("PROBLEM_LOG", "").strip().lower() in ("1", "on", "true", "yes")
 FILE = db.DATA / "problems.db"  # kept apart, so it is never in a backup
@@ -102,22 +102,17 @@ def triage() -> dict:
 
 
 def volume_lists() -> dict:
-    """How well the lists of newer volumes hold up against another source, so that one that stops early is noticed here first."""
-    with session() as con:
-        fine = {r["key"]: r["at"] or "" for r in con.execute("SELECT * FROM handled")}
+    """How well the lists of volumes hold up against another source, so that one that stops early is noticed."""
     with db.session() as con:
-        seen = [json.loads(r["body"]) | {"since": r["at"][:10], "key": (k := key("volumes", r["code"])), "fine": fine.get(k, "") >= r["at"]} for r in con.execute(
-            "SELECT code, body, at FROM lookup_cache s WHERE code LIKE 'seen:%' AND EXISTS(SELECT 1 FROM lookup_cache n WHERE n.code='newer:'||substr(s.code,6)) ORDER BY at DESC")]
-    sure = [s for s in seen if s["by"] and not s["doubts"] and not s["alone"]]
-    pick = lambda *names: lambda s: {n: s[n] for n in names}
-    return dict(looked_at=len(seen), confirmed=len(sure), in_doubt=[*map(pick("key", "series", "doubts", "since"), (s for s in seen if s["doubts"] and not s["fine"]))],
-                only_here=[*map(pick("key", "series", "by", "alone"), (s for s in seen if s["alone"] and not s["doubts"] and not s["fine"]))],
-                unconfirmed=sorted(s["series"] for s in seen if not s["by"] and not s["doubts"]))
+        seen = [s for s in lists.series(con) if s["at"]]
+    return dict(looked_at=len(seen), confirmed=sum(bool(s["by"]) and not s["doubts"] and not s["alone"] for s in seen),
+                in_doubt={s["series"]: [d["say"] for d in s["doubts"]] for s in seen if s["doubts"]},
+                only_here={s["series"]: s["alone"] for s in seen if s["alone"] and not s["doubts"]})
 
 
 def handle(k: str) -> None:
     with session() as con:
-        con.execute("INSERT OR REPLACE INTO handled VALUES(?, coalesce((SELECT max(at) FROM events WHERE key=?), ?))", (k, k, db.now()))
+        con.execute("INSERT OR REPLACE INTO handled VALUES(?, (SELECT max(at) FROM events WHERE key=?))", (k, k))
 
 
 class Catch(logging.Handler):

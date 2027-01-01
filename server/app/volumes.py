@@ -253,7 +253,8 @@ def wiki_rows(text: str) -> list[dict]:
     return out
 
 
-def _wiki(client, search: str) -> list[str]:
+def _wiki(client, search: str) -> list[tuple[str, str]]:
+    """Each page's title and text."""
     try:
         r = client.get(WIKI, headers=UA, timeout=30, params=dict(action="query", format="json", formatversion=2, generator="search", gsrsearch=search, gsrlimit=6,
                                                                 prop="revisions", rvprop="content", rvslots="main"))
@@ -262,18 +263,18 @@ def _wiki(client, search: str) -> list[str]:
         raise SourceBusy("no answer from Wikipedia") from e
     if pages is None:
         raise SourceBusy(f"Wikipedia said {r.status_code}")
-    return [((p.get("revisions") or [{}])[0].get("slots") or {}).get("main", {}).get("content", "") for p in pages]
+    return [(p.get("title", ""), ((p.get("revisions") or [{}])[0].get("slots") or {}).get("main", {}).get("content", "")) for p in pages]
 
 
-def wikipedia(client, mine: list[dict]) -> list[dict] | None:
-    """What follows the last volume here on the list that has it. None when no list does. It knows old series that shops have forgotten."""
+def wikipedia(client, mine: list[dict]) -> tuple[list[dict], str] | None:
+    """What follows the last volume here on the list that has it, and that page. None when no list does. It knows old series that shops have forgotten."""
     owned = {(i["isbn"], int(i["volume"])) for i in mine if i.get("isbn")}
     numbers = {isbn for isbn, _ in owned}
     name = MARK.sub("", BIG.sub("", split_volume(mine[0]["title"])[0] or mine[0]["series"])).strip(" ,:()")
     if not owned or not name:
         return None
     best = None
-    for text in _wiki(client, f"{name} chapters volumes manga"):
+    for title, text in _wiki(client, f"{name} chapters volumes manga"):
         rows = wiki_rows(text)
         here = [k for k, v in enumerate(rows) if any((c, v["volume"]) in owned for c in v["all"])]
         if any(a["isbn"] == b["isbn"] and a["isbn"] in numbers for a, b in zip(rows, rows[1:])):
@@ -285,8 +286,10 @@ def wikipedia(client, mine: list[dict]) -> list[dict] | None:
             if v["volume"] != rows[k]["volume"] + len(run) + 1 or not v["isbn"] or not v["released"]:
                 break  # the next series on the page, or not out in English
             run.append({"volume": v["volume"], "released": v["released"], "title": "", "isbn": v["isbn"]})
-        best = rows[k]["volume"], run
-    return None if best is None or _counts_otherwise(client, best[1]) else [v for v in best[1] if v["volume"] > max(i["volume"] for i in mine)]
+        best = rows[k]["volume"], run, "https://en.wikipedia.org/wiki/" + quote(title.replace(" ", "_"))
+    if best is None or _counts_otherwise(client, best[1]):
+        return None
+    return [v for v in best[1] if v["volume"] > max(i["volume"] for i in mine)], best[2]
 
 
 def _counts_otherwise(client, run: list[dict]) -> bool:
@@ -353,31 +356,35 @@ def numbers(client, mine: list[dict], kinds: list[str], n: int) -> list[str]:
     return out or [v["isbn"] for v in google(client, mine, kinds, most=1, after=n - 1, tries=1)]
 
 
-def later(client, mine: list[dict], kinds: list[str], pause=0.4) -> list[dict]:
-    """Each of `mine` has title, series, volume, publisher and isbn. Raises Partly when a source was busy and others had something."""
+def later(client, mine: list[dict], kinds: list[str], pause=0.4, said: list | None = None) -> list[dict]:
+    """Each of `mine` has title, series, volume, publisher and isbn. Raises Partly when a source was busy and others had something.
+    Who knew the series is added to `said`."""
     top = max(i["volume"] for i in mine)
     isbns = [i["isbn"] for i in mine if i.get("isbn")]
-    out, busy = None, False
+    out, busy, said = None, False, [] if said is None else said
     try:
         # Asked whatever the publisher says, since shops get that wrong. Each only answers for a book it made.
-        out = yen(client, isbns, top, pause)
-        if out is None:
-            out = seven_seas(client, mine, pause)
-        if out is None:
-            out = kodansha(client, mine, pause)
+        for name, ask in (("Yen Press", lambda: yen(client, isbns, top, pause)), ("Seven Seas", lambda: seven_seas(client, mine, pause)), ("Kodansha", lambda: kodansha(client, mine, pause))):
+            if (out := ask()) is not None:
+                said.append(name)
+                break
     except SourceBusy:
         busy = True  # the others know most of it too
     asked = out is not None
     if not asked:
         try:
-            out = wikipedia(client, mine)
+            if known := wikipedia(client, mine):
+                out = known[0]
+                said.append("Wikipedia")
         except SourceBusy:
             busy = True
     files = {isbn for v in out or [] for isbn in v.pop("files", ())}
     out = [v for v in out or [] if v["released"]]
     # Shops know of some volumes before the publisher's own site does.
     try:
-        out += google(client, mine, kinds, pause=pause, after=max((v["volume"] for v in out), default=None), sure=asked, never=files)
+        if shops := google(client, mine, kinds, pause=pause, after=max((v["volume"] for v in out), default=None), sure=asked, never=files):
+            out += shops
+            said.append("Google Books")
     except SourceBusy:
         busy = True
     # One nobody lists, before one that is out, is out as well.
@@ -396,47 +403,25 @@ NEWS = "https://cdn.animenewsnetwork.com/encyclopedia/api.xml?manga=~"
 RELEASE = re.compile(r'<release date="([\d-]+)"[^>]*\bean="(\d{13})"[^>]*>([^<]*?)\s*\((GN|Novel) (\d+)\)</release>')
 
 
-def news_network(client, mine: list[dict]) -> list[dict] | None:
-    """What Anime News Network lists after the last volume here, in the same edition. None when it doesn't know these books.
-    Only ever compared with, never shown: they ask for a link wherever their details are."""
+def news_network(client, mine: list[dict]) -> tuple[list[dict], str] | None:
+    """What Anime News Network lists after the last volume here, in the same edition, and where. None when it doesn't know these books.
+    They ask for a link wherever their details are, so that goes with it."""
     owned = {(i["isbn"], int(i["volume"])) for i in mine if i.get("isbn")}
     names = dict.fromkeys(MARK.sub("", BIG.sub("", n)).strip(" ,:()") for i in mine for n in (i["series"], split_volume(i["title"])[0]) if n)
     for name in list(filter(None, names))[:2]:
-        all_ = [(day, isbn, (family(html.unescape(said)), form), int(n)) for day, isbn, said, form, n in RELEASE.findall(_page(client, NEWS + quote(name)))]
-        same = {edition for _, isbn, edition, n in all_ if (isbn, n) in owned}
-        if same:
-            top = max(i["volume"] for i in mine)
-            return sorted(({"volume": n, "released": day, "isbn": isbn} for day, isbn, edition, n in all_ if edition in same and n > top), key=lambda v: v["volume"])
+        for page in re.split(r"<manga ", _page(client, NEWS + quote(name)))[1:]:
+            all_ = [(day, isbn, (family(html.unescape(said)), form), int(n)) for day, isbn, said, form, n in RELEASE.findall(page)]
+            if same := {edition for _, isbn, edition, n in all_ if (isbn, n) in owned}:
+                top, at = max(i["volume"] for i in mine), re.search(r'\bid="(\d+)"', page)
+                out = {n: {"volume": n, "released": day, "isbn": isbn} for day, isbn, edition, n in all_ if edition in same and n > top}
+                return [out[n] for n in sorted(out)], f"https://www.animenewsnetwork.com/encyclopedia/manga.php?id={at[1] if at else ''}"
         time.sleep(1)  # they ask for no more than one a second
     return None
 
 
-def second_look(client, mine: list[dict], found: list[dict], before=()) -> dict:
-    """Holds a list against one that had no part in it, and says what doesn't add up: a list that stops early looks just like one that is complete."""
-    settled = (date.today() - timedelta(days=90)).isoformat()  # sources differ for a while about what is new
-    by = "Anime News Network"
-    if (other := news_network(client, mine)) is None:
-        by, other = "Wikipedia", wikipedia(client, mine)
-    out = lambda vs: {v["volume"] for v in vs if v["released"] and v["released"] <= settled}
-    listed = lambda ns: ", ".join(f"{n:g}" for n in sorted(ns))
-    here, doubts, alone = {v["volume"] for v in found}, [], []
-    if other is None:
-        by = ""
-        if not found:
-            doubts.append("nobody knows this series, so nothing says whether there is more")
-    else:
-        if more := out(other) - here:
-            doubts.append(f"{by} also lists {listed(more)}")
-        alone = sorted(out(found) - {v["volume"] for v in other})  # seldom wrong, since that one is often behind
-    if gone := out(before) - here:
-        doubts.append(f"{listed(gone)} was listed before and no longer is")
-    today = date.today().isoformat()
-    last = max((v["volume"] for v in found if v["released"] and v["released"] <= today), default=0)
-    if late := {v["volume"] for v in found if v["released"] > today and v["volume"] < last}:
-        doubts.append(f"{listed(late)} is still to come while {last:g} is out")
-    books = [v["isbn"] for v in found if v["isbn"]]
-    if twice := {v["volume"] for v in found if books.count(v["isbn"]) > 1}:
-        doubts.append(f"{listed(twice)} are one and the same book")
-    if holes := {v["volume"] for v in found if not v["released"]}:
-        doubts.append(f"nothing is known about {listed(holes)}, only that later ones are out")
-    return {"by": by, "doubts": doubts, "alone": alone}
+def second_look(client, mine: list[dict], said: list[str]) -> dict:
+    """The same question to somebody who had no part in the answer, to hold the two against each other."""
+    by, known = "Anime News Network", news_network(client, mine)
+    if known is None and "Wikipedia" not in said:
+        by, known = "Wikipedia", wikipedia(client, mine)
+    return {"by": by, "other": known[0], "url": known[1]} if known else {"by": "", "other": [], "url": ""}

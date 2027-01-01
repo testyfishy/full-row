@@ -5,6 +5,7 @@ import 'main.dart';
 import 'model.dart';
 import 'state.dart';
 import 'ui.dart';
+import 'volumes.dart';
 
 const _days = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
 const _long = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
@@ -60,6 +61,7 @@ Future<void> showVolume(BuildContext context, Library l, String series, int volu
                 row(Icons.local_shipping_outlined, later?.out ?? true ? 'Ordered' : 'Pre-ordered', () => set('ordered'), on: state == 'ordered'),
                 for (final id in app.shops)
                   row(Icons.open_in_new, 'Find it at ${stores[id]!.name}', () => visit(context, id, shopFor(l, series, volume))),
+                row(Icons.edit_outlined, 'Correct this volume', () => fixVolume(context, l, series, volume)),
                 const SizedBox(height: 10),
               ],
             ),

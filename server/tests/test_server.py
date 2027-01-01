@@ -24,7 +24,7 @@ import pytest
 from fastapi.testclient import TestClient
 from PIL import Image
 
-from app import backup, codes, covers, db, decks, gate, gear, keys, lookup, main, problems, signin, volumes
+from app import backup, codes, covers, db, decks, gate, gear, keys, lists, lookup, main, problems, signin, volumes
 
 KEY = "test-token-0123456789"
 ME = {"username": "Aki", "password": "correct horse battery", "device": "Test phone"}
@@ -1153,40 +1153,82 @@ def test_a_book_with_a_maker_goes_before_one_without(sites, monkeypatch):
     assert [v["isbn"] for v in volumes.later(None, mine, ["manga"], pause=0)] == ["9781974717675"]
 
 
-def test_a_list_that_stops_early_is_noticed(api, sites, monkeypatch):
-    """How Kekkaishi stopped at 16 of 35, Drops of God went on to 41 and Zelda showed nothing, without anybody knowing."""
-    sold = lambda n, form="GN", name="Kekkai": f'<release date="2009-01-{n:02d}" href="https://x" ean="97800000000{n:02d}">{name} ({form} {n})</release>'
-    at = volumes.NEWS + "Kekkai"
-    sites[at] = "".join(map(sold, range(1, 6))) + sold(6, "eBook") + sold(7, name="Kekkai [UK]")
-    mine = [dict(title="Kekkai, Vol. 1", series="Kekkai", volume=1, publisher="VIZ", isbn="9780000000001")]
+def test_a_list_that_stops_early_is_noticed():
+    """How Kekkaishi stopped at 16 of 35, and Drops of God went on to 41, without anybody knowing."""
     v = lambda *ns, day="2009-01-01": [{"volume": n, "released": day, "title": "", "isbn": str(n)} for n in ns]
-    look = lambda found, before=(): volumes.second_look(None, mine, found, before)
-    assert look(v(2, 3, 4, 5)) == {"by": "Anime News Network", "doubts": [], "alone": []}
-    assert look(v(2, 3))["doubts"] == ["Anime News Network also lists 4, 5"]
-    assert look(v(2, 3, 4, 5, 6))["alone"] == [6]
-    assert look(v(2, 3, 4, 5) + v(6, day="2999-01-01"))["doubts"] == []  # announced
-    assert look(v(2, 3, 4, 5), v(2, 8))["doubts"] == ["8 was listed before and no longer is"]
-    assert look(v(2, 4, 5) + v(3, day=""))["doubts"] == ["nothing is known about 3, only that later ones are out"]
+    seen = {"from": "Google Books", "by": "ANN", "url": "", "other": v(2, 3, 4, 5), "gone": []}
+    say = lambda now, **more: [d["say"] for d in lists.doubts(now, seen | more, lists.EMPTY | more.get("r", {}))]
+    assert say(v(2, 3, 4, 5)) == [] and say(v(2, 3, 4, 5) + v(6, day="2999-01-01")) == []
+    assert say(v(2)) == ["ANN also lists 3 to 5."] and say(v(2), r={"right": ["ANN also lists 3 to 5."]}) == []
+    assert say(v(2), r={"never": [3]}) == ["ANN also lists 4 and 5."] and say(v(2), r={"last": 2, "on": "2026-01-01"}) == []
+    assert lists.doubts(v(2, 3), seen, lists.EMPTY)[0]["add"] == v(4, 5)
+    assert say(v(2, 3, 4, 5, 6)) == [] and lists.alone(v(2, 3, 4, 5, 6), seen) == {6}
+    assert say(v(2, 3, 4, 5), gone=v(2, 8)) == ["8 was listed before, and no longer is."]
     same = [{"volume": n, "released": day, "title": "", "isbn": isbn} for n, day, isbn in ((2, "2009-01-01", "a"), (3, "2999-01-01", "b"), (4, "2009-01-01", "c"), (5, "2009-01-01", "b"))]
-    assert look(same)["doubts"] == ["3 is still to come while 5 is out", "3, 5 are one and the same book"]
-    mine[0]["volume"] = 2  # counted differently there, so nothing can be said
-    assert look([]) == {"by": "", "doubts": ["nobody knows this series, so nothing says whether there is more"], "alone": []}
+    assert say(same) == ["3 is said to be still to come, but 5 is out.", "3 and 5 are one and the same book."]
+    nobody = {"by": "", "from": "", "other": []}
+    assert len(say([], **nobody)) == 1 and say([], **nobody | {"from": "Yen Press"}) == [] and say([], **nobody, r={"last": 1}) == []
+
+
+def test_another_source_is_asked_about_the_same_edition(sites):
+    sold = lambda n, form="GN", name="Kekkai": f'<release date="2009-01-{n:02d}" href="https://x" ean="97800000000{n:02d}">{name} ({form} {n})</release>'
+    sites[volumes.NEWS + "Kekkai"] = '<ann><manga id="7">other</manga><manga id="5008" gid="1">' + "".join(map(sold, range(1, 4))) + sold(4, "eBook") + sold(5, name="Kekkai [UK]") + "</manga></ann>"
+    mine = [dict(title="Kekkai, Vol. 1", series="Kekkai", volume=1, publisher="VIZ", isbn="9780000000001")]
+    seen = volumes.second_look(None, mine, [])
+    assert [x["volume"] for x in seen["other"]] == [2, 3] and seen["by"] == "Anime News Network" and seen["url"].endswith("manga.php?id=5008")
+    assert volumes.second_look(None, [mine[0] | {"volume": 2}], []) == {"by": "", "other": [], "url": ""}  # counted differently there
+
+
+def test_what_the_person_says_goes_before_every_source(api, monkeypatch):
     home = lib(api, "Manga")
-    made = api.post("/api/items", json={"library_id": home, "title": "Kekkai, Vol. 1", "series": "Kekkai", "volume": 1}).json()
-    with db.session() as con:
-        con.execute("INSERT INTO barcodes(code, item_id) VALUES('9780000000002', ?)", (made["id"],))
-    sites[at] = sites[at].replace('0001"', '0002"', 1)
-    monkeypatch.setattr(volumes, "later", lambda *a, **k: v(2))
+    for n in (1, 2, 5):
+        api.post("/api/items", json={"library_id": home, "title": f"Zel, Vol. {n}", "series": "Zel", "volume": n})
+    v = lambda *ns, day="2009-01-01": [{"volume": n, "released": day, "title": "", "isbn": f"x{n}"} for n in ns]
+    found = [v(6, 7, 8) + v(11, day="2999-01-01")]
+    monkeypatch.setattr(volumes, "later", lambda *a, said, **k: said.append("Google Books") or found[0])
+    monkeypatch.setattr(volumes, "second_look", lambda *a: {"by": "ANN", "url": "https://ann", "other": v(6, 7, 8, 9)})
+    monkeypatch.setattr(main, "preview_covers", lambda: None)
     main.newer(pause=0)
-    told = lambda: [s["doubts"] for s in problems.volume_lists()["in_doubt"] if s["series"] == "Kekkai"]
-    assert told() == [["Anime News Network also lists 3, 4, 5"]]
-    problems.handle(next(s["key"] for s in problems.volume_lists()["in_doubt"] if s["series"] == "Kekkai"))  # seen, and it is right
-    assert told() == []
-    monkeypatch.setattr(volumes, "later", lambda *a, **k: v(2, 3, 4, 5))
-    with db.session() as con:
-        con.execute("UPDATE lookup_cache SET at='2020' WHERE code LIKE 'newer:%:kekkai'")
+    at = {"library_id": home, "series": "Zel"}
+    get = lambda: api.get("/api/volumes", params=at).json()
+    says = lambda **k: api.put("/api/volumes", json=at | k)
+    nums = lambda: [x["volume"] for x in get()["later"]]
+    assert nums() == [6, 7, 8, 11] and get()["missing"] == [3, 4] and get()["source"] == "Google Books" and get()["url"] == "https://ann"
+    assert [d["say"] for d in get()["doubts"]] == ["ANN also lists 9."] and api.get("/api/summary").json()["unsure"][home]["zel"] == ["ANN also lists 9."]
+    assert api.get("/api/volumes").json()["series"][0]["series"] == "Zel"  # those to look at come first
+    add = {x["volume"]: {"released": x["released"], "source": "ANN"} for x in get()["doubts"][0]["add"]}
+    assert says(own=add).json()["doubts"] == [] and nums() == [6, 7, 8, 9, 11] and get()["later"][-2]["source"] == "ANN"
+    assert says(never=[3, 7]).status_code == 200 and nums() == [6, 8, 11] and get()["missing"] == [4]
+    summary = api.get("/api/summary").json()
+    assert summary["never"][home]["zel"] == [3, 7] and [x["volume"] for x in summary["newer"][home]["zel"]] == [6, 8, 11]
+    says(last=7)  # announced ones still show, and so does whatever comes out from now on
+    assert nums() == [6, 7, 11]
+    says(last=12, ended=True)
+    assert nums() == [6, 7, 8, 9, 10, 11, 12]
+    says(last=7, ended=True)
+    assert nums() == [6, 7] and get()["doubts"] == []
+    with db.session() as con:  # the sources change their mind, and it makes no difference
+        con.execute("UPDATE lookup_cache SET at='2020' WHERE code LIKE 'newer:%:zel'")
+    found[0] = v(6, 7, 8, 9, 10, 11)
     main.newer(pause=0)
-    assert told() == [] and problems.volume_lists()["confirmed"] >= 1
+    assert nums() == [6, 7]
+    monkeypatch.setattr(lookup, "by_code", lambda con, code: ({"released": "2018-05-01"}, False))
+    assert says(own={"6": {"isbn": "0-306-40615-2"}}).json()["later"][0] | {"cover": ""} == {"volume": 6, "released": "2018-05-01", "title": "", "isbn": "9780306406157", "cover": ""}
+    for bad in (dict(own={"6": {"isbn": "12"}}), dict(own={"6": {"released": "May"}}), dict(last=0)):
+        assert says(**bad).status_code == 422
+    says()
+    assert nums() == [6, 7, 8, 9, 10, 11] and api.get("/api/volumes", params=at | {"series": "Nothing"}).status_code == 404
+    with db.session() as con:
+        assert not con.execute("SELECT 1 FROM rulings").fetchone()
+    found[0] = v(6)
+    assert api.post("/api/volumes/look", json=at).json()["looking"] is True
+    while get()["looking"]:
+        time.sleep(.02)
+    assert nums() == [6] and get()["doubts"][0]["say"] == "ANN also lists 7 to 9."
+    lists.main(["right", "zel"])
+    assert get()["doubts"] == []
+    lists.main(["set", "zel", '{"last": 8}'])
+    assert nums() == [6, 7, 8] and problems.volume_lists()["looked_at"] >= 1
 
 
 def test_an_answer_that_was_cut_short_is_asked_for_again(api, monkeypatch):

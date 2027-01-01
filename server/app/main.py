@@ -27,7 +27,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from PIL import Image, ImageOps
 from pydantic import BaseModel, Field
 
-from . import backup, cards, codes, covers, db, decks, gear, keys, lookup, problems, sheet, signin, volumes
+from . import backup, cards, codes, covers, db, decks, gear, keys, lists, lookup, problems, sheet, signin, volumes
 from .gate import Gate
 
 TOKEN = os.environ.get("API_TOKEN", "")
@@ -401,10 +401,15 @@ def summary():
         libs = libraries(con)
         twice = len(duplicates(con))
         review = con.execute("SELECT count(*) FROM items WHERE needs_review=1").fetchone()[0]
-        later = {}
-        for r in con.execute("SELECT code, body FROM lookup_cache WHERE code LIKE 'newer:%' AND body<>'[]'"):
-            _, home, name = r["code"].split(":", 2)
-            later.setdefault(home, {})[name] = json.loads(r["body"])
+        later, unsure, never = {}, {}, {}
+        for (home, name), found in lists.newer(con).items():
+            if found:
+                later.setdefault(home, {})[name] = found
+        for s in lists.series(con):
+            if s["doubts"]:
+                unsure.setdefault(s["library_id"], {})[s["family"]] = [d["say"] for d in s["doubts"]]
+            if s["ruling"]["never"]:
+                never.setdefault(s["library_id"], {})[s["family"]] = s["ruling"]["never"]
         wants = wanted(con)
         for r in con.execute("SELECT * FROM previews WHERE cover<>''"):  # each volume's own cover, never that of another
             for v in (*wants, *later.get(r["library_id"], {}).get(r["family"], ())):
@@ -418,7 +423,7 @@ def summary():
         for r in con.execute(CHECKED):
             if doubts(r):
                 look[r["library_id"]] = look.get(r["library_id"], 0) + 1
-    return dict(libraries=[{**x, "count": counts.get(x["id"], 0)} for x in libs], needs_review=review, duplicates=twice, newer=later, look=look, wants=wants, places=spots, decks=owned, faces=faces,
+    return dict(libraries=[{**x, "count": counts.get(x["id"], 0)} for x in libs], needs_review=review, duplicates=twice, newer=later, unsure=unsure, never=never, look=look, wants=wants, places=spots, decks=owned, faces=faces,
                 keys=keys.status(), backup=backup.state(), log=problems.ON,
                 backups=[dict(name=f.name, bytes=f.stat().st_size) for f in backup.files()[:10]])
 
@@ -1117,49 +1122,137 @@ def number_firsts(most=20) -> None:
                 con.execute("INSERT OR REPLACE INTO lookup_cache VALUES(?,?,?)", (f"first:{r['code']}", json.dumps(place), db.now()))
 
 
+def numbered(con) -> dict[str, list[dict]]:
+    """The volumes here, by series."""
+    groups: dict[str, list[dict]] = {}
+    for r in con.execute("""SELECT i.title, i.series, i.volume, i.publisher, i.creators, i.library_id, i.created_at, l.sorts,
+                            (SELECT code FROM barcodes b WHERE b.item_id=i.id AND code LIKE '97%' LIMIT 1) AS isbn FROM items i JOIN libraries l ON l.id=i.library_id
+                            WHERE l.format='print' AND i.volume IS NOT NULL AND i.series<>'' AND i.volume<1000"""):
+        groups.setdefault(f"newer:{r['library_id']}:{db.family(r['series'])}", []).append(dict(r))
+    return groups
+
+
 def newer(most=25, pause=0.4) -> None:
     """Once a week for each series: which volumes came out, or are announced, after the last one here."""
     old = datetime.fromtimestamp(time.time() - 7 * 86400, timezone.utc).isoformat(timespec="seconds")
     number_firsts()
     with db.session() as con:
-        groups = {}
-        for r in con.execute("""SELECT i.title, i.series, i.volume, i.publisher, i.creators, i.library_id, i.created_at, l.sorts,
-                                (SELECT code FROM barcodes b WHERE b.item_id=i.id AND code LIKE '97%' LIMIT 1) AS isbn FROM items i JOIN libraries l ON l.id=i.library_id
-                                WHERE l.format='print' AND i.volume IS NOT NULL AND i.series<>'' AND i.volume<1000"""):
-            groups.setdefault(f"newer:{r['library_id']}:{db.family(r['series'])}", []).append(dict(r))
+        groups = numbered(con)
         known = {r["code"]: r["at"] for r in con.execute("SELECT code, at FROM lookup_cache WHERE code LIKE 'newer:%'")}
     # And right away once another volume of it has come in.
     due = sorted((k for k, g in groups.items() if known.get(k, "") < max(old, max(i["created_at"] for i in g))), key=lambda k: known.get(k, ""))[:most]
     with httpx.Client(timeout=15, headers=lookup.UA, follow_redirects=True) as client:
         for k in due:
-            kinds = groups[k][0]["sorts"].split() or ["manga", "light_novel", "book", "art_book"]
-            try:
-                found, at = volumes.later(client, groups[k], kinds, pause=pause), db.now()
-            except volumes.Partly as e:
-                # Keep what is known by now, never less than before, and ask again tomorrow.
-                found, at = e.found, datetime.fromtimestamp(time.time() - 6 * 86400, timezone.utc).isoformat(timespec="seconds")
-            partly = at < db.now()[:10]
-            with db.session() as con:
-                row = con.execute("SELECT body FROM lookup_cache WHERE code=?", (k,)).fetchone()
-            before = json.loads(row["body"]) if row else []
-            if partly:
-                found = sorted({v["volume"]: v for v in [*before, *found]}.values(), key=lambda v: v["volume"])
-            try:
-                seen = {"by": "", "alone": [], "doubts": ["a source was too busy to answer"]} if partly else volumes.second_look(client, groups[k], found, before)
-            except lookup.SourceBusy:
-                seen = None  # the last look still stands
-            with db.session() as con:
-                con.execute("INSERT OR REPLACE INTO lookup_cache VALUES(?,?,?)", (k, json.dumps(found), at))
-                if seen:
-                    look_again(con, k, groups[k][0]["series"], seen)
-            if partly:
+            if not look_for_more(client, k, groups[k], pause):
                 return
 
 
-def look_again(con, k: str, series: str, seen: dict) -> None:
-    """Keeps what a second look said of a series' volumes, with the day a doubt first came up. Read with python -m app.problems."""
-    code, body = k.replace("newer:", "seen:", 1), json.dumps({"series": series, **seen}, ensure_ascii=False)
-    con.execute("INSERT INTO lookup_cache VALUES(?,?,?) ON CONFLICT(code) DO UPDATE SET at=CASE WHEN body=excluded.body THEN at ELSE excluded.at END, body=excluded.body", (code, body, db.now()))
+def look_for_more(client, k: str, mine: list[dict], pause=0.4) -> bool:
+    """One series. False when a source was too busy: then what is known stays, never less than before, and it is asked again tomorrow."""
+    said, partly, at = [], False, db.now()
+    try:
+        found = volumes.later(client, mine, mine[0]["sorts"].split() or ["manga", "light_novel", "book", "art_book"], pause=pause, said=said)
+    except volumes.Partly as e:
+        found, partly, at = e.found, True, datetime.fromtimestamp(time.time() - 6 * 86400, timezone.utc).isoformat(timespec="seconds")
+    try:
+        seen = None if partly else volumes.second_look(client, mine, said)
+    except lookup.SourceBusy:
+        seen = None  # the last look still stands
+    with db.session() as con:
+        row = con.execute("SELECT body FROM lookup_cache WHERE code=?", (k,)).fetchone()
+        before = {v["volume"]: v for v in json.loads(row["body"])} if row else {}
+        now = {v["volume"]: v for v in found}
+        if partly:
+            found = [v for _, v in sorted((before | now).items())]
+        con.execute("INSERT OR REPLACE INTO lookup_cache VALUES(?,?,?)", (k, json.dumps(found), at))
+        if seen:
+            seen |= {"from": " and ".join(said), "gone": [v for n, v in before.items() if n not in now and v["released"] and v["released"] <= at[:10]]}
+            con.execute("INSERT OR REPLACE INTO lookup_cache VALUES(?,?,?)", (k.replace("newer:", "seen:", 1), json.dumps(seen), at))
+    return not partly
+
+
+# What the person says of a series' volumes -----------------------------------------------------------------------------------
+
+DAY = r"^(\d{4}(-\d\d(-\d\d)?)?)?$"
+
+
+class OwnIn(BaseModel):
+    released: str = Field("", pattern=DAY)
+    isbn: str = Field("", max_length=20)
+    source: str = Field("", max_length=60)  # whose word this was, when it was taken over from somebody
+
+
+class RulingIn(BaseModel):
+    library_id: str
+    series: str = Field(min_length=1, max_length=300)
+    last: int | None = Field(None, gt=0, lt=1000)  # the last one that is out
+    ended: bool = False  # and no more will come
+    never: list[int] = Field([], max_length=1000)  # not real books
+    own: dict[int, OwnIn] = Field({}, max_length=1000)
+    right: list[str] = Field([], max_length=50)  # doubts that turned out to be nothing
+
+
+class SeriesIn(BaseModel):
+    library_id: str
+    series: str = Field(min_length=1, max_length=300)
+
+
+_looking: set[str] = set()
+
+
+def one_series(con, library_id: str, name: str) -> dict:
+    found = lists.series(con, library_id, name)
+    if not found:
+        raise HTTPException(404, "There is no series with numbers by that name here")
+    return found[0] | {"looking": f"newer:{library_id}:{found[0]['family']}" in _looking}
+
+
+@app.get("/api/volumes")
+def volume_lists(library_id="", series=""):
+    """One series, or all of them with the ones to look at first."""
+    with db.session() as con:
+        return one_series(con, library_id, series) if series else {"series": lists.series(con)}
+
+
+@app.put("/api/volumes")
+def volumes_rule(body: RulingIn, later: BackgroundTasks):
+    """The whole of what the person says, in place of what they said before."""
+    new, own = body.model_dump(exclude={"library_id", "series"}), {}
+    with db.session() as con:
+        library(con, body.library_id)
+        for n, v in new["own"].items():
+            if v["isbn"]:
+                code = codes.normalize(v["isbn"])
+                if not codes.is_isbn(code):
+                    raise HTTPException(422, "That isn't the number of a book. It has 13 digits and starts with 978 or 979.")
+                v["isbn"] = code
+                if not v["released"] and (about := lookup.by_code(con, code)[0]) and re.fullmatch(DAY, about.get("released") or ""):
+                    v["released"] = about["released"]
+            own[str(n)] = {k: x for k, x in v.items() if x}
+        lists.rule(con, body.library_id, body.series, new | {"own": own, "never": sorted({*new["never"]} - {*new["own"]})})
+        later.add_task(preview_covers)
+        return one_series(con, body.library_id, body.series)
+
+
+@app.post("/api/volumes/look")
+def volumes_look(body: SeriesIn):
+    """Ask every source again, now. It can take a minute, so ask how it goes with GET."""
+    k = f"newer:{body.library_id}:{db.family(body.series)}"
+    with db.session() as con:
+        mine = numbered(con).get(k)
+        one_series(con, body.library_id, body.series)
+
+    def work():
+        try:
+            with httpx.Client(timeout=15, headers=lookup.UA, follow_redirects=True) as client:
+                look_for_more(client, k, mine)
+        finally:
+            _looking.discard(k)
+    if mine and k not in _looking:
+        _looking.add(k)
+        threading.Thread(target=work, daemon=True).start()
+    with db.session() as con:
+        return one_series(con, body.library_id, body.series)
 
 
 _one_preview = threading.Lock()
@@ -1175,9 +1268,8 @@ def preview_covers(most=60, pause=0.5) -> None:
         old = datetime.fromtimestamp(time.time() - 3 * 86400, timezone.utc).isoformat(timespec="seconds")
         with db.session() as con:
             want = {(w["library_id"], w["family"], w["volume"]): "" for w in wanted(con)}
-            for r in con.execute("SELECT code, body FROM lookup_cache WHERE code LIKE 'newer:%' AND body<>'[]'"):
-                _, home, name = r["code"].split(":", 2)
-                for v in json.loads(r["body"]):
+            for (home, name), found in lists.newer(con).items():
+                for v in found:
                     key = (home, name, v["volume"])
                     if key in want or v["released"] >= since:
                         want[key] = v["isbn"]

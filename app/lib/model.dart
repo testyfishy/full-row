@@ -359,13 +359,14 @@ List<Series> byDeck(List<Deck> decks, Iterable<Item> items) {
 }
 
 class Series {
-  Series(this.name, this.items, {this.deck, this.have = 0, this.lacks = const [], this.loose = false});
+  Series(this.name, this.items, {this.deck, this.have = 0, this.lacks = const [], this.loose = false, this.never = const {}});
   final String name;
   final List<Item> items;
   final Deck? deck; // a deck bought ready to play, how many of its cards are here, and the printings that aren't
   final int have;
   final List<String> lacks;
   final bool loose; // cards of a set that came in none of the decks
+  final Set<int> never; // numbers that no book has, as the person said
   int get read => items.where((i) => i.status == 'done').length;
 
   /// The one whose cover stands for all: the first that has one.
@@ -379,7 +380,7 @@ class Series {
     final top = have.reduce((a, b) => a > b ? a : b);
     return [
       for (var n = 1; n < top; n++)
-        if (!have.contains(n)) n,
+        if (!have.contains(n) && !never.contains(n)) n,
     ];
   }
 }
