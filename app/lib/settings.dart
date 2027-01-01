@@ -11,6 +11,7 @@ import 'main.dart';
 import 'model.dart';
 import 'signin.dart';
 import 'state.dart';
+import 'releases.dart';
 import 'ui.dart';
 
 /// A short first page, and a page for each topic. Unfolded, the two sit side by side.
@@ -398,10 +399,14 @@ class _Buying extends StatelessWidget {
   Widget build(BuildContext context) {
     final app = AppScope.of(context), d = app.defaults, on = List<String>.from(d['stores']);
     return _Page('Releases and shopping', [
-      _head(context, 'Find missing volumes at'),
+      const Following(),
+      _head(context, 'Find what you want at'),
       for (final MapEntry(:key, :value) in stores.entries)
         _Switch(value.name, on.contains(key), (yes) => app.setDefault('stores', [...on.where((s) => s != key), if (yes) key])),
-      _note(context, 'Touch a missing volume to see it there. With more than one on, you pick each time.'),
+      _note(
+        context,
+        'Touch something you don’t have to see it there. These are plain searches: nobody earns anything from them. Games are searched at Amazon.',
+      ),
       _head(context, 'Show releases as'),
       _oneOf(context, const {'list': 'A list', 'month': 'A month'}, d['releases'], (v) => app.setDefault('releases', v)),
       if (app.reminders != null) ...[
@@ -419,7 +424,7 @@ class _Buying extends StatelessWidget {
             await app.setDefault('remindListed', yes);
             await app.planReminders();
           }),
-        _note(context, 'At 9 in the morning, for series you have.'),
+        _note(context, 'At 9 in the morning, for series you have and for anything on your list or ordered.'),
       ],
     ]);
   }
@@ -449,6 +454,7 @@ class _Sources extends StatelessWidget {
       const _Row('The boxes of games', 'GameTDB, Libretro'),
       _note(context, 'Is the box of a game missing? Anyone can add it at gametdb.com, and it shows up here.'),
       const _Row('Photos of consoles', 'Wikimedia Commons, Flickr'),
+      const _Row('What is coming', 'Seven Seas, Yen Press, RanobeDB, Anime News Network, IGDB, Nintendo Life'),
     ]);
   }
 }

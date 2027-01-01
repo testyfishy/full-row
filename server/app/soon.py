@@ -126,7 +126,7 @@ def name_of(title: str) -> str:
 
 
 LIFE = "https://www.nintendolife.com/"
-LIFE_GAME = re.compile(r'<li[^>]*>\s*<a href="([^"]+)">(.*?)</a>\s*\(Switch 2\)\s*(?:<br\s*/?>)?\s*<em>(.*?)</em>', re.S)
+LIFE_GAME = re.compile(r'<li[^>]*>\s*<a href="(games/[^"]+)">([^<]+)</a>\s*\(Switch 2\)\s*(?:<br\s*/?>)?\s*<em>([^<]*)</em>')
 MONTHS = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"]
 
 
@@ -188,6 +188,9 @@ def games(client, platform: str) -> list[dict]:
     return out
 
 
+AFTER = "edition|deluxe|standard|launch|collector|dayone|special|limited|ultimate|gold|premium|complete|steelbook|physical|video|for|xbox|playstation|ps[45]|nintendo"
+
+
 def has_box(client, title: str, platform: str) -> str:
     """'physical' when a shop has the box under a barcode, 'digital' when the box holds only a code, and nothing when there is none to be found."""
     try:
@@ -200,7 +203,8 @@ def has_box(client, title: str, platform: str) -> str:
     want = name_of(title)
     for i in d.get("items", []):
         it = i.get("title", "")
-        if lookup.guess_platform(it) == platform and (got := name_of(lookup.tidy_retail_title(it, platform))) and (got == want or got.startswith(want + " ") or got.startswith(want)):
+        on, got = lookup.guess_platform(it), name_of(lookup.tidy_retail_title(it, platform))
+        if (on == platform or on == "Xbox Series X" and platform.startswith(on)) and re.match(rf"{re.escape(want)}($|{AFTER})", got):
             return "digital" if re.search(r"code in (?:a )?box|digital (?:code|download)|download code", it, re.I) else "physical"
     return ""
 

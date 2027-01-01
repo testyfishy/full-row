@@ -7,6 +7,7 @@ import 'libraries.dart';
 import 'main.dart';
 import 'many.dart';
 import 'model.dart';
+import 'releases.dart';
 import 'platforms.dart';
 import 'series.dart';
 import 'shelf.dart';
@@ -300,9 +301,15 @@ class _Shortcuts extends StatelessWidget {
   const _Shortcuts();
   @override
   Widget build(BuildContext context) {
-    final app = AppScope.of(context), look = Look.of(context), d = app.defaults, books = app.libraries.any((l) => l.isPrint);
+    final app = AppScope.of(context), look = Look.of(context), d = app.defaults, books = app.libraries.any((l) => l.isPrint || l.format == 'game');
     final all = [
-      if (books && d['releasesLine'] == true) (Icons.calendar_month_outlined, 'Releases', 'releases', app.releases.coming.length),
+      if (books && d['releasesLine'] == true)
+        (
+          Icons.calendar_month_outlined,
+          'Releases',
+          'releases',
+          app.releases.coming.where((r) => r.mine || r.platform.isNotEmpty || r.state.isNotEmpty).length,
+        ),
       if (books && d['shoppingLine'] == true) (Icons.shopping_cart_outlined, 'Shopping list', 'shopping', app.wants.length),
       if (d['shelvesLine'] == true) (Icons.shelves, 'Shelves', 'shelves', app.places.length),
     ];

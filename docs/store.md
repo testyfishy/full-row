@@ -18,7 +18,7 @@ What the App Store page says, and the answers Apple asks for. Kept here so they 
 
 > Full Row needs a small server that you run yourself, on a computer at home with Docker. The setup guide is on GitHub. Without one, you can look around in a sample collection.
 >
-> Keep track of your manga, light novels, books, video games, consoles, and Magic and Pokémon cards. Scan a barcode or a card with the camera. See what you own, which volumes are missing, and what is coming out. Keep a shopping list and a release calendar.
+> Keep track of your manga, light novels, books, video games, consoles, and Magic and Pokémon cards. Scan a barcode or a card with the camera. See what you own, which volumes are missing, and what is coming out. Keep a shopping list and a release calendar. Links to stores are plain searches, and nobody earns anything from them.
 >
 > Your whole catalog is on the phone, so it works in a shop with no signal.
 >

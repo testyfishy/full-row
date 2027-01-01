@@ -25,6 +25,8 @@ Many volume lists come from [Wikipedia](https://en.wikipedia.org), kept up by it
 
 Photos of consoles come from [Wikimedia Commons](https://commons.wikimedia.org). Most of them were taken by [Evan Amos](https://commons.wikimedia.org/wiki/User:Evan-Amos), who gave them to the public domain. Photos of other colors and editions come from Flickr, found with [Openverse](https://openverse.org).
 
+Nintendo Life keep count of which Switch 2 games are really on their card, and the readers at [RanobeDB](https://ranobedb.org) of every light novel in English.
+
 The boxes of games were scanned by collectors, and shared at [GameTDB](https://www.gametdb.com) and in [Libretro's thumbnails](https://github.com/libretro-thumbnails). If you own a game they don't have, add its box there.
 
 ## Built with

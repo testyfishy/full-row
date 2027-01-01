@@ -22,7 +22,8 @@ I collect things, and the apps for keeping track of them wore me out. They show 
 - **Scan it in.** Point the camera at a barcode, or at a Magic or Pokémon card.
 - **Answer "do I have this one?" in the shop.** Your whole catalog is on the phone, so it works with no signal.
 - **Show the gaps.** Volumes you're missing, new ones that came out, and announced ones with their dates. When a source gets it wrong, you correct it in the app.
-- **Help you buy them.** A shopping list, a release calendar, and a reminder on the day if you want one.
+- **Help you buy them.** A shopping list, a release calendar for your series or for everything new, and a reminder on the day if you want one. For games you pick the consoles, and whether only real boxes count. Switch 2 game-key cards can be left out.
+- **Earn nothing from you.** The links to Amazon and Barnes & Noble are plain searches. There are no affiliate links, no ads and no kickbacks. Nobody gets a cent when you buy something.
 - **Remember where you are.** What you've read, played or beaten, your own tags, and which shelf something is on.
 - **Stay yours.** Everything is kept on your own server, backed up every night, and you can take it all out as a spreadsheet.
 

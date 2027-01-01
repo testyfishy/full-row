@@ -18,7 +18,10 @@
 | [GameTDB](https://www.gametdb.com) | The box of each game for Switch, 3DS, DS, Wii, Wii U, GameCube and PlayStation 3. Is one missing? [Add it there](https://www.gametdb.com), and everybody gets it | None |
 | [Libretro's thumbnails](https://github.com/libretro-thumbnails) | The boxes of other consoles | None |
 | [Openverse](https://openverse.org) | Photos of consoles on Flickr, free to use, for colors and limited editions | None |
-| [IGDB](https://www.igdb.com) | Game details, title search, and their posters | Your own, free |
+| [Seven Seas](https://sevenseasentertainment.com/release-dates/) and [Yen Press](https://yenpress.com/calendar) | What they are about to publish | None |
+| [RanobeDB](https://ranobedb.org) | Light novels that are coming, from every publisher. Open data, under the [Open Database License](https://opendatacommons.org/licenses/odbl/) | None |
+| [Nintendo Life](https://www.nintendolife.com/guides/every-nintendo-switch-2-game-key-card-release) | Which Switch 2 games are on their card, and which cards are only a key | None |
+| [IGDB](https://www.igdb.com) | Game details, title search, their posters, and when they come out | Your own, free |
 | [TheGamesDB](https://thegamesdb.net) | The boxes of PlayStation 4 and 5, Xbox and Switch 2 games | Your own, free, optional |
 
 Add keys in the app's Settings or on the web page. They stay on your server in their own file and are not in the backups.

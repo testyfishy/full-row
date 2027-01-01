@@ -160,6 +160,8 @@ class AppState extends ChangeNotifier {
     'outerInRowSize': null,
     'folds': false, // this phone has shown the app on two screens
     'stores': <String>['amazon', 'bn'], // where to look for a missing volume
+    'track': <String, dynamic>{}, // for each library of books: 'mine' (the series here), 'all' that comes out, or 'off'
+    'trackGames': <String, dynamic>{}, // for each console: 'full' game cards, anything 'boxed', or 'all'
     'releases': 'list', // the calendar as a list, or as a month
     'remind': false, // a notification the day a volume comes out
     'remindListed': false, // only for volumes on the shopping list or ordered
@@ -390,18 +392,99 @@ class AppState extends ChangeNotifier {
       if (l.out) l.volume,
   ];
 
-  /// Every volume to come, soonest first, and what came out in the last three months and isn't here. Only for series in the library.
-  ({List<Release> coming, List<Release> lately}) get releases {
-    final all = <Release>[
+  // What is coming ----------------------------------------------------------
+
+  /// Which books of a library to follow. Everything can only be known for manga and light novels.
+  String track(Library l) => (defaults['track'] as Map)[l.id] as String? ?? 'mine';
+  List<String> kindsOf(Library l) => l.isPrint
+      ? [
+          for (final k in const ['manga', 'light_novel'])
+            if (l.sorts.contains(k)) k,
+        ]
+      : const [];
+  void setTrack(Library l, String v) => unawaited(setDefault('track', {...Map<String, dynamic>.from(defaults['track'] as Map), l.id: v}));
+
+  /// Which games to follow, by console.
+  Map<String, String> get trackGames => Map<String, String>.from(defaults['trackGames'] as Map);
+  void setTrackGames(String platform, String? v) =>
+      unawaited(setDefault('trackGames', {...trackGames, platform: ?v}..removeWhere((k, _) => k == platform && v == null)));
+
+  /// What the server knows beyond the series here, and what it is still looking up for the first time.
+  List<Map<String, dynamic>> soon = [];
+  List<String> soonFirst = [];
+  bool soonKey = true; // the server can ask IGDB
+
+  List<String> get _follows => [
+    for (final k in {
       for (final l in libraries)
-        if (l.isPrint && summary['newer']?[l.id] != null)
-          for (final s in seriesOf(l))
-            for (final v in _later(l, s)) (library: l, series: s, later: v, state: wantState(l, s.name, v.volume)),
-    ]..sort((a, b) => a.later.released.compareTo(b.later.released));
+        if (track(l) == 'all') ...kindsOf(l),
+    })
+      k,
+    if (gameLibrary != null) ...trackGames.keys,
+  ];
+  Library? get gameLibrary => libraries.where((l) => l.format == 'game').firstOrNull;
+
+  Future<void> loadSoon() async {
+    final what = _follows;
+    if (what.isEmpty) {
+      return go(() {
+        soon = [];
+        soonFirst = [];
+      });
+    }
+    final r = await call('GET', '/api/soon?what=${Uri.encodeQueryComponent(what.join(','))}');
+    go(() {
+      soon = List<Map<String, dynamic>>.from(r['items']);
+      soonFirst = List<String>.from(r['first']);
+      soonKey = r['key'] == true;
+    });
+    unawaited(_saveCatalog());
+  }
+
+  /// Everything followed: to come, soonest first, out in the last three months and not here, and games that may not be what was asked for.
+  ({List<Release> coming, List<Release> lately, List<Release> unsure}) get releases {
+    final all = <Release>[], unsure = <Release>[], known = <String>{};
+    for (final l in libraries) {
+      if (!l.isPrint || track(l) == 'off' || summary['newer']?[l.id] == null) continue;
+      for (final s in seriesOf(l)) {
+        for (final v in _later(l, s)) {
+          known.add('${l.id}|${family(s.name)}|${v.volume}');
+          all.add(Release(l, s.name, v, wantState(l, s.name, v.volume), mine: true));
+        }
+      }
+    }
+    final games = gameLibrary, follow = trackGames;
+    if (soon.isNotEmpty) {
+      final home = {
+        for (final l in libraries)
+          if (track(l) == 'all')
+            for (final k in kindsOf(l)) k: l,
+      };
+      for (final i in items) {
+        known.add(i.platform.isNotEmpty ? '${family(i.title)}|${i.platform}' : '${i.libraryId}|${family(i.group)}|${i.volume?.floor() ?? 0}');
+      }
+      for (final j in soon) {
+        final name = j['title'] as String, platform = j['platform'] as String, v = Later(j);
+        final l = platform.isEmpty ? home[j['kind']] : games;
+        if (l == null || platform.isNotEmpty && !follow.containsKey(platform)) continue;
+        if (!known.add(platform.isEmpty ? '${l.id}|${family(name)}|${v.volume}' : '${family(name)}|$platform')) continue;
+        final it = Release(l, name, v, wantState(l, name, v.volume, platform: platform), from: j);
+        if (platform.isEmpty || follow[platform] == 'all') {
+          all.add(it);
+        } else if (it.media == 'physical' || follow[platform] == 'boxed' && (it.media == 'key_card' || it.media == 'box')) {
+          all.add(it);
+        } else if (it.media == 'box' || it.media.isEmpty) {
+          unsure.add(it); // a key card, or nothing but a code, is left out without a word
+        }
+      }
+    }
+    int order(Release a, Release b) => a.later.released.compareTo(b.later.released);
+    all.sort(order);
     final since = isoDate(DateTime.now().subtract(const Duration(days: 92)));
     return (
       coming: [...all.where((r) => !r.later.out)],
       lately: [...all.where((r) => r.later.out && r.later.released.compareTo(since) >= 0).toList().reversed],
+      unsure: [...unsure.where((r) => !r.later.out)]..sort(order),
     );
   }
 
@@ -413,7 +496,10 @@ class AppState extends ChangeNotifier {
     if (all.isEmpty) return all;
     final here = {
       for (final i in items)
-        if (i.volume != null) '${i.libraryId}|${family(i.group)}|${i.volume!.floor()}',
+        if (i.platform.isNotEmpty)
+          '${i.libraryId}|${family('${i.title} ${i.platform}')}|0'
+        else
+          '${i.libraryId}|${family(i.group)}|${i.volume?.floor() ?? 0}',
     };
     return all.where((w) => !here.contains('${w['library_id']}|${w['family']}|${w['volume']}')).toList();
   }
@@ -424,11 +510,17 @@ class AppState extends ChangeNotifier {
       if ((defaults['stores'] as List).contains(id)) id,
   ];
 
+  /// The ones to look in for a game on this console, or for a book without one.
+  List<String> shopsFor(String platform) => [
+    for (final id in shops)
+      if (platform.isEmpty || stores[id]!.games.isNotEmpty) id,
+  ];
+
   /// What is known about one volume that isn't here.
   Later? laterOf(Library l, Series s, int volume) => _later(l, s).where((v) => v.volume == volume).firstOrNull;
 
-  String wantState(Library l, String series, int volume) {
-    final f = family(series);
+  String wantState(Library l, String series, int volume, {String platform = ''}) {
+    final f = family(platform.isEmpty ? series : '$series $platform');
     for (final w in summary['wants'] ?? const []) {
       if (w['library_id'] == l.id && w['volume'] == volume && w['family'] == f) return w['state'];
     }
@@ -436,18 +528,31 @@ class AppState extends ChangeNotifier {
   }
 
   /// Put a volume on the list, mark it as ordered, or take it off. In a shop there may be no signal, so this can wait.
-  Future<void> want(Library l, String series, List<int> volumes, String state) async {
-    final f = family(series);
+  Future<void> want(
+    Library l,
+    String series,
+    List<int> volumes,
+    String state, {
+    String platform = '',
+    String cover = '',
+    String released = '',
+  }) async {
+    final f = family(platform.isEmpty ? series : '$series $platform');
+    final more = {
+      if (platform.isNotEmpty) 'platform': platform,
+      if (cover.startsWith('up-')) 'cover': cover,
+      if (released.isNotEmpty) 'released': released,
+    };
     go(
       () => summary['wants'] = [
         for (final w in summary['wants'] ?? const [])
           if (w['library_id'] != l.id || w['family'] != f || !volumes.contains(w['volume'])) w,
         if (state.isNotEmpty)
-          for (final v in volumes) {'library_id': l.id, 'series': series, 'family': f, 'volume': v, 'state': state},
+          for (final v in volumes) {'library_id': l.id, 'series': series, 'family': f, 'volume': v, 'state': state, ...more},
       ],
     );
     for (final v in volumes) {
-      await _enqueue('PUT', '/api/wants', {'library_id': l.id, 'series': series, 'volume': v, 'state': state});
+      await _enqueue('PUT', '/api/wants', {'library_id': l.id, 'series': series, 'volume': v, 'state': state, ...more});
     }
     unawaited(_saveCatalog());
     try {
@@ -472,8 +577,9 @@ class AppState extends ChangeNotifier {
     if (defaults['remind'] != true || reminders == null) return;
     final days = <DateTime, List<String>>{};
     for (final r in releases.coming) {
-      if (r.later.day case final day? when defaults['remindListed'] != true || r.state.isNotEmpty) {
-        (days[day] ??= []).add('${r.series.name}, Vol. ${r.later.volume}');
+      // Of everything that comes out, only what is on the list. That would be a lot of mornings.
+      if (r.later.day case final day? when r.state.isNotEmpty || r.mine && defaults['remindListed'] != true) {
+        (days[day] ??= []).add(r.platform.isEmpty ? volumeName(r.name, r.later.volume) : '${r.name} for ${r.platform}');
       }
     }
     try {
@@ -717,6 +823,7 @@ class AppState extends ChangeNotifier {
           _epoch = saved['epoch'];
           _rev = saved['rev'];
           summary = Map<String, dynamic>.from(saved['summary']);
+          soon = List<Map<String, dynamic>>.from(saved['soon'] ?? const []);
         }
       } catch (_) {
         // A damaged cache is only a copy; the next sync rebuilds it.
@@ -752,8 +859,7 @@ class AppState extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// What the back gesture closes next, innermost first. Null at the top, where it leaves the app.
-  /// The same for the button on screen: one step up from what fills it. A page that stands beside its list ([split]), or a preview that does
+  /// What the back button goes to: one step up from what fills it. A page that stands beside its list ([split]), or a preview that does
   /// ([fits]), isn't a step of its own, except where nothing else is left to go back from.
   void Function()? backOn({required bool fits, required bool split}) {
     if (tab == 2) return page.isEmpty || split && pageAbove.isEmpty ? null : back;
@@ -762,6 +868,7 @@ class AppState extends ChangeNotifier {
     return back;
   }
 
+  /// What the back gesture closes next, innermost first. Null at the top, where it leaves the app.
   void Function()? get back {
     if (ticked.isNotEmpty) return () => go(ticked.clear);
     if (picking && tab == 0) return stopPicking;
@@ -903,6 +1010,7 @@ class AppState extends ChangeNotifier {
     items = [];
     libraries = [];
     summary = {'log': summary['log']};
+    soon = [];
     _epoch = '';
     _rev = 0;
     tab = 0;
@@ -1128,6 +1236,7 @@ class AppState extends ChangeNotifier {
         'epoch': _epoch,
         'rev': _rev,
         'summary': summary,
+        'soon': soon,
         'libraries': [for (final l in libraries) l.json],
         'items': [for (final i in items) i.json],
       }),

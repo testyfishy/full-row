@@ -1341,7 +1341,7 @@ void main() {
         {'volume': 8, 'released': '2999-03', 'title': '', 'isbn': ''},
       ],
     };
-    final (:coming, :lately) = app.releases;
+    final (:coming, :lately, unsure: _) = app.releases;
     expect([...coming, ...lately].map((r) => r.later.volume), [7, 8, 6]);
     app.go(() => app.extra = 'releases');
     await tester.pumpAndSettle();
@@ -1357,6 +1357,90 @@ void main() {
     await tester.tap(find.byTooltip('Next month'));
     await tester.pumpAndSettle();
     expect(find.text('Nothing this month'), findsOneWidget);
+  });
+
+  testWidgets('everything new and games can be followed, and a key card never gets in among full game cards', (tester) async {
+    final sent = <String>[], app = await open(tester, with_: served(state(), sent));
+    final day = isoDate(DateTime.now().add(const Duration(days: 40)));
+    Map<String, dynamic> it(String kind, String title, int volume, [String platform = '', String media = '', String source = '']) => {
+      'id': title, 'kind': kind, 'title': title, 'volume': volume, 'platform': platform, 'media': media, 'released': day, 'human': '', //
+      'cover': 'up-${'a' * 14}.jpg', 'url': 'https://example.com', 'source': source, 'publisher': '', 'isbn': '',
+    };
+    app.libraries = [
+      Library({...app.libraries.first.json, 'sorts': ['manga']}),
+      ...app.libraries.skip(1),
+      lib('g', 'Games', 'game', 'covers'),
+    ];
+    app.soon = [
+      it('manga', 'Brand New', 1),
+      it('manga', 'Frieren', 1), // here already
+      for (final p in ['Nintendo Switch 2', 'PlayStation 5']) ...[
+        it('game', 'On Card', 0, p, 'physical'),
+        it('game', 'Only A Key', 0, p, 'key_card', 'IGDB, Nintendo Life'),
+        it('game', 'Some Box', 0, p, 'box'),
+        it('game', 'Who Knows', 0, p),
+      ],
+    ];
+    List<String> names(List<Release> some) => [
+      for (final r in some.where((r) => !r.mine)) '${r.name}${r.platform.isEmpty ? '' : ' ${platformOf(r.platform).short}'}',
+    ];
+    expect(names(app.releases.coming), isEmpty); // only the series here, until asked for more
+    app.setTrack(app.libraries.first, 'all');
+    app.setTrackGames('Nintendo Switch 2', 'full');
+    expect(names(app.releases.coming), ['Brand New', 'On Card Switch 2']);
+    expect(names(app.releases.unsure), ['Some Box Switch 2', 'Who Knows Switch 2']); // the key card is nowhere
+    app.setTrackGames('Nintendo Switch 2', 'boxed');
+    expect(names(app.releases.coming), ['Brand New', 'On Card Switch 2', 'Only A Key Switch 2', 'Some Box Switch 2']);
+    app.setTrackGames('Nintendo Switch 2', 'full');
+    app.setTrackGames('PlayStation 5', 'boxed');
+
+    app.go(() => app.extra = 'releases');
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Switch 2')); // only those
+    await tester.pumpAndSettle();
+    expect(find.text('Brand New, Vol. 1'), findsNothing);
+    await tester.tap(find.text('On Card'));
+    await tester.pumpAndSettle();
+    expect(find.text('Find it at Amazon'), findsOneWidget);
+    expect(find.text('Find it at Barnes & Noble'), findsNothing); // it has no games
+    await tester.tap(find.text('Pre-ordered'));
+    await tester.pumpAndSettle();
+    expect(sent.last, contains('"platform":"Nintendo Switch 2"'));
+    await tester.tapAt(const Offset(5, 5));
+    await tester.pumpAndSettle();
+    expect(find.text('Pre-ordered'), findsOneWidget);
+    await tester.tap(find.text('On Card'), warnIfMissed: false);
+    await tester.pumpAndSettle();
+    expect(find.text('Find it at Amazon'), findsNothing); // nothing left to do with it
+    await tester.longPress(find.text('On Card')); // except taking it back
+    await tester.pumpAndSettle();
+    expect(find.text('Find it at Amazon'), findsOneWidget);
+    await tester.tapAt(const Offset(5, 5));
+    await tester.pumpAndSettle();
+    expect(app.releases.coming.where((r) => r.state == 'ordered').single.platform, 'Nintendo Switch 2'); // not the one for PlayStation
+    app.go(() => app.extra = 'shopping');
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Switch 2, '), findsOneWidget);
+    app.items = [
+      ...app.items,
+      Item({'id': 'n', 'library_id': 'g', 'title': 'On Card', 'platform': 'Nintendo Switch 2'}),
+    ];
+    expect(app.wants.where((w) => w['platform'] != null), isEmpty); // it came in
+
+    app.go(() => app.extra = 'releases');
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('What to follow'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Xbox X|S'));
+    await tester.pumpAndSettle();
+    expect(app.trackGames['Xbox Series X|S'], 'boxed');
+    expect(tester.takeException(), isNull);
+  });
+
+  test('a store link is a plain search', () {
+    for (final s in stores.values) {
+      expect('${s.search}${s.games}', isNot(matches(RegExp('tag=|ref=|aff|cjevent|partner', caseSensitive: false))));
+    }
   });
 
   test('reminders are off until asked for, and only for days that are known', () async {

@@ -209,7 +209,9 @@ String plain(String s) => s.toLowerCase().replaceAll('&', 'and').replaceAll(_mar
 
 /// What a series is called once the differences between sources are set aside: punctuation, "The", a format such
 /// as (Manga), and the original title written beside the English one. The server has the same rule in db.py.
-String family(String series) {
+String family(String series) => _families[series] ??= _family(series); // worked out once for each name
+final _families = <String, String>{};
+String _family(String series) {
   var s = series.toLowerCase().replaceAll('×', ' x ').trim();
   final both = RegExp(r'^(.+?)(?: / |\s*\[)(.+?)\]?$').firstMatch(s);
   if (both != null && RegExp(r'[\u3040-\u9fff\uac00-\ud7af]').hasMatch(both[1]!) && RegExp('[a-z]').hasMatch(both[2]!)) s = both[2]!;
@@ -418,8 +420,10 @@ class Later {
     : volume = (j['volume'] as num).toInt(),
       released = j['released'] ?? '',
       title = j['title'] ?? '',
+      human = j['human'] ?? '',
       cover = j['cover'] ?? '';
-  final int volume;
+  final int volume; // none for a game
+  final String human; // such as 'Q1 2027', for what the date can't say
   final String released, title; // the date may be only a year and month
   final String cover; // its own, once there is one
 
@@ -441,25 +445,59 @@ class Later {
   DateTime? get day => RegExp(r'^\d{4}-\d\d-\d\d$').hasMatch(released) ? DateTime.tryParse(released) : null;
 
   String get when => switch (released.split('-')) {
+    _ when human.isNotEmpty => human,
     [final y, final m] => '${_months[(int.tryParse(m) ?? 1) - 1]} $y',
     _ => prettyDate(released),
   };
 }
 
-/// A volume to come, or out since the last one here, with the series it belongs to.
-typedef Release = ({Library library, Series series, Later later, String state});
+String volumeName(String name, int volume) => volume > 0 ? '$name, Vol. $volume' : name;
+
+/// Something to come, or out lately and not here: a volume of a series here ([mine]), another book, or a game for one console.
+class Release {
+  Release(this.library, this.name, this.later, this.state, {this.mine = false, Map<String, dynamic> from = const {}})
+    : platform = from['platform'] ?? '',
+      media = from['media'] ?? '',
+      cover = from['cover'] ?? later.cover,
+      url = from['url'] ?? '',
+      source = from['source'] ?? '',
+      publisher = from['publisher'] ?? '';
+  final Library library;
+  final String name, state, platform, media, cover, url, source, publisher;
+  final Later later;
+  final bool mine;
+
+  /// What a game comes on, as far as anyone has said.
+  String get kind => switch (media) {
+    'physical' => platform == 'Nintendo Switch 2' ? 'Full game card' : 'Boxed',
+    'key_card' => 'Game-key card',
+    'digital' => 'Code in a box',
+    'box' => 'Boxed, but nobody says if the game is on the card',
+    _ => 'No box found yet',
+  };
+}
+
+/// Which games of a console to follow, the strictest first. Only Switch 2 has cards without the game on them.
+Map<String, String> gameKinds(String platform) => switch (platform) {
+  'PC' => const {'all': 'The most awaited'},
+  'Nintendo Switch 2' => const {'full': 'Full game cards only', 'boxed': 'Key cards too', 'all': 'Downloads too'},
+  _ => const {'boxed': 'Boxed only', 'all': 'Downloads too'},
+};
+const followable = ['Nintendo Switch 2', 'Nintendo Switch', 'PlayStation 5', 'PlayStation 4', 'Xbox Series X|S', 'PC'];
 
 /// Where volumes are bought. The name of the book goes in place of %s.
+/// Plain searches, without anything in them that would earn someone money.
 const stores = {
-  'amazon': (name: 'Amazon', search: 'https://www.amazon.com/s?k=%s&i=stripbooks'),
-  'bn': (name: 'Barnes & Noble', search: 'https://www.barnesandnoble.com/search?q=%s'),
+  'amazon': (name: 'Amazon', search: 'https://www.amazon.com/s?k=%s&i=stripbooks', games: 'https://www.amazon.com/s?k=%s&i=videogames'),
+  'bn': (name: 'Barnes & Noble', search: 'https://www.barnesandnoble.com/search?q=%s', games: ''),
 };
 
 /// What to search a store for. A novel and its manga share a name, so it says which.
-String shopFor(Library l, String series, int volume) {
+String shopFor(Library l, String series, int volume, {String platform = ''}) {
+  if (platform.isNotEmpty) return '$series $platform';
   final name = series.replaceAll(RegExp(r'\s*\((?:light novel|novel|manga|comic|manhwa)\)', caseSensitive: false), '').trim();
   final kind = l.sorts.contains('light_novel') ? ' light novel' : (l.sorts.contains('manga') ? ' manga' : '');
-  return '$name Vol $volume$kind';
+  return '$name${volume > 0 ? ' Vol $volume' : ''}$kind';
 }
 
 /// "3, 5-7" reads better than a long list of numbers.

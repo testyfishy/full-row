@@ -20,6 +20,10 @@
 - Drag the notch between the list and the preview to share the screen as you like, touch it twice for even halves, and lock it in the view menu. Upright and sideways each keep their own
 - A new page in Settings, Layout, shows a plain drawing of your screen. Pull at it to change the size of covers, the space between them, tags, text, bars, tabs, letters and the preview. It counts once you save, for each screen of a folding phone by itself, and one button brings the default back
 - On a folding phone the back button is at the right with the tabs, where your thumb reaches it, and no longer at the top left. There is a switch for it in Settings, for any phone
+- Releases, for what you choose: every new manga and light novel in English or only your series, and new games for the consoles you pick. For games, only boxed ones or downloads too. For Switch 2, full game cards only if you like: a game-key card then never shows up, and one nobody is sure about is kept apart. The button is at the top right
+- What you pre-ordered is marked and steps back, so a tap does nothing. Hold it to take that back. Everything else opens the same sheet: your list, pre-ordered, Amazon, or Barnes & Noble for books
+- Games and new series can be on the shopping list too
+- Links to stores are plain searches. Nobody earns anything from them
 - With the preview open, tap the same thing again or an empty spot to close it
 - Consoles in a special color or edition no longer get a photo of the plain one. You can choose from shop photos and Flickr too
 

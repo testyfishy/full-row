@@ -11,7 +11,7 @@ import time
 import zipfile
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from io import BytesIO
 from pathlib import Path
 
@@ -1735,7 +1735,7 @@ def test_a_cover_to_come_is_looked_at_again(api, monkeypatch):
     monkeypatch.setattr(main, "better_cover", cover)
     with db.session() as con:
         con.execute("DELETE FROM previews")
-        con.execute("INSERT OR REPLACE INTO wants VALUES(?,?,?,?,?,?)", (home, "soon", 3, "Soon", "want", db.now()))
+        con.execute("INSERT OR REPLACE INTO wants(library_id, family, volume, series, state, at) VALUES(?,?,?,?,?,?)", (home, "soon", 3, "Soon", "want", db.now()))
     get = lambda: {r["volume"]: r["cover"] for r in db.connect().execute("SELECT * FROM previews WHERE family='soon'")}
     main.real_previews(pause=0)
     first = get()
@@ -1757,3 +1757,87 @@ def test_a_cover_to_come_is_looked_at_again(api, monkeypatch):
 
 def test_a_special_edition_never_gets_the_picture_of_the_plain_one():
     assert gear.plainly("PlayStation 3 System 80GB") and not gear.plainly("PSP-1000 Ceramic White") and not gear.plainly("Nintendo 3DS Silver Mario & Luigi Limited Edition")
+
+
+# What is coming ----------------------------------------------------------------------------------------------------------------
+
+def test_what_is_coming_is_put_together_from_every_place_that_says(api, monkeypatch):
+    from app import soon
+    ahead = lambda days: (date.today() + timedelta(days)).isoformat()
+    seas = f"""<tr><td>{ahead(9)}</td><td><a href="https://sevenseasentertainment.com/books/quiet/">Quiet Hill Vol. 3</a></td><td>Manga</td><td>979-8-88843-424-6</td></tr>
+               <tr><td>{ahead(9)}</td><td><a href="/x">Quiet Hill (Light Novel) Vol. 8 [Ebook]</a></td><td>Light Novel</td><td></td></tr>"""
+    ann = f"""<a href="releases.php?id=5"><font size="2"><b>Quiet Hill - [Hardcover] (GN 3)</b></font></a> <a title="Seven Seas">S</a> {ahead(9)}
+              <a href="releases.php?id=6"><font size="2"><b>Loud Valley (GN 2)</b></font></a> <a title="Viz Media">V</a> {ahead(20)}
+              <a href="releases.php?id=7"><font size="2"><b>Loud Valley (Blu-ray)</b></font></a> <a title="Viz Media">V</a> {ahead(20)}"""
+    life = {"game-key": '<h2>Confirmed</h2><li><a href="games/nintendo-switch-2/big">Big Port</a> (Switch 2)<br /><em>4th Mar 2099 / Somebody</em></li>'
+                        + "".join(f'<li><a href="games/a{n}">Old {n}</a> (Switch 2)<br /><em>4th Mar 2025 / X</em></li>' for n in range(30))
+                        + '<h2>Rumoured Switch 2 Game-Key Cards</h2><li><a href="games/b">Star Trip</a> (Switch 2)<br /><em>2099 / Y</em></li>',
+            "full-game": '<li class="first"><a href="games/c">Star Trip: Nintendo Switch 2 Edition</a> (Switch 2)<br /><em>Q1 2099 / Nintendo / Z</em></li>'}
+    def answer(req):
+        u = str(req.url)
+        for part, text in ((("release-dates", seas), ("releases.php", ann), ("yenpress", ""), *life.items())):
+            if part in u:
+                return httpx.Response(200, text=text)
+        if "ranobedb" in u:
+            return httpx.Response(200, json={"totalPages": 1, "releases": [{"id": 1, "release_date": int(ahead(12).replace("-", "")), "title": "Calm Sea, Vol. 2: Waves", "isbn13": "9798855404050", "image": None}]})
+        return httpx.Response(404)
+    client = httpx.Client(transport=httpx.MockTransport(answer))
+    monkeypatch.setattr(soon.time, "sleep", lambda s: None)
+    soon.look_books(client)
+    manga, novels = soon.ask(["manga"])["items"], soon.ask(["light_novel"])["items"]
+    assert [(i["title"], i["volume"], i["publisher"]) for i in manga] == [("Quiet Hill", 3, "Seven Seas"), ("Loud Valley", 2, "Viz Media")]  # one of each, and no discs
+    assert [(i["title"], i["volume"]) for i in novels] == [("Calm Sea", 2)]  # and no files
+
+    t = int(time.time())
+    made = lambda n, name, **more: {"date": t + n * 86400, "date_format": 0, "release_region": {"region": "worldwide"}, "game": {"id": n, "name": name, "hypes": 9, "cover": {"image_id": "x"}, **more}}
+    monkeypatch.setattr(lookup, "igdb", lambda client, what, ask: [made(5, "Big Port"), made(6, "Star Trip"), made(7, "Small Download", hypes=0), made(8, "Boxed"), made(9, "More Levels", game_type={"type": "DLC"})])
+    soon.look_games(client, "Nintendo Switch 2")
+    media = lambda: {i["title"]: i["media"] for i in soon.ask(["Nintendo Switch 2"])["items"]}
+    assert media() == {"Big Port": "key_card", "Star Trip": "physical", "Boxed": ""}
+    asked = []
+    def shop(req):
+        asked.append(req.url.params["s"])
+        return httpx.Response(200, json={"code": "OK", "items": [{"title": "Boxed - Nintendo Switch 2"}] if "Boxed" in asked[-1] else []})
+    shops = httpx.Client(transport=httpx.MockTransport(shop))
+    soon.look_boxes(shops, ["Nintendo Switch 2"], pause=0)
+    soon.look_boxes(shops, ["Nintendo Switch 2"], pause=0)
+    assert sorted(asked) == ["Boxed Nintendo Switch 2", "Small Download Nintendo Switch 2"]  # once each, and not for what is known
+    assert media()["Boxed"] == "box"  # a box, but nobody has said what is on the card
+
+    # A source that is away keeps what it said
+    monkeypatch.setattr(soon, "seven_seas", lambda c: (_ for _ in ()).throw(lookup.SourceBusy("away")))
+    soon.seven_seas.__name__ = "seven_seas"
+    soon.look_books(client)
+    assert len(soon.ask(["manga"])["items"]) == 2
+
+
+def test_only_what_is_followed_is_looked_up(api, monkeypatch):
+    from app import soon
+    with db.session() as con:
+        con.execute("DELETE FROM lookup_cache WHERE code LIKE 'soon:%'")
+        con.commit()
+    looked = []
+    monkeypatch.setattr(soon, "look_books", lambda c: looked.append("books"))
+    monkeypatch.setattr(soon, "look_games", lambda c, p: looked.append(p))
+    monkeypatch.setattr(soon, "look_boxes", lambda c, w: None)
+    soon.look()
+    assert looked == []
+    started = []
+    monkeypatch.setattr(main.threading, "Thread", lambda target, args=(), daemon=True: type("T", (), {"start": lambda self: started.append(args)})())
+    r = api.get("/api/soon?what=light_novel,Nintendo Switch 2,Bogus").json()
+    assert (r["items"], r["first"], started) == ([], ["light_novel", "Nintendo Switch 2"], [(["light_novel", "Nintendo Switch 2"],)])
+    soon.look()
+    assert looked == ["books", "Nintendo Switch 2"]
+
+
+def test_a_game_to_come_can_be_on_the_list_until_it_is_here(api):
+    home = lib(api, "Video Games")
+    body = {"library_id": home, "series": "Star Trip", "volume": 0, "platform": "Nintendo Switch 2", "released": "2099-03", "cover": "up-" + "a" * 14 + ".jpg", "state": "ordered"}
+    w = api.put("/api/wants", json=body).json()["wants"]
+    assert [(x["series"], x["platform"], x["released"], x["state"]) for x in w] == [("Star Trip", "Nintendo Switch 2", "2099-03", "ordered")]
+    api.post("/api/items", json={"library_id": home, "title": "Star Trip", "platform": "PlayStation 5"})
+    assert len(api.get("/api/summary").json()["wants"]) == 1  # for another console
+    api.post("/api/items", json={"library_id": home, "title": "Star Trip", "platform": "Nintendo Switch 2"})
+    assert api.get("/api/summary").json()["wants"] == []
+    assert api.put("/api/wants", json={**body, "cover": "../../etc"}).status_code == 422
+    assert api.get("/api/covers/up-" + "b" * 14 + ".jpg").status_code == 404

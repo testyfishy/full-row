@@ -133,6 +133,29 @@ class Sample extends http.BaseClient {
           'note': body['note'] ?? '', //
         });
         return {};
+      case ('GET', ['soon']):
+        final what = query['what']?.split(',') ?? const [];
+        String on(int days) => isoDate(DateTime.now().add(Duration(days: days)));
+        return {
+          'first': [],
+          'key': true,
+          'items': [
+            for (final (n, (kind, title, volume, platform, media, days)) in const [
+              ('manga', 'Paper Lanterns', 1, '', 'physical', 12),
+              ('light_novel', 'The Clockmaker’s Apprentice', 4, '', 'physical', 19),
+              ('game', 'Ember Coast', 0, 'Nintendo Switch 2', 'physical', 26),
+              ('game', 'Hollow Parade', 0, 'Nintendo Switch 2', 'key_card', 30),
+              ('game', 'Ember Coast', 0, 'PlayStation 5', 'physical', 26),
+              ('game', 'Nine Small Gods', 0, 'PlayStation 5', '', 47),
+              ('manga', 'A Cat at the Observatory', 3, '', 'physical', 54),
+            ].indexed)
+              if (what.contains(platform.isEmpty ? kind : platform))
+                {
+                  'id': 'soon-$n', 'kind': kind, 'title': title, 'volume': volume, 'platform': platform, 'media': media, 'released': on(days), //
+                  'human': '', 'publisher': '', 'isbn': '', 'url': '', 'source': '', 'cover': '',
+                },
+          ],
+        };
       case ('POST', ['items', 'move']):
         for (final id in body['ids']) {
           _item(id)['library_id'] = body['library_id'];
@@ -156,11 +179,11 @@ class Sample extends http.BaseClient {
         method == 'DELETE' ? all.remove(c) : c.addAll(body);
         return i;
       case ('PUT', ['wants']):
-        final f = family(body['series']);
+        final f = family(body['platform'] == null ? body['series'] : '${body['series']} ${body['platform']}');
         _wants.removeWhere((w) => w['library_id'] == body['library_id'] && w['family'] == f && w['volume'] == body['volume']);
         if (body['state'] != '') {
           final known = (_newer[body['library_id']]?[f] as List?)?.where((v) => v['volume'] == body['volume']).firstOrNull;
-          _wants.add({...body, 'family': f, 'cover': known?['cover'] ?? ''});
+          _wants.add({...body, 'family': f, 'cover': body['cover'] ?? known?['cover'] ?? ''});
         }
         return {'wants': _wants};
       case ('POST', ['places']):
