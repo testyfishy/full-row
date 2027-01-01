@@ -20,14 +20,14 @@ from pathlib import Path
 from typing import Literal
 
 import httpx
-from fastapi import BackgroundTasks, FastAPI, HTTPException, Request, Response
+from fastapi import BackgroundTasks, FastAPI, HTTPException, Query, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from PIL import Image, ImageOps
 from pydantic import BaseModel, Field
 
-from . import boxes, backup, cards, codes, covers, db, decks, gear, keys, lists, lookup, problems, sheet, signin, volumes
+from . import boxes, backup, cards, codes, covers, db, decks, gear, keys, lists, lookup, problems, sheet, signin, soon, volumes
 from .gate import Gate
 
 TOKEN = os.environ.get("API_TOKEN", "")
@@ -313,7 +313,7 @@ def fill_blanks(con, item_id: str, details: dict) -> None:
         con.execute(f"UPDATE items SET {','.join(f'{k}=?' for k in new)} WHERE id=?", [*new.values(), item_id])
 
 
-COVER_HOSTS = re.compile(r"(^|\.)(google\.com|penguinrandomhouse\.com|googleusercontent\.com|openlibrary\.org|archive\.org|hachettebookgroup\.com|igdb\.com|gametdb\.com|libretro\.com|thegamesdb\.net|yenpress\.com|staticflickr\.com|scryfall\.io|tcgdex\.net|openbd\.jp|hanmoto\.com|wikimedia\.org)$|^dw9to29mmj727\.cloudfront\.net$")
+COVER_HOSTS = re.compile(r"(^|\.)(google\.com|penguinrandomhouse\.com|googleusercontent\.com|openlibrary\.org|archive\.org|hachettebookgroup\.com|igdb\.com|gametdb\.com|libretro\.com|thegamesdb\.net|yenpress\.com|ranobedb\.org|staticflickr\.com|scryfall\.io|tcgdex\.net|openbd\.jp|hanmoto\.com|wikimedia\.org)$|^dw9to29mmj727\.cloudfront\.net$")
 
 
 MOST_BYTES, MOST_PIXELS = 8_000_000, 16_000_000  # a picture is unpacked in memory, and the container has 256 MB
@@ -1766,7 +1766,7 @@ def catch_up_loop() -> None:
     while True:
         time.sleep(60 if first else 900)
         first = False
-        for job in (catch_up, console_photos, enrich, refresh_cards, spot_decks, set_faces, tend_new, box_all, newer, preview_covers):
+        for job in (catch_up, console_photos, enrich, refresh_cards, spot_decks, set_faces, tend_new, box_all, newer, preview_covers, soon.look):
             try:
                 job()
             except Exception:  # one failing source must not stop the others
@@ -2037,7 +2037,10 @@ def box(item_id: str, body: BoxIn):
 class WantIn(BaseModel):
     library_id: str
     series: str = Field(min_length=1, max_length=300)
-    volume: int = Field(gt=0, lt=10000)
+    volume: int = Field(ge=0, lt=10000)  # none for a game, or a book on its own
+    platform: str = Field("", max_length=60)
+    cover: str = Field("", pattern=r"^(up-[0-9a-f]{14}\.jpg)?$")  # of something that isn't in the library, as the list of releases has it
+    released: str = Field("", pattern=r"^(\d{4}(-\d\d(-\d\d)?)?)?$")
     state: Literal["", "want", "ordered"]
 
 
@@ -2046,21 +2049,24 @@ def want(body: WantIn, later: BackgroundTasks):
     """On the list, ordered, or neither. Sending it twice changes nothing, so the phone can do this with no signal."""
     with db.session() as con:
         library(con, body.library_id)
-        key = (body.library_id, db.family(body.series), body.volume)
+        key = (body.library_id, db.family(f"{body.series} {body.platform}" if body.platform else body.series), body.volume)
         con.execute("DELETE FROM wants WHERE library_id=? AND family=? AND volume=?", key)
         if body.state:
-            con.execute("INSERT INTO wants(library_id, family, volume, series, state, at) VALUES(?,?,?,?,?,?)", (*key, body.series, body.state, db.now()))
+            con.execute("INSERT INTO wants(library_id, family, volume, series, state, at, platform, cover, released) VALUES(?,?,?,?,?,?,?,?,?)",
+                        (*key, body.series, body.state, db.now(), body.platform, body.cover, body.released))
             later.add_task(preview_covers)
         return {"wants": wanted(con)}
 
 
 def wanted(con) -> list[dict]:
     """What is still wanted. Whatever has come in since is taken off."""
-    rows = [dict(r) for r in con.execute("SELECT library_id, family, volume, series, state FROM wants ORDER BY series COLLATE NOCASE, volume")]
+    rows = [dict(r) for r in con.execute("SELECT library_id, family, volume, series, state, platform, cover, released FROM wants ORDER BY series COLLATE NOCASE, volume")]
     if not rows:
         return []
     here = {(r["library_id"], db.family(r["name"]), int(r["volume"]))
             for r in con.execute("SELECT library_id, coalesce(nullif(series,''),title) AS name, volume FROM items WHERE volume IS NOT NULL")}
+    if any(not r["volume"] for r in rows):
+        here |= {(r["library_id"], db.family(f"{r['title']} {r['platform']}" if r["platform"] else r["title"]), 0) for r in con.execute("SELECT library_id, title, platform FROM items WHERE volume IS NULL")}
     in_ = [r for r in rows if (r["library_id"], r["family"], r["volume"]) in here]
     con.executemany("DELETE FROM wants WHERE library_id=? AND family=? AND volume=?", [(r["library_id"], r["family"], r["volume"]) for r in in_])
     return [r for r in rows if r not in in_]
@@ -2244,8 +2250,50 @@ def key_save(service: str, values: dict[str, str]):
     return {"checked": checked, "keys": keys.status()}
 
 
+@app.get("/api/soon")
+def coming(what: str = Query("", max_length=300)):
+    """What is about to come out: 'manga', 'light_novel' and the names of consoles, with commas. It is looked up once a day, in the background."""
+    got = soon.ask([w for w in what.split(",") if w])
+    if stale := got.pop("stale"):
+        threading.Thread(target=soon.look, args=(stale,), daemon=True).start()
+    return got | {"key": bool(keys.get("IGDB_CLIENT_ID"))}
+
+
+_no_picture: dict[str, float] = {}
+
+
+def soon_picture(name: str) -> Path:
+    """The cover of something that isn't here, fetched the first time somebody looks at it."""
+    path, me = soon.PICTURES / name, None
+    if path.is_file():
+        return path
+    if _no_picture.get(name, 0) < time.time() - 86400 and (me := soon.about(name[3:-4])):
+        with httpx.Client(timeout=12, headers=lookup.UA, follow_redirects=True) as client:
+            def places():
+                if me["isbn"]:
+                    yield from lookup.publisher_covers(client, me["isbn"])
+                if me["cover"]:
+                    yield me["cover"]
+            try:
+                for url in places():
+                    try:
+                        img = Image.open(BytesIO(download(url, False)))
+                        img.thumbnail((480, 720))
+                        soon.PICTURES.mkdir(exist_ok=True)
+                        img.convert("RGB").save(path, "JPEG", quality=82)
+                        return path
+                    except (NoPicture, OSError, ValueError, Image.DecompressionBombError):
+                        continue
+            except (lookup.SourceBusy, httpx.HTTPError):
+                raise HTTPException(503, "The picture can't be had right now") from None
+    _no_picture[name] = time.time() if me else _no_picture.get(name, 0)
+    raise HTTPException(404)
+
+
 @app.get("/api/covers/{name}")
 def cover(name: str):
+    if re.fullmatch(r"up-[0-9a-f]{14}\.jpg", name):
+        return FileResponse(soon_picture(name), headers={"Cache-Control": "private, max-age=604800"})
     path = db.COVERS / Path(name).name
     if not path.is_file():
         raise HTTPException(404)

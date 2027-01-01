@@ -366,6 +366,8 @@ class _Moving extends StatelessWidget {
       }),
       _Switch('Lock the width of the preview', d['paneLock'], (on) => app.setDefault('paneLock', on)),
       _note(context, 'Until it is locked, drag the notch between the list and the preview. Touch the notch twice for even halves.'),
+      _Switch('Back button at the right, with the tabs', Pane.asideOf(context), (on) => app.setDefault('backAside', on)),
+      _note(context, 'Easier to reach on a wide phone. Off, it is at the top left.'),
       _Switch('Letters along the edge of a long list', d['letters'], (on) => app.setDefault('letters', on)),
       _note(context, 'Slide a finger along them to get to a letter. They show when a list is sorted by name.'),
       _Switch('Come back to the same spot in a list', d['place'], (on) => app.setDefault('place', on)),

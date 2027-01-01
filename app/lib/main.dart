@@ -124,6 +124,8 @@ class Shell extends StatelessWidget {
     app.onScreen(wide);
     final side = pad.right >= 60; // iPhone Duo puts the clock, camera and tabs down one side
     final sideWidth = side ? pad.right : 0.0;
+    // On a phone this wide the top left is out of reach, so the way back is at the right, with the tabs.
+    final aside = app.defaults['backAside'] as bool? ?? (side || app.defaults['folds'] == true);
     final onDetail = app.selectedId != null && app.tab < 2;
     final Widget page = switch (app.tab) {
       1 => const ReadingScreen(),
@@ -170,7 +172,7 @@ class Shell extends StatelessWidget {
       child: MediaQuery.removePadding(
         context: context,
         removeRight: side,
-        child: Pane(fits: fits, child: body),
+        child: Pane(fits: fits, backAside: aside, child: body),
       ),
     );
 
@@ -191,11 +193,14 @@ class Shell extends StatelessWidget {
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
                     Expanded(child: body),
-                    SideTabs(width: sideWidth),
+                    SideTabs(
+                      width: sideWidth,
+                      back: aside ? (room) => BackTab(fits: fits, room: room) : null,
+                    ),
                   ],
                 )
               : body,
-          bottomNavigationBar: side ? null : const BottomTabs(),
+          bottomNavigationBar: side ? null : BottomTabs(back: aside ? BackTab(fits: fits) : null),
         ),
       ),
     );
@@ -273,16 +278,54 @@ class _Tab extends StatelessWidget {
   }
 }
 
+/// The way back, with the tabs at the right, where the thumb is. It keeps its place, and is only faint while there is nowhere to go back to.
+class BackTab extends StatelessWidget {
+  const BackTab({super.key, required this.fits, this.room = 58});
+  final bool fits;
+  final double room; // as high as it may be
+  @override
+  Widget build(BuildContext context) {
+    final app = AppScope.of(context), look = Look.of(context), high = math.min(58 * app.layout('tabs'), room);
+    final go = app.backOn(fits: fits, split: settingsSplit(context));
+    return Semantics(
+      button: true,
+      enabled: go != null,
+      label: 'Back',
+      excludeSemantics: true,
+      onTap: go,
+      child: InkWell(
+        onTap: go,
+        child: SizedBox(
+          width: 84,
+          height: high,
+          child: Center(
+            child: Container(
+              width: high * .8,
+              height: high * .8,
+              decoration: BoxDecoration(
+                shape: BoxShape.circle,
+                border: Border.all(color: go == null ? look.line : look.accent, width: 1.5),
+              ),
+              child: Icon(Icons.arrow_back_ios_new, size: high * .36, color: go == null ? look.line : look.accent),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
 /// The clock, camera and Dynamic Island grow and shrink at the top of the strip, so the tabs sit at the bottom, as Apple's own do.
 /// They keep out of the top 200 points, and drop their labels where that leaves too little room.
 class SideTabs extends StatelessWidget {
-  const SideTabs({super.key, required this.width});
+  const SideTabs({super.key, required this.width, this.back});
   final double width;
+  final Widget Function(double room)? back;
   @override
   Widget build(BuildContext context) {
     final look = Look.of(context), tabs = _shownTabs(context);
     final bottom = math.max(MediaQuery.paddingOf(context).bottom, 14.0);
-    final each = (MediaQuery.sizeOf(context).height - 200 - bottom) / tabs.length;
+    final each = (MediaQuery.sizeOf(context).height - 200 - bottom) / (tabs.length + (back == null ? 0 : 1));
     final by = AppScope.of(context).layout('tabs'), label = 6 + 40 * by + MediaQuery.textScalerOf(context).scale(17 * by);
     final named = each >= label;
     return Container(
@@ -298,6 +341,11 @@ class SideTabs extends StatelessWidget {
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
+            if (back != null)
+              Padding(
+                padding: EdgeInsets.only(bottom: named ? (each - label).clamp(0, 14) : 0),
+                child: back!(each),
+              ),
             for (final (i, icon, name) in tabs)
               Padding(
                 padding: EdgeInsets.only(top: named ? (each - label).clamp(0, 20) : 16),
@@ -311,7 +359,8 @@ class SideTabs extends StatelessWidget {
 }
 
 class BottomTabs extends StatelessWidget {
-  const BottomTabs({super.key});
+  const BottomTabs({super.key, this.back});
+  final Widget? back;
   @override
   Widget build(BuildContext context) {
     final look = Look.of(context);
@@ -327,7 +376,7 @@ class BottomTabs extends StatelessWidget {
           padding: const EdgeInsets.only(top: 8),
           child: Row(
             mainAxisAlignment: MainAxisAlignment.spaceEvenly,
-            children: [for (final (i, icon, label) in _shownTabs(context)) _Tab(i, icon, label)],
+            children: [for (final (i, icon, label) in _shownTabs(context)) _Tab(i, icon, label), ?back],
           ),
         ),
       ),

@@ -423,11 +423,13 @@ class _Sketch extends StatelessWidget {
                 'tabs',
                 side > 0 ? Rect.fromLTWH(size.width - side, 0, side, size.height) : Rect.fromLTWH(0, size.height - low, size.width, low),
                 child: Padding(
-                  padding: side > 0 ? EdgeInsets.only(top: size.height * .42 * s, bottom: pad.bottom * s) : EdgeInsets.only(bottom: pad.bottom * s),
+                  padding: side > 0
+                      ? EdgeInsets.only(top: size.height * (Pane.asideOf(context) ? .32 : .42) * s, bottom: pad.bottom * s)
+                      : EdgeInsets.only(bottom: pad.bottom * s),
                   child: Flex(
                     direction: side > 0 ? Axis.vertical : Axis.horizontal,
                     mainAxisAlignment: MainAxisAlignment.spaceEvenly,
-                    children: [for (var k = 0; k < 3; k++) _blob(ink, 36 * tabs * s, 36 * tabs * s)],
+                    children: [for (var k = Pane.asideOf(context) ? -1 : 0; k < 3; k++) _blob(ink, 36 * tabs * s, 36 * tabs * s)],
                   ),
                 ),
               ),

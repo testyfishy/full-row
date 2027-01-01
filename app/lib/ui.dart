@@ -106,20 +106,22 @@ class BackTo extends StatelessWidget {
   final String label;
   final VoidCallback onTap;
   @override
-  Widget build(BuildContext context) => TextButton(
-    onPressed: onTap,
-    style: TextButton.styleFrom(foregroundColor: Colors.white, padding: const EdgeInsets.symmetric(horizontal: 8)),
-    child: Row(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        const Icon(Icons.arrow_back_ios_new, size: 18),
-        const SizedBox(width: 4),
-        Flexible(
-          child: Text(label, style: const TextStyle(fontSize: 16), maxLines: 1, overflow: TextOverflow.ellipsis),
-        ),
-      ],
-    ),
-  );
+  Widget build(BuildContext context) => Pane.asideOf(context)
+      ? const SizedBox()
+      : TextButton(
+          onPressed: onTap,
+          style: TextButton.styleFrom(foregroundColor: Colors.white, padding: const EdgeInsets.symmetric(horizontal: 8)),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const Icon(Icons.arrow_back_ios_new, size: 18),
+              const SizedBox(width: 4),
+              Flexible(
+                child: Text(label, style: const TextStyle(fontSize: 16), maxLines: 1, overflow: TextOverflow.ellipsis),
+              ),
+            ],
+          ),
+        );
 }
 
 /// Back to where a settings page came from. With the list still beside it there is nowhere to go back to.
@@ -462,9 +464,11 @@ String plural(int n, String one, [String? many]) => '$n ${n == 1 ? one : many ??
 
 /// Whether the screen has room for a preview beside the list.
 class Pane extends InheritedWidget {
-  const Pane({super.key, required this.fits, required super.child});
+  const Pane({super.key, required this.fits, this.backAside = false, required super.child});
   final bool fits;
+  final bool backAside; // the way back is beside the tabs, so the bars have none
+  static bool asideOf(BuildContext c) => c.dependOnInheritedWidgetOfExactType<Pane>()?.backAside ?? false;
   static bool of(BuildContext context) => context.dependOnInheritedWidgetOfExactType<Pane>()?.fits ?? false;
   @override
-  bool updateShouldNotify(Pane old) => old.fits != fits;
+  bool updateShouldNotify(Pane old) => old.fits != fits || old.backAside != backAside;
 }

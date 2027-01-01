@@ -180,6 +180,7 @@ class AppState extends ChangeNotifier {
     'outerShopRowSize': null,
     'goneLine': true,
     'layout': <String, dynamic>{}, // what was made larger or smaller, for the inner and the outer screen
+    'backAside': null, // the way back beside the tabs: on, off, or by itself on a phone that folds
     'paneLock': false, // no notch to drag the preview with
     'home': '', // all libraries, 'scan', or the id of one library
     'missing': true, // point out missing volumes
@@ -752,6 +753,15 @@ class AppState extends ChangeNotifier {
   }
 
   /// What the back gesture closes next, innermost first. Null at the top, where it leaves the app.
+  /// The same for the button on screen: one step up from what fills it. A page that stands beside its list ([split]), or a preview that does
+  /// ([fits]), isn't a step of its own, except where nothing else is left to go back from.
+  void Function()? backOn({required bool fits, required bool split}) {
+    if (tab == 2) return page.isEmpty || split && pageAbove.isEmpty ? null : back;
+    if (tab != 0) return selectedId == null ? null : back;
+    if (fits && !picking && ticked.isEmpty && openSeries != null) return leaveSeries;
+    return back;
+  }
+
   void Function()? get back {
     if (ticked.isNotEmpty) return () => go(ticked.clear);
     if (picking && tab == 0) return stopPicking;

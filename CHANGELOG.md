@@ -19,6 +19,7 @@
 - The preview opens beside the list on an unfolded phone held upright too, not only sideways
 - Drag the notch between the list and the preview to share the screen as you like, touch it twice for even halves, and lock it in the view menu. Upright and sideways each keep their own
 - A new page in Settings, Layout, shows a plain drawing of your screen. Pull at it to change the size of covers, the space between them, tags, text, bars, tabs, letters and the preview. It counts once you save, for each screen of a folding phone by itself, and one button brings the default back
+- On a folding phone the back button is at the right with the tabs, where your thumb reaches it, and no longer at the top left. There is a switch for it in Settings, for any phone
 - With the preview open, tap the same thing again or an empty spot to close it
 - Consoles in a special color or edition no longer get a photo of the plain one. You can choose from shop photos and Flickr too
 

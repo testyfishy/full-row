@@ -905,7 +905,7 @@ void main() {
       await tester.pumpWidget(LibraryApp(app));
       await tester.pump();
       final tabs = find.descendant(of: find.byType(SideTabs), matching: find.byType(InkWell));
-      expect(tabs, findsNWidgets(4));
+      expect(tabs, findsNWidgets(5)); // and the way back
       expect(tester.getTopLeft(tabs.first).dy, greaterThan(190), reason: '$size'); // the tallest seen ends at 183
       expect(tester.getBottomLeft(tabs.last).dy, lessThanOrEqualTo(size.height - 14));
     }
@@ -946,7 +946,7 @@ void main() {
     expect(wide(), greaterThan(800));
     await tester.tap(find.text('Frieren, Vol. 2'));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Manga').first); // out of the series: everything closes
+    await tester.tap(find.byType(BackTab)); // out of the series: everything closes
     await tester.pumpAndSettle();
     expect((wide() > 800, app.selectedId, app.openSeries), (true, null, null));
   });
@@ -1491,6 +1491,56 @@ void main() {
     await tester.tapAt(const Offset(300, 120)); // beside the only one in its row
     await tester.pumpAndSettle();
     expect((app.selectedId, app.paneOpen), (null, false));
+  });
+
+  testWidgets('on a wide phone the way back is at the right with the tabs, and can be put back at the top left', (tester) async {
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    SharedPreferences.setMockInitialValues({});
+    for (final (size, pad) in const [
+      (Size(466, 678), FakeViewPadding(right: 84, bottom: 34)), // folded
+      (Size(951, 669), FakeViewPadding(right: 84, bottom: 34)), // open
+      (Size(669, 951), FakeViewPadding(top: 82, bottom: 34)), // open and upright
+    ]) {
+      tester.view
+        ..physicalSize = size
+        ..padding = pad;
+      final app = served(games(), [])..defaults['folds'] = true;
+      await tester.pumpWidget(LibraryApp(app, key: ValueKey(size)));
+      await tester.pumpAndSettle();
+      final back = find.byType(BackTab);
+      expect(tester.getCenter(back).dx, greaterThan(size.width * .8));
+      expect(tester.getCenter(back).dy, greaterThan(220)); // clear of the clock and the camera
+      await tester.tap(back); // nowhere to go yet
+      await tester.pumpAndSettle();
+      app.openLibrary(app.libraries.first);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Kart').first);
+      await tester.pumpAndSettle();
+      expect(find.byType(BackTo).evaluate().where((e) => e.size!.width > 0), isEmpty);
+      await tester.tap(back);
+      await tester.pumpAndSettle();
+      expect((app.selectedId, app.inside), (null, true));
+      await tester.tap(back);
+      await tester.pumpAndSettle();
+      expect(app.inside, false);
+      app.go(() {
+        app.tab = 2;
+        app.page = 'moving';
+      });
+      await tester.pumpAndSettle();
+      await tester.scrollUntilVisible(find.text('Back button at the right, with the tabs'), 60, scrollable: find.byType(Scrollable).last);
+      if (!(size.width >= 840)) {
+        await tester.tap(back);
+        await tester.pumpAndSettle();
+        expect((app.tab, app.page), (2, ''));
+      }
+      await app.setDefault('backAside', false);
+      app.go(() => app.page = 'moving');
+      await tester.pumpAndSettle();
+      expect(back, findsNothing);
+      expect(tester.takeException(), isNull);
+    }
   });
 
   testWidgets('held upright, the preview sits beside the list, and the notch between them can be dragged and locked', (tester) async {

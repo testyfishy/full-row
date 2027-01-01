@@ -390,8 +390,8 @@ def upcitemdb(client, code: str, hint="") -> dict | None:
                 platform=platform, source="UPCitemdb")
 
 
-def igdb_search(client, title: str, platform="", exact=False) -> list[dict]:
-    """Games by name, likeliest first. A search for a popular game can come back full of its extras; `exact` finds the game itself."""
+def igdb(client, what: str, ask: str) -> list[dict]:
+    """One question to IGDB, signed in with the person's own key. Without one, there is no answer."""
     cid, secret = keys.get("IGDB_CLIENT_ID"), keys.get("IGDB_CLIENT_SECRET")
     if not (cid and secret):
         return []
@@ -401,17 +401,22 @@ def igdb_search(client, title: str, platform="", exact=False) -> list[dict]:
                             data={"client_id": cid, "client_secret": secret, "grant_type": "client_credentials"})
             r.raise_for_status()
             _igdb.update(token=r.json()["access_token"], until=time.time() + r.json()["expires_in"] - 300)
-        q = title.replace("\\", "").replace('"', "")
-        r = client.post("https://api.igdb.com/v4/games",
+        r = client.post(f"https://api.igdb.com/v4/{what}",
                         headers={"Client-ID": cid, "Authorization": f"Bearer {_igdb['token']}"},
-                        content=(f'where name ~ "{q}"; ' if exact else f'search "{q}"; ') + 'limit 10; fields name,summary,first_release_date,cover.image_id,'
-                                "platforms.name,involved_companies.company.name,involved_companies.publisher,"
-                                "involved_companies.developer;")
+                        content=ask)
         r.raise_for_status()
+        return r.json()
     except httpx.HTTPError as e:
         raise SourceBusy("IGDB did not answer") from e
+
+
+def igdb_search(client, title: str, platform="", exact=False) -> list[dict]:
+    """Games by name, likeliest first. A search for a popular game can come back full of its extras; `exact` finds the game itself."""
+    q = title.replace("\\", "").replace('"', "")
+    found = igdb(client, "games", (f'where name ~ "{q}"; ' if exact else f'search "{q}"; ') + 'limit 10; fields name,summary,first_release_date,cover.image_id,'
+                 "platforms.name,involved_companies.company.name,involved_companies.publisher,involved_companies.developer;")
     out = []
-    for g in r.json():
+    for g in found:
         names = [p["name"] for p in g.get("platforms", [])]
         comp = g.get("involved_companies", [])
         out.append(dict(
