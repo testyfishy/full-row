@@ -5,6 +5,7 @@ import 'package:share_plus/share_plus.dart';
 import 'arrange.dart';
 import 'check.dart';
 import 'journal.dart';
+import 'layout.dart';
 import 'libraries.dart';
 import 'main.dart';
 import 'model.dart';
@@ -28,6 +29,7 @@ class SettingsScreen extends StatelessWidget {
       'devices' => const DevicesPage(),
       'browsing' => const _Browsing(),
       'moving' => const _Moving(),
+      'layout' => const LayoutPage(),
       'inside' => const _Inside(),
       'sources' => const _Sources(),
       'scanning' => const _Scanning(),
@@ -97,6 +99,7 @@ class _Topics extends StatelessWidget {
       topic('browsing', Icons.grid_view, 'Library view', shapes[app.defaults['shape']] ?? ''),
       topic('inside', Icons.collections_bookmark_outlined, 'Inside a series', shapes[app.defaults['inShape']] ?? ''),
       topic('moving', Icons.space_dashboard_outlined, 'Preview and navigation'),
+      topic('layout', Icons.design_services_outlined, 'Layout'),
       _head(context, 'Your collection'),
       topic('libraries', Icons.menu_book, 'Libraries', '${app.libraries.length}'),
       topic('matches', Icons.fact_check_outlined, 'Matches', unsure == 0 ? '' : '$unsure to look at'),
@@ -361,7 +364,8 @@ class _Moving extends StatelessWidget {
         'never' => 'An item opens on its own page.',
         _ => 'The library fills the screen. Open a series and its summary shows beside it, then the book you touch. Leave the series and it closes.',
       }),
-      const SizedBox(height: 14),
+      _Switch('Lock the width of the preview', d['paneLock'], (on) => app.setDefault('paneLock', on)),
+      _note(context, 'Until it is locked, drag the notch between the list and the preview. Touch the notch twice for even halves.'),
       _Switch('Letters along the edge of a long list', d['letters'], (on) => app.setDefault('letters', on)),
       _note(context, 'Slide a finger along them to get to a letter. They show when a list is sorted by name.'),
       _Switch('Come back to the same spot in a list', d['place'], (on) => app.setDefault('place', on)),

@@ -1,5 +1,6 @@
 import 'package:material_ui/material_ui.dart';
 
+import 'main.dart';
 import 'model.dart';
 
 const _nintendo = Color(0xFFFF4B55), _sony = Color(0xFF3D9BFF), _microsoft = Color(0xFF4CC35A), _sega = Color(0xFF38B6FF), _other = Color(0xFFB4BAC4);
@@ -76,7 +77,7 @@ class PlatformTag extends StatelessWidget {
   final double width; // of the cover
   @override
   Widget build(BuildContext context) {
-    final p = platformOf(name), size = (width * .092).clamp(9.0, 15.0);
+    final p = platformOf(name), size = (width * .092).clamp(9.0, 15.0) * AppScope.of(context).layout('tag');
     return Semantics(
       label: name,
       child: ExcludeSemantics(
@@ -119,7 +120,7 @@ class MediaTag extends StatelessWidget {
   static const glass = {'physical': Color(0xC7145A3A), 'key_card': Color(0xCC8A4B00), 'digital': Color(0xC73A3FB0)};
   @override
   Widget build(BuildContext context) {
-    final size = (width * .082).clamp(8.0, 13.5), c = item.collector;
+    final size = (width * .082).clamp(8.0, 13.5) * AppScope.of(context).layout('tag'), c = item.collector;
     return Semantics(
       label: [for (final m in item.media) mediaNames[m], if (c) 'collector’s edition'].join(', '),
       child: ExcludeSemantics(
@@ -151,7 +152,7 @@ class ConditionTag extends StatelessWidget {
   final double width;
   @override
   Widget build(BuildContext context) {
-    final size = (width * .082).clamp(8.0, 13.5);
+    final size = (width * .082).clamp(8.0, 13.5) * AppScope.of(context).layout('tag');
     return Semantics(
       label: completenessNames[item.completeness],
       child: ExcludeSemantics(

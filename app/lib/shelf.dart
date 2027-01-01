@@ -184,7 +184,7 @@ class _ShelfState extends State<Shelf> {
     final strip = first.length > 3 && (widget.sections.isEmpty || widget.tall != null);
     return LayoutBuilder(
       builder: (context, box) {
-        final edge = widget.edge.copyWith(bottom: 34, right: strip ? LetterStrip.width : null);
+        final edge = widget.edge.copyWith(bottom: 34, right: strip ? LetterStrip.width(context) : null);
         final space = box.maxWidth - edge.horizontal, n = widget.columns(space);
         final each = _each = (space - (n - 1) * widget.gap) / n, tall = widget.tall?.call(each, widget.sections.firstOrNull?.name ?? '') ?? 0.0;
         _hold(n, tall);
@@ -222,7 +222,7 @@ class _ShelfState extends State<Shelf> {
               right: 0,
               top: 0,
               bottom: 0,
-              width: LetterStrip.width + 90,
+              width: LetterStrip.width(context) + 90,
               child: LetterStrip(first, widget.sections.isEmpty ? _go : (n) => _goWithin(n, edge.top)),
             ),
           ],
@@ -330,7 +330,7 @@ class LetterStrip extends StatefulWidget {
   const LetterStrip(this.first, this.onGo, {super.key});
   final Map<String, int> first;
   final void Function(int n) onGo;
-  static const width = 20.0;
+  static double width(BuildContext context) => AppScope.of(context).layout('letters');
   static const all = [
     '#',
     'A',
@@ -396,7 +396,7 @@ class _LetterStripState extends State<LetterStrip> {
               right: 0,
               top: 0,
               bottom: 0,
-              width: LetterStrip.width + 6,
+              width: LetterStrip.width(context) + 6,
               child: Semantics(
                 label: 'Letters',
                 hint: 'Slide to a letter',
@@ -419,7 +419,7 @@ class _LetterStripState extends State<LetterStrip> {
                                   l,
                                   textScaler: TextScaler.noScaling,
                                   style: TextStyle(
-                                    fontSize: (tall * .72).clamp(7, 11.5),
+                                    fontSize: (tall * .72).clamp(7, 11.5 * LetterStrip.width(context) / 20),
                                     height: 1,
                                     fontWeight: n == at ? FontWeight.w800 : FontWeight.w600,
                                     color: look.accent.withValues(alpha: widget.first.containsKey(l) ? 1 : .32),
@@ -436,7 +436,7 @@ class _LetterStripState extends State<LetterStrip> {
             ),
             if (at case final n?)
               Positioned(
-                right: LetterStrip.width + 14,
+                right: LetterStrip.width(context) + 14,
                 top: (top + tall * (n + .5) - 32).clamp(4, box.maxHeight - 68),
                 child: IgnorePointer(
                   child: Container(
@@ -525,7 +525,7 @@ class CoverShelf extends StatelessWidget {
       count,
       columns: (w) => (w / ((wide ? 172 : 112) * size)).round().clamp(1, 24),
       tall: (w, part) => w * (sections.isEmpty ? whole : ratioIn?.call(part) ?? whole) + line,
-      gap: wide ? 10 : 6,
+      gap: app.layout('gap') + (wide ? 4 : 0),
       sections: sections,
       edge: const EdgeInsets.fromLTRB(8, 8, 8, 0),
       letter: letter,
@@ -650,7 +650,7 @@ class _Pill extends StatelessWidget {
   final Color back, front, edge;
   @override
   Widget build(BuildContext context) {
-    final size = (width * .15).clamp(12.0, 24.0);
+    final size = (width * .15).clamp(12.0, 24.0) * AppScope.of(context).layout('tag');
     return MediaQuery.withClampedTextScaling(
       maxScaleFactor: 1.3,
       child: Container(

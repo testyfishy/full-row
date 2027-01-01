@@ -4,6 +4,8 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
+import 'layout.dart';
+import 'main.dart';
 import 'ui.dart';
 
 /// Where a bar at the top may be: how far down it starts, and what is taken at its left and right.
@@ -27,10 +29,13 @@ void watchBarSpot() {
 }
 
 /// Where the bar goes with [pad] kept free at the top, or null for below it as on any other phone.
-BarSpot? besideClock(Size size, double pad, BarSpot? said) {
+/// Beside a preview, each has its own [slice] of the width.
+BarSpot? besideClock(Size size, double pad, BarSpot? said, {double height = TopBar.height, Slice? slice}) {
   if (pad < 70 || size.width < 600) return null; // a row that is tall and wide, which only iPhone Duo has
   final spot = said ?? (top: 24.0, left: 16.0, right: 144.0); // as measured on one
-  return spot.top + TopBar.height <= pad + 4 && size.width - spot.left - spot.right > 280 ? spot : null;
+  final left = max(0.0, spot.left - (slice?.left ?? 0)), right = max(0.0, spot.right - (slice?.right ?? 0));
+  final room = size.width - (slice?.left ?? 0) - (slice?.right ?? 0) - left - right;
+  return spot.top + height <= pad + 4 && room > (slice == null ? 280 : 144) ? (top: spot.top, left: left, right: right) : null;
 }
 
 /// The bar at the top of every page.
@@ -44,10 +49,11 @@ class TopBar extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final look = Look.of(context), pad = MediaQuery.paddingOf(context).top, size = MediaQuery.sizeOf(context);
+    final slice = Slice.of(context), height = AppScope.of(context).layout('bar');
     return ValueListenableBuilder(
       valueListenable: barSpot,
       builder: (context, said, child) {
-        final spot = besideClock(size, pad, said);
+        final spot = besideClock(size, pad, said, height: height, slice: slice);
         return Container(
           height: (spot == null ? pad + height : max(pad, spot.top + height)) + (look.dark && line ? 1 : 0),
           alignment: Alignment.topCenter,

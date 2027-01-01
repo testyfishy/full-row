@@ -16,6 +16,9 @@
 - Change the cover of a game, and you choose whether it is the box or the poster. What you pick stays
 - The shopping list can be covers, cards or compact lines, in the size you like, from the button at the top right. Tick several to mark them as ordered at once
 - Sharper covers for volumes you don't have yet, from the publisher itself where it can. A cover that was missing, or that was only a stand-in before the book came out, is looked for again by itself
+- The preview opens beside the list on an unfolded phone held upright too, not only sideways
+- Drag the notch between the list and the preview to share the screen as you like, touch it twice for even halves, and lock it in the view menu. Upright and sideways each keep their own
+- A new page in Settings, Layout, shows a plain drawing of your screen. Pull at it to change the size of covers, the space between them, tags, text, bars, tabs, letters and the preview. It counts once you save, for each screen of a folding phone by itself, and one button brings the default back
 - With the preview open, tap the same thing again or an empty spot to close it
 - Consoles in a special color or edition no longer get a photo of the plain one. You can choose from shop photos and Flickr too
 

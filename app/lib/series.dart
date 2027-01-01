@@ -6,6 +6,7 @@ import 'buy.dart';
 import 'cards.dart';
 import 'decks.dart';
 import 'hold.dart';
+import 'layout.dart';
 import 'main.dart';
 import 'many.dart';
 import 'model.dart';
@@ -338,7 +339,7 @@ class _SeriesPaneState extends State<SeriesPane> {
                     if (app.library.isCard && app.tile(app.library, s).isNotEmpty)
                       Cover(s.face, width: 150, file: app.tile(app.library, s), ratio: wideRatio)
                     else
-                      Cover(s.face, width: 112),
+                      Cover(s.face, width: artIn(context)),
                     const SizedBox(width: 16),
                     Expanded(
                       child: Column(

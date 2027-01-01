@@ -239,7 +239,7 @@ class ShoppingScreen extends StatelessWidget {
             all.length,
             columns: (w) => (w / (112 * size)).round().clamp(1, 24),
             tall: (w, _) => w * 1.48 + 4 + MediaQuery.textScalerOf(context).clamp(maxScaleFactor: 1.5).scale(17),
-            gap: 6,
+            gap: app.layout('gap'),
             edge: const EdgeInsets.fromLTRB(8, 8, 8, 0),
             sections: parts,
             (context, k, w) => _WantedCover(

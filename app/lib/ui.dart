@@ -75,11 +75,15 @@ class TitleBar extends StatelessWidget {
   Widget build(BuildContext context) => TopBar(
     child: NavigationToolbar(
       leading: leading,
-      middle: Text(
-        title,
-        maxLines: 1,
-        overflow: TextOverflow.ellipsis,
-        style: const TextStyle(color: Colors.white, fontSize: 17, fontWeight: FontWeight.w600),
+      middle: LayoutBuilder(
+        builder: (context, box) => box.maxWidth < 84
+            ? const SizedBox() // a letter or two would say nothing
+            : Text(
+                title,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(color: Colors.white, fontSize: 17, fontWeight: FontWeight.w600),
+              ),
       ),
       trailing: Row(mainAxisSize: MainAxisSize.min, children: actions),
       centerMiddle: true,

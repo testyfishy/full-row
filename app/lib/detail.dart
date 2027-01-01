@@ -3,6 +3,7 @@ import 'package:material_ui/material_ui.dart';
 import 'box.dart';
 import 'cover.dart';
 import 'hold.dart';
+import 'layout.dart';
 import 'main.dart';
 import 'many.dart';
 import 'match.dart';
@@ -114,7 +115,12 @@ class DetailScreen extends StatelessWidget {
                   children: [
                     GestureDetector(
                       onTap: library.isCard ? null : () => changeCover(context, app, item),
-                      child: Semantics(label: 'Cover', button: true, hint: 'Change it', child: Cover(item, width: 112, preview: true)),
+                      child: Semantics(
+                        label: 'Cover',
+                        button: true,
+                        hint: 'Change it',
+                        child: Cover(item, width: artIn(context), preview: true),
+                      ),
                     ),
                     const SizedBox(width: 16),
                     Expanded(
@@ -143,7 +149,11 @@ class DetailScreen extends StatelessWidget {
                           const SizedBox(height: 8),
                           Transform.translate(
                             offset: const Offset(-4, 0),
-                            child: Stars(item.rating, size: 26, onTap: (n) => save({'rating': n == item.rating ? null : n})),
+                            child: FittedBox(
+                              fit: BoxFit.scaleDown,
+                              alignment: Alignment.centerLeft,
+                              child: Stars(item.rating, size: 26, onTap: (n) => save({'rating': n == item.rating ? null : n})),
+                            ),
                           ),
                         ],
                       ),

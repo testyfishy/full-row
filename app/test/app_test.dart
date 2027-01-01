@@ -11,6 +11,7 @@ import 'package:personal_library/box.dart';
 import 'package:personal_library/cover.dart';
 import 'package:personal_library/detail.dart';
 import 'package:personal_library/library.dart';
+import 'package:personal_library/layout.dart';
 import 'package:personal_library/main.dart';
 import 'package:personal_library/many.dart';
 import 'package:personal_library/match.dart';
@@ -272,6 +273,7 @@ void main() {
     addTearDown(tester.view.reset);
     SharedPreferences.setMockInitialValues({});
     final app = withBox(state())..look = 'dark';
+    app.defaults['pane'] = 'never';
     await tester.pumpWidget(LibraryApp(app));
     for (final (go, right) in <(void Function(), Finder)>[
       (() {}, find.byTooltip('Search')),
@@ -1489,6 +1491,75 @@ void main() {
     await tester.tapAt(const Offset(300, 120)); // beside the only one in its row
     await tester.pumpAndSettle();
     expect((app.selectedId, app.paneOpen), (null, false));
+  });
+
+  testWidgets('held upright, the preview sits beside the list, and the notch between them can be dragged and locked', (tester) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(669, 951);
+    tester.view.padding = const FakeViewPadding(top: 82, bottom: 34);
+    addTearDown(tester.view.reset);
+    SharedPreferences.setMockInitialValues({});
+    final app = served(games(), []);
+    await tester.pumpWidget(LibraryApp(app));
+    app.openLibrary(app.libraries.first);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Kart').first);
+    await tester.pumpAndSettle();
+    final pane = find.byType(DetailScreen);
+    expect(tester.getRect(pane).left, closeTo(334.5, 2));
+    for (final bar in tester.widgetList<TopBar>(find.byType(TopBar))) {
+      expect(tester.getSize(find.byWidget(bar)).height, lessThan(84)); // both beside the clock
+    }
+    expect(tester.getRect(find.byTooltip('Close')).top, lessThan(40));
+    expect(tester.getRect(find.byType(PopupMenuButton<String>)).right, lessThanOrEqualTo(669 - 144));
+    await tester.drag(find.byType(PaneNotch), const Offset(-70, 0));
+    await tester.pumpAndSettle();
+    expect(tester.getRect(pane).left, lessThan(300));
+    expect(app.layout('pane'), .5); // sideways has its own
+    await tester.tap(find.byTooltip('Sort and filter'));
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.text('Lock its width'));
+    await tester.tap(find.text('Even halves'));
+    await tester.tap(find.text('Lock its width'));
+    await tester.pumpAndSettle();
+    expect(find.byType(PaneNotch), findsNothing);
+    expect(app.layout('paneTall'), .5);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('parts of the screen can be made larger on a drawing of it, and go back to default', (tester) async {
+    final app = await open(tester, with_: served(games(), []));
+    app.go(() {
+      app.tab = 2;
+      app.page = 'layout';
+    });
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Space between'));
+    await tester.pumpAndSettle();
+    await tester.drag(find.byType(Slider), const Offset(120, 0));
+    await tester.pumpAndSettle();
+    expect(app.layout('gap'), 6); // only on the drawing so far
+    await tester.tap(find.text('Save'));
+    await tester.pumpAndSettle();
+    expect(app.layout('gap'), greaterThan(6));
+    app.large = false;
+    expect(app.layout('gap'), 6); // the outer screen keeps its own
+    app.large = true;
+    app.setLayout({'covers': 2, 'gap': 20, 'tag': 1.8, 'art': 240, 'bar': 60, 'tabs': 1.3, 'letters': 34, 'text': 1.4, 'pane': .7});
+    app.go(() => app.tab = 0);
+    await app.select('Kart');
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull); // everything at its largest still fits
+    app.go(() {
+      app.selectedId = null;
+      app.tab = 2;
+    });
+    await tester.pumpAndSettle();
+    await tester.pump(const Duration(seconds: 5)); // the note that it was saved is gone
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Back to default'));
+    await tester.pumpAndSettle();
+    expect([for (final k in parts.keys) app.layout(k)], [for (final p in parts.values) p.usual]);
   });
 
   testWidgets('tags can be put on, taken off and filtered by', (tester) async {

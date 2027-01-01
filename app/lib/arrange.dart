@@ -2,6 +2,7 @@ import 'package:material_ui/material_ui.dart';
 
 import 'decks.dart';
 import 'hold.dart';
+import 'layout.dart';
 import 'main.dart';
 import 'model.dart';
 import 'state.dart';
@@ -160,7 +161,16 @@ class _Arrange extends StatelessWidget {
               (k) => app.setDefault(k, app.defaults[k] != true),
             ),
           ],
-          if (fits) ...[head('Preview at the side'), choices(panes, (k) => app.defaults['pane'] == k, (k) => app.setDefault('pane', k))],
+          if (fits) ...[
+            head('Preview at the side'),
+            choices(panes, (k) => app.defaults['pane'] == k, (k) => app.setDefault('pane', k)),
+            if (app.defaults['pane'] != 'never') ...[
+              const SizedBox(height: 8),
+              choices(const {'lock': 'Lock its width', 'half': 'Even halves'}, (k) => k == 'lock' && app.defaults['paneLock'] == true, (k) {
+                k == 'lock' ? app.setDefault('paneLock', app.defaults['paneLock'] != true) : app.setLayout({paneKey(MediaQuery.sizeOf(context)): .5});
+              }),
+            ],
+          ],
           if (inside && l.isPrint) ...[
             head('Point out'),
             choices(

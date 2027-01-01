@@ -8,6 +8,7 @@ import 'package:material_ui/material_ui.dart';
 
 import 'bar.dart';
 import 'detail.dart';
+import 'layout.dart';
 import 'library.dart';
 import 'remind.dart';
 import 'scan.dart';
@@ -69,7 +70,16 @@ class LibraryApp extends StatelessWidget {
               shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
             ),
           ),
-          builder: (context, child) => Guard(preview ? _insets(context, child!) : child!),
+          builder: (context, child) {
+            final m = MediaQuery.of(context), by = state.layout('text');
+            final shown = Guard(preview ? _insets(context, child!) : child!);
+            return by == 1
+                ? shown
+                : MediaQuery(
+                    data: m.copyWith(textScaler: TextScaler.linear(m.textScaler.scale(16) / 16 * by)),
+                    child: shown,
+                  );
+          },
           home: const Shell(),
         );
       },
@@ -123,21 +133,33 @@ class Shell extends StatelessWidget {
     };
 
     Widget body;
-    final fits = wide && size.width > size.height; // room for a preview beside the list
+    final fits = wide; // room for a preview beside the list, whichever way it is held
     if (fits && app.tab < 2 && app.paneOpen) {
-      final fold = size.width / 2, series = app.tab == 0 ? app.previewSeries : null;
-      body = Row(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
+      final fold = foldOf(app, size, sideWidth), series = app.tab == 0 ? app.previewSeries : null;
+      body = Stack(
         children: [
-          SizedBox(width: fold, child: page),
-          VerticalDivider(width: 1, color: look.line),
-          Expanded(
-            child: app.selectedId != null
-                ? DetailScreen(key: ValueKey(app.selectedId), embedded: true)
-                : series != null && series.items.isNotEmpty
-                ? SeriesPane(series, key: ValueKey('${app.libraryId} ${series.name}'))
-                : const EmptyDetail(),
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              SizedBox(
+                width: fold,
+                child: Slice(right: size.width - fold, child: page),
+              ),
+              VerticalDivider(width: 1, color: look.line),
+              Expanded(
+                child: Slice(
+                  left: fold,
+                  side: sideWidth,
+                  child: app.selectedId != null
+                      ? DetailScreen(key: ValueKey(app.selectedId), embedded: true)
+                      : series != null && series.items.isNotEmpty
+                      ? SeriesPane(series, key: ValueKey('${app.libraryId} ${series.name}'))
+                      : const EmptyDetail(),
+                ),
+              ),
+            ],
           ),
+          if (app.defaults['paneLock'] != true) Positioned(left: fold, top: (size.height - PaneNotch.height) * .55, child: const PaneNotch()),
         ],
       );
     } else {
@@ -202,7 +224,7 @@ class _Tab extends StatelessWidget {
     final app = AppScope.of(context);
     final look = Look.of(context);
     final on = app.tab == index;
-    final color = on ? look.accent : look.dim;
+    final color = on ? look.accent : look.dim, by = app.layout('tabs');
     return Semantics(
       button: true,
       label: named ? null : label,
@@ -228,19 +250,19 @@ class _Tab extends StatelessWidget {
                 Badge(
                   isLabelVisible: app.scans.any((r) => r.open) && !on,
                   child: Container(
-                    width: 46,
-                    height: 40,
+                    width: 46 * by,
+                    height: 40 * by,
                     decoration: BoxDecoration(color: look.accent, borderRadius: BorderRadius.circular(10)),
-                    child: Icon(icon, color: look.dark ? Colors.black : Colors.white, size: 24),
+                    child: Icon(icon, color: look.dark ? Colors.black : Colors.white, size: 24 * by),
                   ),
                 )
               else
-                Icon(icon, color: color, size: 26),
+                Icon(icon, color: color, size: 26 * by),
               if (named) ...[
                 const SizedBox(height: 3),
                 Text(
                   label,
-                  style: TextStyle(fontSize: 12, color: index == 3 ? look.accent : color, fontWeight: on ? FontWeight.w600 : FontWeight.w400),
+                  style: TextStyle(fontSize: 12 * by, color: index == 3 ? look.accent : color, fontWeight: on ? FontWeight.w600 : FontWeight.w400),
                 ),
               ],
             ],
@@ -261,7 +283,7 @@ class SideTabs extends StatelessWidget {
     final look = Look.of(context), tabs = _shownTabs(context);
     final bottom = math.max(MediaQuery.paddingOf(context).bottom, 14.0);
     final each = (MediaQuery.sizeOf(context).height - 200 - bottom) / tabs.length;
-    final label = 46 + MediaQuery.textScalerOf(context).scale(17);
+    final by = AppScope.of(context).layout('tabs'), label = 6 + 40 * by + MediaQuery.textScalerOf(context).scale(17 * by);
     final named = each >= label;
     return Container(
       width: width,

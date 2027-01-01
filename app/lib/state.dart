@@ -13,6 +13,7 @@ import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'journal.dart';
+import 'layout.dart';
 import 'model.dart';
 import 'platforms.dart';
 import 'reader.dart';
@@ -178,6 +179,8 @@ class AppState extends ChangeNotifier {
     'outerShopSize': null,
     'outerShopRowSize': null,
     'goneLine': true,
+    'layout': <String, dynamic>{}, // what was made larger or smaller, for the inner and the outer screen
+    'paneLock': false, // no notch to drag the preview with
     'home': '', // all libraries, 'scan', or the id of one library
     'missing': true, // point out missing volumes
     'duplicates': true, // the Duplicates line under the libraries
@@ -290,6 +293,24 @@ class AppState extends ChangeNotifier {
   static String sizeKey(String shape, {bool inside = false, bool outer = false, bool shop = false}) {
     final k = '${outer ? 'Outer' : ''}${inside ? 'In' : ''}${shop ? 'Shop' : ''}${shape == 'covers' ? 'Size' : 'RowSize'}';
     return k[0].toLowerCase() + k.substring(1);
+  }
+
+  /// How large a part of the screen is, on the screen in use. Covers keep theirs where the view menu has it too.
+  double layout(String part) => part == 'covers' ? sizeOf('covers') : (_layoutHere[part] as num? ?? parts[part]!.usual).toDouble();
+  Map<String, dynamic> get _layoutHere => Map<String, dynamic>.from((defaults['layout'] as Map)[large ? 'inner' : 'outer'] ?? const {});
+
+  /// With [keep] off it only shows, while something is being dragged.
+  void setLayout(Map<String, double> change, {bool keep = true}) {
+    final here = {..._layoutHere};
+    for (final MapEntry(:key, :value) in change.entries) {
+      if (key == 'covers') {
+        defaults[sizeKey('covers', outer: !large)] = value;
+      } else {
+        (value - parts[key]!.usual).abs() < .001 ? here.remove(key) : here[key] = value;
+      }
+    }
+    final all = {...Map<String, dynamic>.from(defaults['layout'] as Map), large ? 'inner' : 'outer': here};
+    keep ? unawaited(setDefault('layout', all)) : go(() => defaults['layout'] = all);
   }
 
   double sizeOf(String shape, {bool inside = false, bool? outer, bool shop = false}) =>
