@@ -245,6 +245,7 @@ class Item {
   String get platform => _s('platform');
   String get released => _s('released');
   String get cover => _s('cover');
+  String get front => _s('front'); // of a game's own box, where its cover is the poster
   String get status => _s('status');
   String get description => _s('description');
   String get notes => _s('notes');

@@ -12,7 +12,8 @@
 - Say what you have of each game: sealed, box with game and booklets, box and game, or just the game. Filter by it, or show it on the covers
 - Each game's cover says what it comes on, at the bottom left: PHY for a disc or cartridge, KEY for a Switch 2 game-key card, DIGI for a download or a code in a box. +C is a collector's edition
 - Sold something? Mark it as sold, traded, given away or lost, with the day and a note. It leaves your library and its counts, and stays on a list of its own, from where it can come back. Scan one later and the app says you had it before
-- Games show the front of their real box, in its real shape, for the very console they are for. Posters take its place only where nobody has scanned the box. A free key for TheGamesDB adds the boxes of newer consoles
+- Games show the front of their real box on the shelf, in its real shape, for the very console they are for, and their poster in the preview. Choose the other way around, or the same for both, in the view menu or in Settings. Where nobody has scanned the box, the poster stands in. A free key for TheGamesDB adds the boxes of newer consoles
+- Change the cover of a game, and you choose whether it is the box or the poster. What you pick stays
 - The shopping list can be covers, cards or compact lines, in the size you like, from the button at the top right. Tick several to mark them as ordered at once
 - Sharper covers for volumes you don't have yet, from the publisher itself where it can. A cover that was missing, or that was only a stand-in before the book came out, is looked for again by itself
 - With the preview open, tap the same thing again or an empty spot to close it

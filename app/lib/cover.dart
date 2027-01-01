@@ -7,6 +7,7 @@ import 'package:image_picker/image_picker.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'model.dart';
+import 'platforms.dart';
 import 'state.dart';
 import 'ui.dart';
 
@@ -41,7 +42,14 @@ class _CoverEditorState extends State<CoverEditor> {
   Uint8List? result;
   bool looking = true, busy = false;
   String error = '';
-  int _shown = 0, _held = -1;
+  int _shown = 0, _held = -1, _asked = 0;
+
+  /// Which of a game's two pictures this is about: 'box' or 'poster'. Nothing for anything else, which has one.
+  late String place = widget.app.libraryOf(widget.item).format != 'game' ? '' : (widget.app.boxed() ? 'box' : 'poster');
+  double get ratio => switch (place) {
+    'box' when widget.item.platform.isNotEmpty => boxRatio(widget.item.platform),
+    _ => widget.app.libraryOf(widget.item).coverRatio,
+  };
 
   @override
   void initState() {
@@ -50,8 +58,10 @@ class _CoverEditorState extends State<CoverEditor> {
   }
 
   Future<void> _look() async {
+    final n = ++_asked;
     try {
-      final r = await widget.app.call('GET', '/api/items/${widget.item.id}/covers', seconds: 60);
+      final r = await widget.app.call('GET', '/api/items/${widget.item.id}/covers${place.isEmpty ? '' : '?place=$place'}', seconds: 60);
+      if (n != _asked) return; // they went to the other one
       for (final j in r['covers']) {
         final c = j['corners'] as List?;
         await _put(
@@ -64,17 +74,18 @@ class _CoverEditorState extends State<CoverEditor> {
         );
       }
     } on ApiError catch (e) {
-      error = e.message;
+      if (n == _asked) error = e.message;
     }
-    if (mounted) setState(() => looking = false);
+    if (mounted && n == _asked) setState(() => looking = false);
   }
 
   Future<void> _put(_Choice c, {bool first = false}) async {
+    final n = _asked;
     final codec = await ui.instantiateImageCodec(c.picture);
     final image = (await codec.getNextFrame()).image;
     c.size = Size(image.width.toDouble(), image.height.toDouble());
     image.dispose();
-    if (!mounted) return;
+    if (!mounted || n != _asked) return; // they went to the other picture
     setState(() => first ? choices.insert(0, c) : choices.add(c));
     if (first || at == null) _use(c);
   }
@@ -108,6 +119,7 @@ class _CoverEditorState extends State<CoverEditor> {
         for (final p in c.corners!) [p.dx, p.dy],
       ],
     'save': save,
+    if (place.isNotEmpty) ...{'place': place, 'ratio': ratio},
   };
 
   /// What it will look like, made by the server the same way it will be saved.
@@ -139,7 +151,7 @@ class _CoverEditorState extends State<CoverEditor> {
 
   @override
   Widget build(BuildContext context) {
-    final look = Look.of(context), c = at, ratio = widget.app.ratioOf(widget.item);
+    final look = Look.of(context), c = at;
     Widget label(String t) => Padding(
       padding: const EdgeInsets.only(bottom: 6),
       child: Text(t, style: TextStyle(fontSize: 13, color: look.dim)),
@@ -174,6 +186,23 @@ class _CoverEditorState extends State<CoverEditor> {
                   ),
                 ],
               ),
+              if (place.isNotEmpty)
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
+                  child: Segments(const ['The box', 'The poster'], place == 'box' ? 0 : 1, (i) {
+                    final to = i == 0 ? 'box' : 'poster';
+                    if (busy || to == place) return;
+                    setState(() {
+                      place = to;
+                      choices.clear();
+                      at = result = null;
+                      error = '';
+                      looking = true;
+                      _shown++;
+                    });
+                    _look();
+                  }),
+                ),
               if (looking || busy) LinearProgressIndicator(minHeight: 2, color: look.accent),
               if (error.isNotEmpty)
                 Padding(

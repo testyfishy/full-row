@@ -20,6 +20,7 @@ Future<void> arrange(BuildContext context, {bool inside = false}) => showModalBo
 );
 
 const shapes = {'covers': 'Covers only', 'cards': 'Cards', 'details': 'Detailed', 'compact': 'Compact'};
+const gamePictures = {'box': 'The box', 'poster': 'The poster'};
 const panes = {'series': 'With a series', 'always': 'Always', 'never': 'Never'};
 
 /// How large covers and cards are drawn. It moves the shelf behind it while it is dragged.
@@ -136,6 +137,12 @@ class _Arrange extends StatelessWidget {
                   child: const Text('Add a deck you bought', style: TextStyle(fontSize: 16)),
                 ),
               ),
+          ],
+          if (!inside && l.format == 'game') ...[
+            head('Picture'),
+            choices(gamePictures, (k) => app.defaults['gameShelf'] == k, (k) => app.setDefault('gameShelf', k)),
+            head('Picture in the preview'),
+            choices(gamePictures, (k) => app.defaults['gamePreview'] == k, (k) => app.setDefault('gamePreview', k)),
           ],
           if (!inside && shape == 'covers' && l.format == 'game') ...[
             head('On each cover'),

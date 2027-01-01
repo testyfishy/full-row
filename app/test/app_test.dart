@@ -1460,6 +1460,22 @@ void main() {
     expect(find.text('Game-key card'), findsNothing); // the first Switch has none
   });
 
+  testWidgets('a game shows its box on the shelf and its poster in the preview, or the other way around', (tester) async {
+    final app = await open(tester, with_: served(games(), []));
+    Item it(String cover, String front) => Item({...app.items.first.json, 'cover': cover, 'front': front});
+    final both = it('poster.webp', 'box.webp');
+    expect((app.pictureOf(both), app.pictureOf(both, preview: true)), ('box.webp', 'poster.webp'));
+    expect((app.ratioOf(both), app.ratioOf(both, preview: true)), (1.62, 1.3)); // the box of a Switch game, and a poster
+    expect(app.pictureOf(it('poster.webp', '')), 'poster.webp'); // nobody has the box
+    expect(app.pictureOf(it('', 'box.webp'), preview: true), 'box.webp');
+    await tester.tap(find.byTooltip('Sort and filter'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('The poster').first);
+    await tester.tap(find.text('The box').last);
+    await tester.pumpAndSettle();
+    expect((app.pictureOf(both), app.pictureOf(both, preview: true)), ('poster.webp', 'box.webp'));
+  });
+
   testWidgets('the preview closes with another tap on the same one, or on the space between', (tester) async {
     final app = await open(tester, with_: served(games(), []));
     await tester.tap(find.text('Kart').first);

@@ -114,7 +114,7 @@ class DetailScreen extends StatelessWidget {
                   children: [
                     GestureDetector(
                       onTap: library.isCard ? null : () => changeCover(context, app, item),
-                      child: Semantics(label: 'Cover', button: true, hint: 'Change it', child: Cover(item, width: 112)),
+                      child: Semantics(label: 'Cover', button: true, hint: 'Change it', child: Cover(item, width: 112, preview: true)),
                     ),
                     const SizedBox(width: 16),
                     Expanded(

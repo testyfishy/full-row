@@ -411,7 +411,7 @@ class _Results extends StatelessWidget {
         platform: app.defaults['platforms'] == true && app.library.format == 'game' ? (k) => list[k].platform : null,
         media: app.defaults['media'] == true && app.library.format == 'game',
         condition: app.defaults['conditions'] == true && app.library.format == 'game',
-        ratioIn: app.library.format == 'game' ? boxRatio : null,
+        ratioIn: app.library.format == 'game' && app.boxed() ? boxRatio : null,
         title: app.library.isHardware ? (k) => (list[k].title, '') : null,
       );
     }

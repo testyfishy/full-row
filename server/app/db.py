@@ -133,7 +133,7 @@ def init() -> None:
         con.execute("PRAGMA journal_mode=WAL")
         upgrade(con)
         con.executescript(SCHEMA)
-        for table, column, kind in (*(("items", c, "TEXT DEFAULT ''") for c in ("duplicate", "number", "finish", "labels", "box", "holds")), ("copies", "media", "TEXT DEFAULT ''"),
+        for table, column, kind in (*(("items", c, "TEXT DEFAULT ''") for c in ("duplicate", "number", "finish", "labels", "box", "holds", "front")), ("copies", "media", "TEXT DEFAULT ''"),
                                     ("copies", "collector", "INTEGER DEFAULT 0"), ("previews", "isbn", "TEXT DEFAULT ''")):  # added since the first version
             if column not in {r["name"] for r in con.execute(f"PRAGMA table_info({table})")}:
                 con.execute(f"ALTER TABLE {table} ADD COLUMN {column} {kind}")

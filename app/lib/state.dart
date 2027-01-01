@@ -170,6 +170,8 @@ class AppState extends ChangeNotifier {
     'platforms': true, // on each game: what it is for, what it comes on, and how much of it there is
     'media': true,
     'conditions': false,
+    'gameShelf': 'box', // which picture of a game goes on the shelf, and which beside its details
+    'gamePreview': 'poster',
     'shopShape': 'covers', // how the shopping list looks, and how large
     'shopSize': 1.0,
     'shopRowSize': 1.0,
@@ -748,9 +750,12 @@ class AppState extends ChangeNotifier {
     return null;
   }
 
-  /// How tall a cover is for its width. A game has the shape of its box.
-  double ratioOf(Item i) => switch (libraryOf(i)) {
-    final l when l.format == 'game' && i.platform.isNotEmpty => boxRatio(i.platform),
+  /// The picture of an item, and how tall it is for its width. A game has two: the box it came in, with a shape of its own, and its poster.
+  /// Where one is missing, the other takes its place.
+  bool boxed({bool preview = false}) => defaults[preview ? 'gamePreview' : 'gameShelf'] == 'box';
+  String pictureOf(Item i, {bool preview = false}) => i.front.isEmpty || i.cover.isNotEmpty && !boxed(preview: preview) ? i.cover : i.front;
+  double ratioOf(Item i, {bool preview = false}) => switch (libraryOf(i)) {
+    final l when l.format == 'game' && i.platform.isNotEmpty && boxed(preview: preview) => boxRatio(i.platform),
     final l => l.coverRatio,
   };
 

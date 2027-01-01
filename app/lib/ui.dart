@@ -207,16 +207,17 @@ const _covers = [
 
 /// The saved cover, or a plain typeset one until a cover is found.
 class Cover extends StatelessWidget {
-  const Cover(this.item, {super.key, required this.width, this.file, this.ratio});
+  const Cover(this.item, {super.key, required this.width, this.file, this.ratio, this.preview = false});
   final Item item;
   final double width;
   final String? file; // another picture in place of its own
   final double? ratio;
+  final bool preview; // beside its details, rather than on the shelf
 
   @override
   Widget build(BuildContext context) {
     final app = AppScope.of(context);
-    final ratio = this.ratio ?? app.ratioOf(item), height = width * ratio, picture = file ?? item.cover;
+    final ratio = this.ratio ?? app.ratioOf(item, preview: preview), height = width * ratio, picture = file ?? app.pictureOf(item, preview: preview);
     final color = _covers[item.group.codeUnits.fold(0, (a, b) => (a * 31 + b) & 0xFFFF) % _covers.length];
     final plain = Container(
       color: color,

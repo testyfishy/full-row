@@ -430,7 +430,7 @@ def summary():
                 backups=[dict(name=f.name, bytes=f.stat().st_size) for f in backup.files()[:10]])
 
 
-ROW = """id,library_id,title,subtitle,series,volume,creators,publisher,platform,released,pages,cover,needs_review,
+ROW = """id,library_id,title,subtitle,series,volume,creators,publisher,platform,released,pages,cover,front,needs_review,
             status,rating,started_on,finished_on,tags,duplicate,number,finish,labels,box,holds,created_at,updated_at,
             (SELECT group_concat(DISTINCT location) FROM copies c WHERE c.item_id=items.id AND location<>'') places,
             (SELECT group_concat(code,' ') FROM barcodes b WHERE b.item_id=items.id) barcodes,
@@ -560,8 +560,8 @@ def looks(data: bytes, wide="") -> tuple[int, list | None, bytes]:
 
 
 @app.get("/api/items/{item_id}/covers")
-def cover_choices(item_id: str):
-    """Every cover to be found: this one, then the same edition elsewhere, then other editions."""
+def cover_choices(item_id: str, place: str = ""):
+    """Every cover to be found: this one, then the same edition elsewhere, then other editions. A game has two places for one: its box and its poster."""
     with db.session() as con:
         me = full(con, item_id)
         lib = library(con, me["library_id"])
@@ -597,7 +597,8 @@ def cover_choices(item_id: str):
         except lookup.SourceBusy:
             pass
         return out
-    jobs = [(c, "", "This edition") for c in isbns] + sold + [(f.get("isbn") or "", f.get("cover_url") or "", named(f)) for f in others if f.get("isbn") not in isbns]
+    others = [(f.get("isbn") or "", f.get("cover_url") or "", named(f)) for f in others if f.get("isbn") not in isbns]
+    jobs = [(c, "", "This edition") for c in isbns] + (others + sold if place == "poster" else sold + others)
     if wide:
         jobs = [("", gear.photo(me["title"], me["platform"]), "Usual photo")]
         try:
@@ -608,8 +609,9 @@ def cover_choices(item_id: str):
     with ThreadPoolExecutor(5) as several:
         got = [x for some in several.map(fetch, [j for j in jobs if j[0] or j[1]]) for x in some]
     out, seen = [], []
-    if me["cover"] and (db.COVERS / me["cover"]).is_file():
-        now = (db.COVERS / me["cover"]).read_bytes()
+    here = me["front"] if place == "box" else me["cover"]
+    if here and (db.COVERS / here).is_file():
+        now = (db.COVERS / here).read_bytes()
         got.insert(0, ("", "Now", *looks(now, wide)))
     for url, name, print_, corners, picture in got:
         if all((print_ ^ other).bit_count() > 5 for other in seen):
@@ -623,6 +625,8 @@ class CoverIn(BaseModel):
     photo: str = ""  # or a picture from the phone
     corners: list[tuple[float, float]] | None = Field(None, min_length=4, max_length=4)
     save: bool = True  # else only show what it would look like
+    place: Literal["", "box", "poster"] = ""  # which of a game's two pictures. Neither: this one stands for both
+    ratio: float = Field(0, ge=0, le=3)  # height over width, for a box with a shape of its own
 
 
 @app.post("/api/items/{item_id}/cover")
@@ -632,23 +636,28 @@ def set_cover(item_id: str, body: CoverIn):
     with db.session() as con:
         me = full(con, item_id)
         format_ = library(con, me["library_id"])["format"]
+    slot = "front" if body.place == "box" else "cover"
     try:
         if body.photo:
             data = base64.b64decode(body.photo, validate=True)
         elif body.url:
             data = download(body.url, format_ == "hardware")  # shops photograph every edition, each on its own host
         else:
-            data = (db.COVERS / me["cover"]).read_bytes() if me["cover"] else b""
-        picture = shrink(data, corners=body.corners, ratio=RATIOS[format_], wide="photo" if format_ == "hardware" else "")
+            data = (db.COVERS / me[slot]).read_bytes() if me[slot] else b""
+        picture = shrink(data, corners=body.corners, ratio=body.ratio or RATIOS[format_], wide="photo" if format_ == "hardware" else "")
     except httpx.HTTPError as e:
         raise HTTPException(503, "That picture can't be reached right now") from e
     except (NoPicture, ValueError, OSError) as e:
         raise HTTPException(422, "That picture can't be used") from e
     if not body.save:
         return {"picture": base64.b64encode(picture).decode()}
-    name = keep_cover(item_id, me["cover"], picture)
+    name = keep_cover(item_id, me[slot], picture, slot)
     with db.session() as con:
-        accept(con, item_id, [f"cover:{name}"])  # their choice, so no check changes it
+        accept(con, item_id, [f"{slot}:{name}", *([f"poster:{name}"] if body.place == "poster" else [])])  # their choice, so no check changes it
+        if not body.place and me["front"]:
+            con.execute("UPDATE items SET front='' WHERE id=?", (item_id,))
+            con.commit()
+            drop(con, me["front"])
     return item(item_id)
 
 
@@ -689,12 +698,11 @@ def delete(item_id: str):
 
 def erase(con, ids: list[str]) -> None:
     """Items, and the covers nothing else uses."""
-    old = {r[0] for i in ids if (r := con.execute("SELECT cover FROM items WHERE id=? AND cover<>''", (i,)).fetchone())}
+    old = {c for i in ids if (r := con.execute("SELECT cover, front FROM items WHERE id=?", (i,)).fetchone()) for c in r}
     con.executemany("DELETE FROM items WHERE id=?", [(i,) for i in ids])
     con.commit()
     for c in old:
-        if not con.execute("SELECT 1 FROM items WHERE cover=:c UNION SELECT 1 FROM previews WHERE cover=:c UNION SELECT 1 FROM gone WHERE json_extract(item,'$.cover')=:c", {"c": c}).fetchone():
-            (db.COVERS / c).unlink(missing_ok=True)
+        drop(con, c)
 
 
 # What isn't here any more -----------------------------------------------------------------------------------------------------
@@ -759,11 +767,10 @@ def gone_back(gone_id: str):
 @app.delete("/api/gone/{gone_id}", status_code=204)
 def gone_forget(gone_id: str):
     with db.session() as con:
-        row = con.execute("SELECT json_extract(item,'$.cover') cover FROM gone WHERE id=?", (gone_id,)).fetchone()
+        row = con.execute("SELECT json_extract(item,'$.cover'), json_extract(item,'$.front') FROM gone WHERE id=?", (gone_id,)).fetchone()
         con.execute("DELETE FROM gone WHERE id=?", (gone_id,))
-        c = row and row["cover"]
-        if c and not con.execute("SELECT 1 FROM items WHERE cover=:c UNION SELECT 1 FROM gone WHERE json_extract(item,'$.cover')=:c", {"c": c}).fetchone():
-            (db.COVERS / c).unlink(missing_ok=True)
+        for c in row or ():
+            drop(con, c)
 
 
 @app.post("/api/items/{item_id}/copies", status_code=201)
@@ -939,7 +946,7 @@ def link_barcode(item_id: str, body: CodeIn):
 
 # Matches: is every item what it says it is, with its details and its own cover? ------------------------------------------------
 
-CHECKED = """SELECT i.id, i.library_id, i.title, i.volume, i.cover, i.needs_review, i.box, i.holds, l.format, c.at, c.about, c.saw, c.cover AS seen, c.fault, c.did, c.fine,
+CHECKED = """SELECT i.id, i.library_id, i.title, i.volume, i.cover, i.front, i.needs_review, i.box, i.holds, l.format, c.at, c.about, c.saw, c.cover AS seen, c.fault, c.did, c.fine,
              (SELECT group_concat(code,' ') FROM barcodes b WHERE b.item_id=i.id) AS codes
              FROM items i JOIN libraries l ON l.id=i.library_id LEFT JOIN checks c ON c.item_id=i.id"""
 FAULTS = {"page": "The cover looks like a page from inside", "small": "The cover is small and blurry"}
@@ -964,7 +971,7 @@ def doubts(r) -> dict[str, str]:
             out[f"saw:{r['saw']}"] = f"Its barcode belongs to “{r['saw']}”"
         elif r["saw"] is None and r["codes"] and not r["box"]:
             out[f"unknown:{r['codes']}"] = "No source knows its barcode"
-    if not r["cover"]:
+    if not r["cover"] and not r["front"]:
         out["cover:"] = "It has no cover"
     elif r["fault"] in FAULTS and r["seen"] == r["cover"]:
         out[f"cover:{r['cover']}"] = FAULTS[r["fault"]]
@@ -979,14 +986,21 @@ def accept(con, item_id: str, keys_) -> None:
     con.execute("INSERT INTO checks(item_id, fine) VALUES(?,?) ON CONFLICT(item_id) DO UPDATE SET fine=excluded.fine", (item_id, fine))
 
 
-def keep_cover(item_id: str, old: str, picture: bytes) -> str:
-    """Put a picture in the place of the cover, unless that changed in the meantime."""
+def drop(con, name: str | None) -> None:
+    """Delete a picture that nothing shows any more."""
+    if name and not con.execute("""SELECT 1 FROM items WHERE :c IN (cover, front) UNION SELECT 1 FROM previews WHERE cover=:c
+                                   UNION SELECT 1 FROM gone WHERE :c IN (json_extract(item,'$.cover'), json_extract(item,'$.front'))""", {"c": name}).fetchone():
+        (db.COVERS / name).unlink(missing_ok=True)
+
+
+def keep_cover(item_id: str, old: str, picture: bytes, slot="cover") -> str:
+    """Put a picture in the place of the cover, or of a game's box, unless that changed in the meantime."""
     name = store(picture)
     with db.session() as con:
-        done = con.execute("UPDATE items SET cover=?, cover_url='', updated_at=? WHERE id=? AND cover=?", (name, db.now(), item_id, old)).rowcount
-        shared = con.execute("SELECT 1 FROM items WHERE cover=?", (old,)).fetchone()
-    if done and old and not shared:
-        (db.COVERS / old).unlink(missing_ok=True)
+        done = con.execute(f"UPDATE items SET {slot}=?, {"cover_url=''," if slot == "cover" else ""} updated_at=? WHERE id=? AND {slot}=?", (name, db.now(), item_id, old)).rowcount
+        con.commit()
+        if done:
+            drop(con, old)
     return name if done else old
 
 
@@ -1063,7 +1077,9 @@ def tend(item_id: str, client) -> None:
         row = con.execute("SELECT fine FROM checks WHERE item_id=?", (item_id,)).fetchone()
     isbns, saw, did, fault = [c for c in me["barcodes"] if codes.is_isbn(c)], None, [], ""
     blanks = [k for k in ("creators", "publisher", "released", "pages", "description") if not me[k]]
-    chosen = me["cover"] and f"cover:{me['cover']}" in (row["fine"] if row else "").split("\n")  # the person picked it
+    fine = (row["fine"] if row else "").split("\n")
+    chosen = me["cover"] and f"cover:{me['cover']}" in fine  # the person picked it
+    both = chosen and f"poster:{me['cover']}" not in fine  # for a game, in place of its box too
     if lib["format"] == "print" and isbns and not me["needs_review"]:
         seen = next((b for b in lookup.google_feed(client, f"isbn:{isbns[0]}", hint(lib)) if b["isbn"] == isbns[0]), None)
         if not seen or lookup.disagree(me, seen) or any(not seen[k] for k in blanks[:-1]):
@@ -1089,9 +1105,15 @@ def tend(item_id: str, client) -> None:
         if picture:
             me["cover"] = keep_cover(item_id, me["cover"], picture)
             did.append("cover")
-    if lib["format"] == "game" and not chosen and (picture := box_art(client, me)):
-        me["cover"] = keep_cover(item_id, me["cover"], picture)
-        did.append("cover")
+    if lib["format"] == "game" and not both and f"front:{me['front']}" not in fine and (picture := box_art(client, me)) is not None:
+        if picture:
+            keep_cover(item_id, me["front"], picture, "front")
+            did.append("cover")
+        elif me["front"]:  # it is another game now, and nobody has the box of this one
+            with db.session() as con:
+                con.execute("UPDATE items SET front='', updated_at=? WHERE id=?", (db.now(), item_id))
+                con.commit()
+                drop(con, me["front"])
     if lib["format"] == "game" and not me["cover"] and keys.status()["igdb"]["on"]:
         for name in game_names(me["title"]):
             if hit := game_called(client, name):
@@ -1127,14 +1149,14 @@ def sharper(client, cover: str, isbns: list[str]) -> bytes | None:
 
 
 def box_art(client, me: dict) -> bytes | None:
-    """The box it was sold in, looked for once, and again when the title, the console or the keys change."""
+    """The box it was sold in, looked for once, and again when the title, the console or the keys change. Empty when nobody has it, None when it was asked before."""
     asked = f"{me['title']}|{me['platform']}|{bool(keys.get('THEGAMESDB_KEY'))}"
     k = f"box:{me['id']}"
     with db.session() as con:
         row = con.execute("SELECT body FROM lookup_cache WHERE code=?", (k,)).fetchone()
     if row and json.loads(row["body"])["asked"] == asked:
         return None
-    picture, source = None, ""
+    picture, source = b"", ""
     for url, source in boxes.find(client, me["title"], me["platform"]):
         try:
             picture = shrink(download(url, False))

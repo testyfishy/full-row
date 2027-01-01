@@ -1664,6 +1664,45 @@ def test_a_game_shows_the_box_it_was_sold_in(sites, monkeypatch):
     assert list(boxes.find(None, "Quest [Deluxe]", "PlayStation 5")) == [("https://cdn.thegamesdb.net/images/original/f.jpg", "TheGamesDB")]
 
 
+def test_a_game_has_a_box_and_a_poster(api, monkeypatch):
+    from io import BytesIO
+    from PIL import Image
+    def picture(color, size=(300, 486)):
+        img = Image.new("RGB", size, color)
+        img.paste((250, 250, 250), (20, 20, 90, 200))
+        img.save(out := BytesIO(), "PNG", compress_level=0)
+        return out.getvalue()
+    home, web = lib(api, "Video Games"), {"https://art.gametdb.com/a.jpg": picture((200, 20, 20)), "https://images.igdb.com/p.jpg": picture((20, 20, 200), (300, 400))}
+    boxes_ = {"Quest": "https://art.gametdb.com/a.jpg"}
+    monkeypatch.setattr(main, "download", lambda url, *a: web[url])
+    monkeypatch.setattr(main.boxes, "find", lambda client, title, platform: [(boxes_[title], "GameTDB")] if title in boxes_ else [])
+    monkeypatch.setattr(lookup, "by_title", lambda *a, **k: [])
+    me = api.post("/api/items", json={"library_id": home, "title": "Quest", "platform": "Nintendo Switch", "cover_url": "https://images.igdb.com/p.jpg"}).json()
+    poster = api.get(f"/api/items/{me['id']}").json()["cover"]
+    main.tend(me["id"], None)
+    now = api.get(f"/api/items/{me['id']}").json()
+    assert now["cover"] == poster and now["front"] not in ("", poster)  # the poster stays for where it is wanted
+    assert next(i for i in api.get("/api/sync").json()["items"] if i["id"] == me["id"])["front"] == now["front"]
+    there = lambda name: (main.db.COVERS / name).is_file()
+    photo = base64.b64encode(picture((20, 200, 20))).decode()
+    mine = api.post(f"/api/items/{me['id']}/cover", json={"photo": photo, "place": "box"}).json()
+    assert mine["cover"] == poster and mine["front"] != now["front"] and not there(now["front"])
+    with main.db.session() as con:
+        con.execute("DELETE FROM lookup_cache WHERE code LIKE 'box:%'")
+    main.tend(me["id"], None)
+    assert api.get(f"/api/items/{me['id']}").json()["front"] == mine["front"]  # a box they picked stays
+    one = api.post(f"/api/items/{me['id']}/cover", json={"photo": photo}).json()  # from the app before this one: the same everywhere
+    assert one["front"] == "" and there(one["cover"])
+    main.tend(me["id"], None)
+    assert api.get(f"/api/items/{me['id']}").json()["front"] == ""
+    other = api.post("/api/items", json={"library_id": home, "title": "Quest", "platform": "Nintendo Switch"}).json()["id"]
+    main.tend(other, None)
+    front = api.get(f"/api/items/{other}").json()["front"]
+    api.patch(f"/api/items/{other}", json={"title": "Something Else"})
+    main.tend(other, None)
+    assert front and api.get(f"/api/items/{other}").json()["front"] == "" and not there(front)
+
+
 def test_the_sharpest_of_a_publishers_pictures_comes_first(monkeypatch):
     from io import BytesIO
     from PIL import Image
