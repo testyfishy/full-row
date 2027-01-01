@@ -1079,14 +1079,18 @@ def sites(monkeypatch):
     pages = {}
     monkeypatch.setattr(volumes, "_page", lambda client, url: pages.get(url, ""))
     monkeypatch.setattr(volumes, "_lists", {})
+    monkeypatch.setattr(volumes, "_wiki", lambda client, search: [])
     return pages
+
+
+real_wiki = volumes._wiki
 
 
 def test_a_publishers_own_list_finds_the_next_volumes(sites, monkeypatch):
     monkeypatch.setattr(lookup, "google_feed", lambda *a: [])
     loc = lambda t: f"<loc>https://yenpress.com/titles/{t}</loc>"
     sites["https://yenpress.com/sitemap.xml"] = "".join(map(loc, (
-        "9780000000019-lord-of-cats-vol-1", "9780000000026-lord-of-cats-vol-2", "9780000000033-lord-of-cats-vol-2", "9780000000040-lord-of-cats-vol-3-manga", "9780000000057-lord-of-cats-vol-4")))
+        "9780000000064-lord-of-cats-vol-1-5", "9780000000019-lord-of-cats-vol-1", "9780000000026-lord-of-cats-vol-2", "9780000000033-lord-of-cats-vol-2", "9780000000040-lord-of-cats-vol-3-manga", "9780000000057-lord-of-cats-vol-4")))
     sites["https://yenpress.com/titles/9780000000026-lord-of-cats-vol-2"] = "<p>Series Lord of Cats ISBN 9780000000026 <b>Release Date</b> Jan 16, 2024</p>"  # the audiobook
     sites["https://yenpress.com/titles/9780000000033-lord-of-cats-vol-2"] = "<p>Trim Size 5 ISBN 9780000000033 <b>Release Date</b> <i>Sep 06, 2022</i></p>"
     sites["https://yenpress.com/titles/9780000000057-lord-of-cats-vol-4"] = "<p>Trim Size 5 <b>Release Date</b> Feb 09, 2999</p>"
@@ -1096,9 +1100,66 @@ def test_a_publishers_own_list_finds_the_next_volumes(sites, monkeypatch):
     sites["https://sevenseasentertainment.com/series-sitemap.xml"] = "<loc>https://sevenseasentertainment.com/series/thunder-puppets-omnibus/</loc>"
     book = lambda t, d, i: f'<a class="series-volume" href="x"> <h3>{t}</h3> <b>Release Date</b>: {d}</br> <b>ISBN:</b> {i} </a>'
     sites["https://sevenseasentertainment.com/series/thunder-puppets-omnibus/"] = book("Thunder Puppets Omnibus I (Vol. 1-2)", "Dec 06, 2022", "978-1-68579-335-7") + book("Thunder Puppets Omnibus II (Vol. 3-4)", "Jan 24, 2023", "978-1-68579-336-4")
+    guide = book("Thunder Puppets Series Guide: Remember", "Apr 08, 2025", "978-1-68579-337-1") + book("Thunder Puppets: A Letter from Bao Vol. 1", "Jul 01, 2025", "978-1-68579-338-8")
+    sites["https://sevenseasentertainment.com/series/thunder-puppets-omnibus/"] += guide
     own = dict(title="Thunder Puppets Omnibus I", series="Thunder Puppets", volume=1, publisher="Seven Seas", isbn="9781685793357")
     assert [(v["volume"], v["released"]) for v in volumes.later(None, [own], ["manga"], pause=0)] == [(2, "2023-01-24")]
     assert volumes.later(None, [own | {"isbn": "9781685790000"}], ["manga"], pause=0) == []  # another book with that name
+
+
+def test_one_more_than_the_last_volume_is_a_volume_too(sites, monkeypatch):
+    monkeypatch.setattr(lookup, "google_feed", lambda *a: [])
+    sites["https://yenpress.com/sitemap.xml"] = "".join(f"<loc>https://yenpress.com/titles/{t}</loc>" for t in ("9780000000019-village-vol-18", "9780000000026-village-vol-18-1"))
+    sites["https://yenpress.com/titles/9780000000026-village-vol-18-1"] = "Trim Size 5 Release Date Jul 28, 2020"
+    mine = [dict(title="Village, Vol. 18", series="Village", volume=18, publisher="Yen Press", isbn="9780000000019")]
+    assert [(v["volume"], v["released"]) for v in volumes.later(None, mine, ["manga"], pause=0)] == [(19, "2020-07-28")]
+
+
+def test_wikipedia_knows_series_that_shops_forgot(sites, monkeypatch):
+    row = lambda n, day, isbn: f"{{{{Graphic novel list\n | VolumeNumber = {n}\n | RelDate = May 1, 1999\n | LicensedRelDate = {day}\n | LicensedISBN = {isbn}\n}}}}\n"
+    # A book that has two volumes in it, an older number of ten digits, and then a spin-off on the same page.
+    page = "".join((row(1, "2003-05-03<ref>x</ref>", "978-1-59116-968-0"), row(2, "14 August 2003", "1-59116-970-4"), row(3, "June 10, 2004<br />July 1, 2004 (UK)", "978-1-59116-971-0"),
+                    row(4, "—", "—"), row(5, "June 10, 2005", "978-1-59116-972-7"), row(1, "June 10, 2006", "978-1-59116-973-4")))
+    asked = []
+    class Web:
+        def get(self, url, params=None, **_):
+            asked.append(params["gsrsearch"])
+            return httpx.Response(status, json={"query": {"pages": [{"title": "Other"}, {"title": "Kekkai", "revisions": [{"slots": {"main": {"content": page}}}]}]}})
+    status = 200
+    monkeypatch.setattr(volumes, "_wiki", real_wiki)
+    monkeypatch.setattr(lookup, "google_feed", lambda *a: [])
+    mine = [dict(title="Kekkai, Vol. 01 (Kekkai, #1)", series="Kekkai", volume=1, publisher="VIZ Media LLC", isbn="9781591169680")]
+    assert [(v["volume"], v["released"], v["isbn"]) for v in volumes.later(Web(), mine, ["manga"], pause=0)] == [(2, "2003-08-14", "9781591169703"), (3, "2004-06-10", "9781591169710")]
+    assert asked == ["Kekkai chapters volumes manga"]
+    assert volumes.later(Web(), [mine[0] | {"volume": 2}], ["manga"], pause=0) == []  # their first is the second here, so it is another edition
+    assert volumes.later(Web(), [mine[0] | {"isbn": "9780000000002"}], ["manga"], pause=0) == []
+    page = "".join(row(n, "May 3, 2003", i) for n, i in ((1, "978-1-59116-968-0"), (2, "978-1-59116-968-0"), (3, "978-1-59116-970-3"), (4, "978-1-59116-970-3")))
+    assert volumes.later(Web(), mine, ["manga"], pause=0) == []  # two in one, so the next is not their second
+    assert volumes.wiki_rows(row(1, "June 10, 2006 (digital)", "978-1-59116-973-4"))[0]["isbn"] == ""
+    status = 429
+    with pytest.raises(volumes.Partly):
+        volumes.later(Web(), mine, ["manga"], pause=0)
+
+
+def test_an_answer_that_was_cut_short_is_asked_for_again(api, monkeypatch):
+    home = lib(api, "Manga")
+    api.post("/api/items", json={"library_id": home, "title": "Blue, Vol. 1", "series": "Blue", "volume": 1})
+    v = lambda n: {"volume": n, "released": "2020-01-01", "title": "", "isbn": ""}
+    def part(*a, **k):
+        raise volumes.Partly([v(2)])
+    with db.session() as con:
+        con.execute("DELETE FROM lookup_cache WHERE code LIKE 'newer:%'")
+        con.execute("INSERT INTO lookup_cache VALUES(?,?,?)", (f"newer:{home}:blue", json.dumps([v(3)]), ""))
+    monkeypatch.setattr(volumes, "later", part)
+    main.newer(pause=0)
+    known = lambda: [x["volume"] for x in api.get("/api/summary").json()["newer"][home]["blue"]]
+    assert known() == [2, 3]
+    with db.session() as con:
+        assert con.execute("SELECT at FROM lookup_cache WHERE code LIKE 'newer:%:blue'").fetchone()["at"] < db.now()[:10]
+        con.execute("UPDATE lookup_cache SET at='2020' WHERE code LIKE 'newer:%:blue'")
+    monkeypatch.setattr(volumes, "later", lambda *a, **k: [v(2)])
+    main.newer(pause=0)
+    assert known() == [2]
 
 
 def test_kodansha_knows_when_a_series_has_ended(sites, monkeypatch):
@@ -1114,8 +1175,8 @@ def test_kodansha_knows_when_a_series_has_ended(sites, monkeypatch):
     assert volumes.later(None, [own], ["manga"], pause=0) == []
     maker[0] = "National Geographic Books"
     assert volumes.later(None, [own], ["manga"], pause=0) == []
-    maker[0] = "Kodansha Comics"
-    assert [v["released"] for v in volumes.later(None, [own], ["manga"], pause=0)] == ["2019"]
+    maker[0] = "Kodansha Comics"  # sold as a file alone, or it would be on their list by now
+    assert volumes.later(None, [own], ["manga"], pause=0) == []
     sites[at + "series/cells/"] = listed(1, 2, 3)
     sites[at + "series/cells/volume-3/"] = volume("01.26.2999", "9798888779880")
     assert volumes.later(None, [own], ["manga"], pause=0) == [{"volume": 3, "released": "2999-01-26", "title": "", "isbn": "9798888779880"}]
@@ -1123,7 +1184,15 @@ def test_kodansha_knows_when_a_series_has_ended(sites, monkeypatch):
         raise lookup.SourceBusy("no answer")
     with monkeypatch.context() as m:
         m.setattr(lookup, "google_feed", busy)  # what the publisher said still counts
-        assert [v["volume"] for v in volumes.later(None, [own], ["manga"], pause=0)] == [3]
+        with pytest.raises(volumes.Partly) as some:
+            volumes.later(None, [own], ["manga"], pause=0)
+        assert [v["volume"] for v in some.value.found] == [3]
+    sites[at + "wp-sitemap-catalog-series-1.xml"] = "<loc>https://kodansha.us/series/cells-print-omnibus/</loc>"
+    volumes._lists.clear()
+    sites[at + "series/cells-print-omnibus/"] = listed(2, 3).replace("cells", "cells-print-omnibus")
+    sites[at + "series/cells-print-omnibus/volume-2/"] = volume("08.31.2021", "9781632364272")
+    sites[at + "series/cells-print-omnibus/volume-3/"] = volume("01.13.2026", "9781647294762")
+    assert [v["released"] for v in volumes.later(None, [own], ["manga"], pause=0)] == ["2026-01-13"]
     assert [v["released"] for v in volumes.later(None, [own | {"isbn": "9780000000002"}], ["manga"], pause=0)] == ["2019"]  # another edition, so theirs says nothing about it
 
 

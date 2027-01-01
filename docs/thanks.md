@@ -17,6 +17,10 @@ Libib, GAMEYE, Cascade and Dex.
 
 [How I built an on-device trading card scanner with Apple Vision](https://hackernoon.com/how-i-built-an-on-device-trading-card-scanner-with-apple-vision), for the rule to ask when unsure instead of guessing.
 
+## Lists
+
+Many volume lists come from [Wikipedia](https://en.wikipedia.org), kept up by its volunteers.
+
 ## Pictures
 
 Photos of consoles come from [Wikimedia Commons](https://commons.wikimedia.org). Most of them were taken by [Evan Amos](https://commons.wikimedia.org/wiki/User:Evan-Amos), who gave them to the public domain.

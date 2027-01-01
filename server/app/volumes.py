@@ -1,10 +1,11 @@
 """Which volumes of a series are out, or announced, after the last one here.
-A publisher's own list comes first, found by the number of a volume the person owns, so it can only be the right series. Google Books covers the rest."""
+A publisher's own list comes first, then Wikipedia's. Both are found by the number of a volume the person owns, so it can only be the right series.
+Google Books covers the rest."""
 import html
 import re
 import time
 import unicodedata
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 
 import httpx
 
@@ -18,6 +19,13 @@ NOVELS = re.compile(r"\byen on\b|\bj-novel|\bairship\b", re.I)
 NOBODY = ("national", "penguin", "random", "hachette", "simon", "diamond", "unknown")  # who sends it to shops, not who makes it
 REPRINTS = re.compile(r"forgotten books|hardpress|independently|createspace|lightning source|classic reprint", re.I)
 HOUSES = {"wattpad": "webtoon", "little": "yen", "ize": "yen", "jy": "yen", "vertical": "kodansha"}
+
+
+class Partly(SourceBusy):
+    """Some of it was found, but a source was too busy to say the rest."""
+    def __init__(self, found: list[dict]):
+        super().__init__("only partly answered")
+        self.found = found
 
 
 def core(name: str) -> str:
@@ -93,7 +101,7 @@ def _yen_same(client, isbns: list[str]) -> tuple[dict[int, list[str]], list[int]
     keys, out = {(m[2], _yen_kind(m[4])) for m in mine}, {}
     for t in titles.values():
         if (m := SLUG.match(t)) and (m[2], _yen_kind(m[4])) in keys:
-            out.setdefault(int(m[3]), []).append(t)
+            out.setdefault(int(m[3]) + (m[4] == "1"), []).append(t)  # 'Vol. 18+1' is one more, while 'Vol. 5.5' is a side story
     return out, [int(m[3]) for m in mine]
 
 
@@ -153,7 +161,9 @@ def seven_seas(client, mine: list[dict], pause=0.4) -> list[dict] | None:
     if found is None:
         return None
     k = max(k for k, v in enumerate(found) if v["isbn"] in owned)
-    return [{**v, "volume": int(owned[found[k]["isbn"]]) + j} for j, v in enumerate(found[k + 1:], 1) if v["released"]]
+    called = lambda v: core(re.sub(r"\s+(?:[IVX]+|\d+)\s*$", "", re.sub(r"\s*\(?\bvol(?:ume)?s?\.? ?\d+(?:[-–]\d+)?\)?", "", v["title"], flags=re.I)))
+    same = [v for v in found[k + 1:] if called(v) == called(found[k])]  # guides and side stories are on the same page
+    return [{**v, "volume": int(owned[found[k]["isbn"]]) + j} for j, v in enumerate(same, 1) if v["released"]]
 
 
 def place_of(client, title: str, publisher: str, isbn: str) -> tuple[str, int] | None:
@@ -194,7 +204,7 @@ def _kodansha_series(client, mine: list[dict], pause=0.4) -> tuple[str, list[int
         return None
     slugs = _kept("kodansha", lambda: re.findall(r"/series/([^/<]+)/</loc>", _page(client, f"{KODANSHA}/wp-sitemap-catalog-series-1.xml")))
     names = {core(n) for i in mine for n in (i["series"], split_volume(i["title"])[0]) if n}
-    for slug in [s for s in slugs if core(s.replace("-", " ")) in names][:4]:
+    for slug in [s for s in slugs if core(s.replace("-", " ").replace(" print omnibus", "")) in names][:4]:
         there = sorted({int(n) for n in re.findall(rf"{re.escape(slug)}\\?/volume-(\d{{1,3}})\\?/", _page(client, f"{KODANSHA}/series/{slug}/"))})
         time.sleep(pause)
         if int(last["volume"]) not in there or last["isbn"] not in _kodansha_volume(client, slug, int(last["volume"]))["all"]:
@@ -217,17 +227,78 @@ def kodansha(client, mine: list[dict], pause=0.4) -> list[dict] | None:
     return out
 
 
+# Wikipedia ------------------------------------------------------------------------------------------------------------------------
+
+WIKI = "https://en.wikipedia.org/w/api.php"
+ROW = re.compile(r"\{\{\s*Graphic novel list(?!/)", re.I)
+DATE = re.compile(r"([A-Z][a-z]{2,8}) (\d{1,2}), (\d{4})|(\d{1,2}) ([A-Z][a-z]{2,8}) (\d{4})|(\d{4})[-|](\d{1,2})[-|](\d{1,2})")
+
+
+def _first_day(text: str) -> str:
+    if not (m := DATE.search(text)):
+        return ""
+    return f"{m[7]}-{int(m[8]):02d}-{int(m[9]):02d}" if m[7] else _day(f"{m[1] or m[5]} {m[2] or m[4]}, {m[3] or m[6]}")
+
+
+def wiki_rows(text: str) -> list[dict]:
+    """The volumes in a page's lists, in its order, as they came out in English and in print."""
+    text, out = re.sub(r"<!--.*?-->|<ref[^>]*/>|<ref.*?</ref>", "", text, flags=re.S), []
+    for row in ROW.split(text)[1:]:
+        said = lambda k: m[1].strip() if (m := re.search(rf"\|\s*{k}\s*=[ \t]*([^\n]*)", row)) else ""
+        number, when, sold = said("VolumeNumber"), said("LicensedRelDate"), said("LicensedISBN")
+        isbns = [] if re.search(r"digital|e-?book", when + sold, re.I) else [c for t in re.findall(r"(?:97[89][- ]?)?(?:\d[- ]?){9}[\dXx]", sold) if (c := codes.normalize(re.sub(r"[- ]", "", t)))]
+        out.append({"volume": int(number) if number.isdigit() else None, "released": _first_day(when) if isbns else "", "isbn": isbns[0] if isbns else "", "all": isbns})
+    return out
+
+
+def _wiki(client, search: str) -> list[str]:
+    try:
+        r = client.get(WIKI, headers=UA, timeout=30, params=dict(action="query", format="json", formatversion=2, generator="search", gsrsearch=search, gsrlimit=6,
+                                                                prop="revisions", rvprop="content", rvslots="main"))
+        pages = r.json().get("query", {}).get("pages", []) if r.status_code == 200 else None
+    except (httpx.HTTPError, ValueError) as e:
+        raise SourceBusy("no answer from Wikipedia") from e
+    if pages is None:
+        raise SourceBusy(f"Wikipedia said {r.status_code}")
+    return [((p.get("revisions") or [{}])[0].get("slots") or {}).get("main", {}).get("content", "") for p in pages]
+
+
+def wikipedia(client, mine: list[dict]) -> list[dict] | None:
+    """What follows the last volume here on the list that has it. None when no list does. It knows old series that shops have forgotten."""
+    owned = {(i["isbn"], int(i["volume"])) for i in mine if i.get("isbn")}
+    numbers = {isbn for isbn, _ in owned}
+    name = MARK.sub("", BIG.sub("", split_volume(mine[0]["title"])[0] or mine[0]["series"])).strip(" ,:()")
+    if not owned or not name:
+        return None
+    best = None
+    for text in _wiki(client, f"{name} chapters volumes manga"):
+        rows = wiki_rows(text)
+        here = [k for k, v in enumerate(rows) if any((c, v["volume"]) in owned for c in v["all"])]
+        if any(a["isbn"] == b["isbn"] and a["isbn"] in numbers for a, b in zip(rows, rows[1:])):
+            continue  # a book here holds several of the numbers on this list, so it counts differently
+        if not here or (best is not None and rows[here[-1]]["volume"] <= best[0]):
+            continue
+        k, run = here[-1], []
+        for v in rows[k + 1:]:
+            if v["volume"] != rows[k]["volume"] + len(run) + 1 or not v["isbn"] or not v["released"]:
+                break  # the next series on the page, or not out in English
+            run.append({"volume": v["volume"], "released": v["released"], "title": "", "isbn": v["isbn"]})
+        best = rows[k]["volume"], run
+    return None if best is None else [v for v in best[1] if v["volume"] > max(i["volume"] for i in mine)]
+
+
 # Everybody else --------------------------------------------------------------------------------------------------------------------
 
 def google(client, mine: list[dict], kinds: list[str], most=40, pause=0.4, after: int | None = None, sure=False, tries=2) -> list[dict]:
     """Looks one number at a time, and stops after two in a row that nobody lists. With `sure`, for a series whose publisher was asked and
-    didn't name these: one that is said to be out has to have a maker, since shops keep volumes that were announced and never made."""
+    didn't name these: only new and coming ones count, since shops also keep volumes sold as files, and ones that were announced and never made."""
     last = max(mine, key=lambda i: i["volume"])
     said = [n for i in mine for n in (i["series"], split_volume(i["title"])[0]) if n]
     names, big = {core(n) for n in said}, any(BIG.search(f"{i['title']} {i['series']}") for i in mine)
     houses = {h for i in mine if (h := house(i["publisher"], i["series"]))}
     own_kind = {k for i in mine if (k := kind_of({**i, "publisher": ""}))} | ({"light_novel"} if any(re.search(r"\bnovels?\b", n, re.I) for n in said) else set())
     number = re.compile(rf"(?<!\d)0*{last['volume']:g}(?!\d)")
+    who, lately = (last.get("creators") or "").split(",")[0], (date.today() - timedelta(days=90)).isoformat()
 
     def fits(g: dict, n: int) -> bool:
         maker, kind = house(g["publisher"], g["series"]), kind_of(g)
@@ -236,7 +307,7 @@ def google(client, mine: list[dict], kinds: list[str], most=40, pause=0.4, after
                     and not REPRINTS.search(f"{g['publisher']} {g['title']}") and (not houses or not maker or maker in houses)
                     # Where both exist only one of them says what it is, so a title that doesn't is like the one here only if that doesn't either.
                     and (kind in kinds if kind else g["kind"] in kinds or not own_kind) and g["kind"] != "art_book"
-                    and (not sure or maker or g["released"] > date.today().isoformat()))
+                    and (not sure or g["released"] > (lately if maker else date.today().isoformat())))
     out, misses, n = [], 0, int(last["volume"]) if after is None else after
     while misses < tries and len(out) < most:
         n += 1
@@ -244,7 +315,8 @@ def google(client, mine: list[dict], kinds: list[str], most=40, pause=0.4, after
         plain = re.sub(r"\s*\((?:volume )?\d+\)|\s*\([^()]*, #?\d+\)", "", last["title"], flags=re.I)  # 'Vol. 1 (Volume 1) (Lord of Mysteries, 1)'
         asks = [number.sub(f"{n:0{width}d}", plain, count=1)] if number.search(plain) else []
         hit = None
-        for q in dict.fromkeys([*asks, f"{last['series']} Vol. {n}", f"{split_volume(last['title'])[0]} Vol. {n}"]):
+        by = [f"{last['series']} Volume {n} {who} {last['publisher']}".strip()] if who or houses else []  # a short name like Aurora is lost without its maker
+        for q in dict.fromkeys([*asks, f"{last['series']} Vol. {n}", f"{split_volume(last['title'])[0]} Vol. {n}", *by]):
             for g in lookup.google_feed(client, q):
                 if fits(g, n) and (hit is None or g["released"] < hit["released"]):
                     hit = g
@@ -271,10 +343,10 @@ def numbers(client, mine: list[dict], kinds: list[str], n: int) -> list[str]:
 
 
 def later(client, mine: list[dict], kinds: list[str], pause=0.4) -> list[dict]:
-    """Each of `mine` has title, series, volume, publisher and isbn."""
+    """Each of `mine` has title, series, volume, publisher and isbn. Raises Partly when a source was busy and others had something."""
     top = max(i["volume"] for i in mine)
     isbns = [i["isbn"] for i in mine if i.get("isbn")]
-    out = None
+    out, busy = None, False
     try:
         # Asked whatever the publisher says, since shops get that wrong. Each only answers for a book it made.
         out = yen(client, isbns, top, pause)
@@ -283,16 +355,24 @@ def later(client, mine: list[dict], kinds: list[str], pause=0.4) -> list[dict]:
         if out is None:
             out = kodansha(client, mine, pause)
     except SourceBusy:
-        pass  # Google knows most of it too
-    asked, out = out is not None, out or []
+        busy = True  # the others know most of it too
+    asked = out is not None
+    if not asked:
+        try:
+            out = wikipedia(client, mine)
+        except SourceBusy:
+            busy = True
+    out = out or []
     # Shops know of some volumes before the publisher's own site does.
     try:
         out += google(client, mine, kinds, pause=pause, after=max((v["volume"] for v in out), default=None), sure=asked)
     except SourceBusy:
-        if not asked:
-            raise
+        busy = True
     # One nobody lists, before one that is out, is out as well.
     have = {v["volume"] for v in out}
     shown = max((v["volume"] for v in out if v["released"] <= date.today().isoformat()), default=0)
     out += [{"volume": n, "released": "", "title": "", "isbn": ""} for n in range(int(top) + 1, shown) if n not in have]
-    return sorted(out, key=lambda v: v["volume"])
+    out.sort(key=lambda v: v["volume"])
+    if busy:
+        raise Partly(out)
+    return out

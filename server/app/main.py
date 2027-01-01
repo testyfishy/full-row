@@ -1123,7 +1123,7 @@ def newer(most=25, pause=0.4) -> None:
     number_firsts()
     with db.session() as con:
         groups = {}
-        for r in con.execute("""SELECT i.title, i.series, i.volume, i.publisher, i.library_id, i.created_at, l.sorts,
+        for r in con.execute("""SELECT i.title, i.series, i.volume, i.publisher, i.creators, i.library_id, i.created_at, l.sorts,
                                 (SELECT code FROM barcodes b WHERE b.item_id=i.id AND code LIKE '97%' LIMIT 1) AS isbn FROM items i JOIN libraries l ON l.id=i.library_id
                                 WHERE l.format='print' AND i.volume IS NOT NULL AND i.series<>'' AND i.volume<1000"""):
             groups.setdefault(f"newer:{r['library_id']}:{db.family(r['series'])}", []).append(dict(r))
@@ -1134,11 +1134,17 @@ def newer(most=25, pause=0.4) -> None:
         for k in due:
             kinds = groups[k][0]["sorts"].split() or ["manga", "light_novel", "book", "art_book"]
             try:
-                found = volumes.later(client, groups[k], kinds, pause=pause)
-            except lookup.SourceBusy:
-                return
+                found, at = volumes.later(client, groups[k], kinds, pause=pause), db.now()
+            except volumes.Partly as e:
+                # Keep what is known by now, never less than before, and ask again tomorrow.
+                found, at = e.found, datetime.fromtimestamp(time.time() - 6 * 86400, timezone.utc).isoformat(timespec="seconds")
             with db.session() as con:
-                con.execute("INSERT OR REPLACE INTO lookup_cache VALUES(?,?,?)", (k, json.dumps(found), db.now()))
+                before = con.execute("SELECT body FROM lookup_cache WHERE code=?", (k,)).fetchone()
+                if at < db.now()[:10] and before:
+                    found = sorted({v["volume"]: v for v in [*json.loads(before["body"]), *found]}.values(), key=lambda v: v["volume"])
+                con.execute("INSERT OR REPLACE INTO lookup_cache VALUES(?,?,?)", (k, json.dumps(found), at))
+            if at < db.now()[:10]:
+                return
 
 
 _one_preview = threading.Lock()

@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.12.1, server only
+
+- Older series show all the volumes that came out. Google doesn't know many of them, and the search gave up after two it couldn't find. Your server now also reads Wikipedia's lists, found by the barcode of a volume you own
+- When a source is too busy to answer, your server asks again the next day. Until now it took half an answer for the whole one, and kept it for a week
+- Volumes that are only sold as ebooks, guide books and volumes that were announced and never made no longer count as missing
+- "Vol. 18+1" counts as the one after 18, and series with a very short name are searched for with their author and publisher
+
 ## 1.12.0
 
 - A new name, Full Row, and a new icon. Your catalog, its folder and the server's address stay as they are. The container has the new name, so if you ran it before, stop the old one once with `docker compose -p personal-library down` and then update as usual
