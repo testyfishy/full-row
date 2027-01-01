@@ -1,5 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 
+import 'model.dart';
+
 const _nintendo = Color(0xFFFF4B55), _sony = Color(0xFF3D9BFF), _microsoft = Color(0xFF4CC35A), _sega = Color(0xFF38B6FF), _other = Color(0xFFB4BAC4);
 
 /// Every platform in the order its games are listed, newest first for each maker, and what fits on a cover.
@@ -36,6 +38,28 @@ final _all = [
   ])
     (RegExp('^(?:nintendo |sega |sony |microsoft )?(?:$words)\$', caseSensitive: false), short, color),
 ];
+
+/// How tall the front of a game's box is, for each part of its width.
+const _boxes = {
+  ('Switch 2', 'Switch'): 1.62,
+  ('PSP', ''): 1.72,
+  ('3DS', 'DS'): .89,
+  ('PS3', ''): 1.16,
+  ('PS5', 'PS4'): 1.27,
+  ('Vita', 'Xbox One'): 1.27,
+  ('Xbox X|S', ''): 1.27,
+  ('PS2', 'Wii'): 1.42,
+  ('Wii U', 'GameCube'): 1.42,
+  ('Xbox', 'Xbox 360'): 1.42,
+  ('PS1', 'Dreamcast'): 1.0,
+  ('GBA', 'GBC'): 1.0,
+  ('Game Boy', ''): 1.0,
+  ('N64', 'SNES'): .72,
+};
+double boxRatio(String platform) {
+  final short = platformOf(platform).short;
+  return _boxes.entries.where((b) => b.key.$1 == short || b.key.$2 == short && short.isNotEmpty).firstOrNull?.value ?? 1.33;
+}
 
 typedef PlatformLook = ({int place, String short, Color color});
 final _known = <String, PlatformLook>{};
@@ -79,6 +103,65 @@ class PlatformTag extends StatelessWidget {
                 ),
               ),
             ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// What the game comes on, at the other corner: a disc or cartridge, a card that only unlocks a download, or nothing but a download.
+/// Each has glass of its own color, and +C stands for a collector's edition.
+class MediaTag extends StatelessWidget {
+  const MediaTag(this.item, this.width, {super.key});
+  final Item item;
+  final double width; // of the cover
+  static const glass = {'physical': Color(0xC7145A3A), 'key_card': Color(0xCC8A4B00), 'digital': Color(0xC73A3FB0)};
+  @override
+  Widget build(BuildContext context) {
+    final size = (width * .082).clamp(8.0, 13.5), c = item.collector;
+    return Semantics(
+      label: [for (final m in item.media) mediaNames[m], if (c) 'collector’s edition'].join(', '),
+      child: ExcludeSemantics(
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            for (final m in item.media)
+              Container(
+                margin: EdgeInsets.only(right: size * .3),
+                padding: EdgeInsets.symmetric(horizontal: size * .5, vertical: size * .2),
+                decoration: BoxDecoration(color: glass[m], borderRadius: BorderRadius.circular(size * .45)),
+                child: Text(
+                  '${mediaShort[m]}${c ? '+C' : ''}',
+                  textScaler: TextScaler.noScaling,
+                  style: TextStyle(color: Colors.white, fontSize: size, height: 1.15, fontWeight: FontWeight.w800, letterSpacing: .3),
+                ),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// How much of it there is, in a word.
+class ConditionTag extends StatelessWidget {
+  const ConditionTag(this.item, this.width, {super.key});
+  final Item item;
+  final double width;
+  @override
+  Widget build(BuildContext context) {
+    final size = (width * .082).clamp(8.0, 13.5);
+    return Semantics(
+      label: completenessNames[item.completeness],
+      child: ExcludeSemantics(
+        child: Container(
+          padding: EdgeInsets.symmetric(horizontal: size * .5, vertical: size * .2),
+          decoration: BoxDecoration(color: Colors.black.withValues(alpha: .66), borderRadius: BorderRadius.circular(size * .45)),
+          child: Text(
+            completenessShort[item.completeness] ?? '',
+            textScaler: TextScaler.noScaling,
+            style: TextStyle(color: Colors.white, fontSize: size, height: 1.15, fontWeight: FontWeight.w700),
           ),
         ),
       ),

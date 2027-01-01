@@ -2,6 +2,7 @@ import 'package:material_ui/material_ui.dart';
 
 import 'box.dart';
 import 'cover.dart';
+import 'hold.dart';
 import 'main.dart';
 import 'many.dart';
 import 'match.dart';
@@ -61,6 +62,7 @@ class DetailScreen extends StatelessWidget {
                   );
                   if (m?.found != null && context.mounted) await attempt(context, () => app.rematch(item.id, m!.found!));
                 }
+                if (v == 'left' && context.mounted) await askLeft(context, [item]);
                 if (v == 'retry' && context.mounted) {
                   await attempt(context, () async {
                     await app.call('POST', '/api/items/${item.id}/retry');
@@ -93,6 +95,7 @@ class DetailScreen extends StatelessWidget {
                 if (!library.isCard) const PopupMenuItem(value: 'cover', child: Text('Change the cover')),
                 if (library.isPrint && !item.inBox && !item.isBox) const PopupMenuItem(value: 'box', child: Text('It is a box set')),
                 const PopupMenuItem(value: 'copy', child: Text('Add another copy')),
+                const PopupMenuItem(value: 'left', child: Text('No longer here: sold, given away')),
                 if (item.needsReview) const PopupMenuItem(value: 'retry', child: Text('Look up again')),
                 const PopupMenuItem(value: 'delete', child: Text('Delete')),
               ],
@@ -171,9 +174,29 @@ class DetailScreen extends StatelessWidget {
                   copy?['acquired_on'] ?? (copy == null ? item.acquiredOn : ''),
                   copy == null ? null : (d) => attempt(context, () => app.editCopy(copy['id'], {'acquired_on': d})),
                 ),
+                if (library.format == 'game') ...[
+                  _Row(
+                    'It is',
+                    mediaNames[(copy?['media'] ?? '') == '' ? 'physical' : copy!['media']] ?? '',
+                    onTap: copy == null
+                        ? null
+                        : () async {
+                            final v = await pick<String>(context, 'It is', mediaNames, (copy['media'] ?? '') == '' ? 'physical' : copy['media']);
+                            if (v != null && context.mounted) await attempt(context, () => app.editCopy(copy['id'], {'media': v}));
+                          },
+                  ),
+                  _Row(
+                    'Collector’s edition',
+                    copy?['collector'] == 1 || copy?['collector'] == true ? 'Yes' : 'No',
+                    onTap: copy == null
+                        ? null
+                        : () =>
+                              attempt(context, () => app.editCopy(copy['id'], {'collector': !(copy['collector'] == 1 || copy['collector'] == true)})),
+                  ),
+                ],
                 if (!library.isPrint)
                   _Row(
-                    'Condition',
+                    library.isCard ? 'Condition' : 'What there is',
                     library.conditions[copy?['completeness'] ?? ''] ?? copy!['completeness'],
                     onTap: copy == null
                         ? null
@@ -198,7 +221,9 @@ class DetailScreen extends StatelessWidget {
                 ),
                 if ((copy?['note'] ?? '') != '') _Row('Note', copy!['note']),
                 if (item.copies.length > 1)
-                  _Row('Sold or gave it away?', 'Remove this copy', onTap: () => attempt(context, () => app.removeCopy(copy!['id']))),
+                  _Row('Sold it, or gave it away?', 'No longer here', onTap: () => askLeft(context, [item], '', '${copy!['id']}')),
+                if (item.copies.length > 1)
+                  _Row('Not a copy after all?', 'Remove it', onTap: () => attempt(context, () => app.removeCopy(copy!['id']))),
               ],
               const _Head('More'),
               _Row(

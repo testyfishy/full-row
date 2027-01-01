@@ -9,6 +9,8 @@ COLUMNS = {
     "Status": "i.status", "Rating": "i.rating", "Started": "i.started_on", "Finished": "i.finished_on",
     "Added": "(SELECT min(acquired_on) FROM copies c WHERE c.item_id=i.id)", "Copies": "(SELECT count(*) FROM copies c WHERE c.item_id=i.id)",
     "Condition": "(SELECT group_concat(DISTINCT completeness) FROM copies c WHERE c.item_id=i.id AND completeness<>'')",
+    "Comes on": "(SELECT group_concat(DISTINCT media) FROM copies c WHERE c.item_id=i.id AND media<>'')",
+    "Collector's edition": "(SELECT CASE WHEN max(collector)=1 THEN 'yes' ELSE '' END FROM copies c WHERE c.item_id=i.id)",
     "Shelf": "(SELECT group_concat(DISTINCT location) FROM copies c WHERE c.item_id=i.id AND location<>'')",
     "Tags": "i.labels", "Box set": "CASE WHEN i.holds<>'' THEN 'Holds volumes '||i.holds ELSE coalesce((SELECT title FROM items p WHERE p.id=i.box),'') END",
     "Notes": "i.notes"}

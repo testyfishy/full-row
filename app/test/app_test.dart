@@ -98,6 +98,14 @@ AppState withBox(AppState app) {
   return app;
 }
 
+AppState games() => state()
+  ..libraries = [lib('g', 'Games', 'game', 'covers')]
+  ..libraryId = 'g'
+  ..items = [
+    for (final (title, platform) in [('Zelda', 'Nintendo Switch'), ('Astro', 'PlayStation 5'), ('Kart', 'Nintendo Switch 2')])
+      Item({'id': title, 'library_id': 'g', 'title': title, 'platform': platform, 'status': 'unread', 'copies': 1}),
+  ];
+
 AppState state() => AppState()
   ..ready = true
   ..server = 'https://pc.example.ts.net'
@@ -236,8 +244,15 @@ void main() {
     (app.summary['wants'] as List).first['cover'] = 'three.webp';
     await tester.pumpWidget(LibraryApp(app));
     final covers = tester.widgetList<VolumeCover>(find.byType(VolumeCover));
-    expect(covers.map((c) => c.file), unorderedEquals(['three.webp', '']));
-    expect(find.byType(Cover), findsNothing);
+    expect(covers.map((c) => c.file), ['three.webp']);
+    expect(find.byType(Cover), findsNothing); // no other volume's in its place
+    expect(find.text('Frieren'), findsNWidgets(2)); // what it is, until the cover is there
+    await tester.tap(find.byTooltip('View'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Cards'));
+    await tester.pumpAndSettle();
+    expect(app.defaults['shopShape'], 'cards');
+    expect(tester.widgetList<VolumeCover>(find.byType(VolumeCover)).map((c) => c.file), unorderedEquals(['three.webp', '']));
   });
 
   test('a bar goes beside the clock only where there is room for it', () {
@@ -1188,8 +1203,19 @@ void main() {
       app.extra = 'shopping';
     });
     await tester.pumpAndSettle();
-    expect(find.text('To buy, 1'), findsOneWidget);
-    expect(find.text('Ordered, 1'), findsOneWidget);
+    expect(find.text('To buy'), findsOneWidget);
+    expect(find.text('Ordered'), findsOneWidget);
+    await tester.longPress(find.text('Vol. 6'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Select several'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Select all'));
+    await tester.pumpAndSettle();
+    expect(find.text('2 selected'), findsOneWidget);
+    await tester.tap(find.byTooltip('Ordered'));
+    await tester.pumpAndSettle();
+    expect(app.wants.map((w) => w['state']), everyElement('ordered'));
+    expect(find.text('Shopping list'), findsOneWidget);
   });
 
   testWidgets('a list of volumes that is wrong can be set straight', (tester) async {
@@ -1380,6 +1406,8 @@ void main() {
     final app = await open(tester, with_: served(withBox(state()), sent));
     await tester.longPress(find.text('Frieren').last);
     await tester.pumpAndSettle();
+    await tester.tap(find.text('Select all'));
+    await tester.pumpAndSettle();
     expect((app.picked.length, app.openSeries), (3, null));
     expect(find.text('3 selected'), findsOneWidget);
     await tester.tap(find.text('Boxed').last); // a tap ticks now
@@ -1394,9 +1422,57 @@ void main() {
     expect(app.picking, isFalse);
     await tester.longPress(find.text('Boxed').last);
     await tester.pumpAndSettle();
+    await tester.tap(find.text('Select all'));
+    await tester.pumpAndSettle();
     app.back!(); // stops ticking, and leaves the library open
     await tester.pumpAndSettle();
     expect((app.picking, app.inside), (false, true));
+  });
+
+  testWidgets('holding a game says what there is of it, and it can leave', (tester) async {
+    final sent = <String>[];
+    final app = await open(tester, size: const Size(951, 900), with_: served(games(), sent));
+    Map<String, dynamic> last() => jsonDecode(sent.last.split('/api/items/many ').last);
+    expect(find.text('PHY'), findsNWidgets(3));
+    await tester.longPress(find.text('Kart').first);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Game-key card')); // on a Switch 2
+    await tester.pumpAndSettle();
+    expect(last(), {
+      'ids': ['Kart'],
+      'media': 'key_card',
+    });
+    await tester.tap(find.text('Collector’s edition'));
+    await tester.tap(find.text('Sealed'));
+    await tester.pumpAndSettle();
+    final kart = app.items.firstWhere((i) => i.title == 'Kart');
+    expect((kart.media.single, kart.collector, kart.completeness), ('key_card', true, 'sealed'));
+    expect(find.text('KEY+C'), findsOneWidget); // behind the menu, right away
+    await tester.tap(find.text('Sold or gone'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Traded'));
+    await tester.tap(find.text('Done'));
+    await tester.pumpAndSettle();
+    expect((last()['gone'], last()['left_on']), ('traded', isoDate(DateTime.now())));
+    await tester.longPress(find.text('Zelda').first);
+    await tester.pumpAndSettle();
+    expect(find.text('Digital'), findsOneWidget);
+    expect(find.text('Game-key card'), findsNothing); // the first Switch has none
+  });
+
+  testWidgets('the preview closes with another tap on the same one, or on the space between', (tester) async {
+    final app = await open(tester, with_: served(games(), []));
+    await tester.tap(find.text('Kart').first);
+    await tester.pumpAndSettle();
+    expect((app.selectedId, app.paneOpen), ('Kart', true));
+    await tester.tap(find.text('Kart').first);
+    await tester.pumpAndSettle();
+    expect((app.selectedId, app.paneOpen), (null, false));
+    await tester.tap(find.text('Kart').first);
+    await tester.pumpAndSettle();
+    await tester.tapAt(const Offset(300, 120)); // beside the only one in its row
+    await tester.pumpAndSettle();
+    expect((app.selectedId, app.paneOpen), (null, false));
   });
 
   testWidgets('tags can be put on, taken off and filtered by', (tester) async {

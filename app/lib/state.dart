@@ -42,6 +42,7 @@ class ScanResult {
     this.note = '',
     this.adding = true,
     this.busy = false,
+    this.before = '',
   });
 
   /// What the server answered.
@@ -57,6 +58,7 @@ class ScanResult {
       note: r['note'] ?? '',
       adding: adding,
       busy: r['busy'] == true,
+      before: r['gone'] == null ? '' : '${leftNames[r['gone']['how']]} ${prettyDate(r['gone']['left_on'])}',
     );
   }
   final String code;
@@ -64,6 +66,7 @@ class ScanResult {
   final Item? item;
   final String title;
   final String similar; // something already owned that may be the same thing
+  final String before; // how and when one like it left the collection
   final bool adding, busy; // it was meant to be added; a source gave no answer
   /// Waiting for the person to say what it is.
   bool get open => adding && const ['not_found', 'twin', 'check'].contains(result);
@@ -164,7 +167,15 @@ class AppState extends ChangeNotifier {
     'shelvesLine': true,
     'counts': true, // on each cover in a library: how many volumes there are, and how many are missing
     'lacks': true,
-    'platforms': true, // on each game: what it is for
+    'platforms': true, // on each game: what it is for, what it comes on, and how much of it there is
+    'media': true,
+    'conditions': false,
+    'shopShape': 'covers', // how the shopping list looks, and how large
+    'shopSize': 1.0,
+    'shopRowSize': 1.0,
+    'outerShopSize': null,
+    'outerShopRowSize': null,
+    'goneLine': true,
     'home': '', // all libraries, 'scan', or the id of one library
     'missing': true, // point out missing volumes
     'duplicates': true, // the Duplicates line under the libraries
@@ -189,7 +200,7 @@ class AppState extends ChangeNotifier {
   /// How each library is shown, where the person changed it: grouped by series, deck or platform, or not at all, then cards, covers or compact.
   /// Also the order of a library, and how the inside of a series looks.
   final Map<String, String> views = {};
-  Set<String> statuses = {}, onPlatforms = {}, onLabels = {}; // filters, for the open library only
+  Set<String> statuses = {}, onPlatforms = {}, onLabels = {}, onMedia = {}, onConditions = {}; // filters, for the open library only
   bool onlyGaps = false;
   String? selectedId, openSeries;
   Item? detail;
@@ -274,13 +285,14 @@ class AppState extends ChangeNotifier {
     large = _sized = wide;
   }
 
-  static String sizeKey(String shape, {bool inside = false, bool outer = false}) {
-    final k = '${outer ? 'Outer' : ''}${inside ? 'In' : ''}${shape == 'covers' ? 'Size' : 'RowSize'}';
+  static String sizeKey(String shape, {bool inside = false, bool outer = false, bool shop = false}) {
+    final k = '${outer ? 'Outer' : ''}${inside ? 'In' : ''}${shop ? 'Shop' : ''}${shape == 'covers' ? 'Size' : 'RowSize'}';
     return k[0].toLowerCase() + k.substring(1);
   }
 
-  double sizeOf(String shape, {bool inside = false, bool? outer}) =>
-      ((defaults[sizeKey(shape, inside: inside, outer: outer ?? !large)] ?? defaults[sizeKey(shape, inside: inside)]) as num).toDouble();
+  double sizeOf(String shape, {bool inside = false, bool? outer, bool shop = false}) =>
+      ((defaults[sizeKey(shape, inside: inside, outer: outer ?? !large, shop: shop)] ?? defaults[sizeKey(shape, inside: inside, shop: shop)]) as num)
+          .toDouble();
 
   /// How many things in a library the server couldn't match for certain.
   int toLookAt(Library l) => (summary['look']?[l.id] as int? ?? 0) + (summary['unsure']?[l.id] as Map? ?? const {}).length;
@@ -297,6 +309,16 @@ class AppState extends ChangeNotifier {
     _ => selectedId != null || tab == 0 && openSeries != null && !paneShut,
   };
   bool get paneAlways => defaults['pane'] == 'always';
+
+  /// Nothing beside the list any more. What was there comes back with the next tap on something.
+  void closePreview() {
+    if (selectedId == null && (openSeries == null || paneShut || paneAlways)) return;
+    go(() {
+      selectedId = detail = null;
+      paneShut = openSeries != null;
+    });
+  }
+
   Series? get previewSeries {
     final name = openSeries ?? (inside && !searching ? previewed : '');
     return name.isEmpty ? null : seriesOf(library).where((s) => family(s.name) == family(name)).firstOrNull;
@@ -441,6 +463,7 @@ class AppState extends ChangeNotifier {
 
   /// The items ticked, while picking several.
   final Set<String> picked = {};
+  final Set<String> ticked = {}; // the same on the shopping list, where nothing is an item yet
   bool get picking => picked.isNotEmpty;
   void pick(Iterable<Item> some) => go(() {
     final ids = [for (final i in some) i.id];
@@ -466,6 +489,57 @@ class AppState extends ChangeNotifier {
     } else if (selectedId != null) {
       await select(selectedId);
     }
+  }
+
+  /// Say what there is of these. It shows right away, and can wait for a connection.
+  Future<void> mark(Iterable<Item> some, Map<String, dynamic> change) async {
+    final ids = {for (final i in some) i.id};
+    dynamic v(dynamic x) => x is bool ? (x ? 1 : 0) : x;
+    final now = change.map((k, x) => MapEntry(k, v(x)));
+    go(() {
+      for (final (n, i) in items.indexed) {
+        if (ids.contains(i.id)) items[n] = Item({...i.json, ...now});
+      }
+      if (detail case final d? when ids.contains(d.id)) {
+        detail = Item({
+          ...d.json,
+          'copies': [
+            for (final c in d.copies) {...c, ...now},
+          ],
+          ...now,
+        });
+      }
+    });
+    await _enqueue('POST', '/api/items/many', {
+      'ids': [...ids],
+      ...change,
+    });
+    unawaited(_saveCatalog());
+    try {
+      await _sendQueue();
+    } on ApiError catch (e) {
+      if (!e.offline) rethrow;
+    }
+  }
+
+  // No longer here ----------------------------------------------------------
+
+  int get goneCount => summary['gone'] as int? ?? 0;
+  Future<List<Map<String, dynamic>>> gone() async => List<Map<String, dynamic>>.from((await call('GET', '/api/gone'))['gone']);
+  Future<void> copyGone(String copyId, String how, String on, String note) async {
+    await call('POST', '/api/copies/$copyId/gone', body: {'how': how, 'left_on': on, 'note': note});
+    await sync();
+    if (selectedId != null) await select(items.any((i) => i.id == selectedId) ? selectedId : null);
+  }
+
+  Future<void> backAgain(String goneId) async {
+    await call('POST', '/api/gone/$goneId/back');
+    await sync();
+  }
+
+  Future<void> forgetGone(String goneId) async {
+    await call('DELETE', '/api/gone/$goneId');
+    await sync();
   }
 
   /// Every label in use, and every shelf.
@@ -516,6 +590,8 @@ class AppState extends ChangeNotifier {
     for (final s in const ['unread', 'in_progress', 'done', 'paused', 'dropped'])
       if (statuses.contains(s)) library.status(s),
     ...onPlatforms,
+    for (final m in onMedia) m == 'collector' ? 'Collector’s editions' : mediaNames[m]!,
+    for (final c in onConditions) library.conditions[c]!,
     ...onLabels,
     if (onlyGaps) 'Missing volumes',
   ].join(', ');
@@ -532,6 +608,8 @@ class AppState extends ChangeNotifier {
     statuses = {};
     onPlatforms = {};
     onLabels = {};
+    onMedia = {};
+    onConditions = {};
     onlyGaps = false;
   }
 
@@ -652,6 +730,7 @@ class AppState extends ChangeNotifier {
 
   /// What the back gesture closes next, innermost first. Null at the top, where it leaves the app.
   void Function()? get back {
+    if (ticked.isNotEmpty) return () => go(ticked.clear);
     if (picking && tab == 0) return stopPicking;
     if (selectedId != null && tab < 2) return () => select(null);
     if (tab == 0 && openSeries != null) return leaveSeries;
@@ -669,7 +748,30 @@ class AppState extends ChangeNotifier {
     return null;
   }
 
-  void leaveExtra() => go(() => extra = extra.startsWith('shelf:') ? 'shelves' : '');
+  /// How tall a cover is for its width. A game has the shape of its box.
+  double ratioOf(Item i) => switch (libraryOf(i)) {
+    final l when l.format == 'game' && i.platform.isNotEmpty => boxRatio(i.platform),
+    final l => l.coverRatio,
+  };
+
+  /// The same of the picture itself, which isn't always a box.
+  final _ratios = <String, Future<double>>{};
+  Future<double> pictureRatio(String name) => _ratios[name] ??= () async {
+    try {
+      final d = await ui.ImageDescriptor.encoded(await ui.ImmutableBuffer.fromUint8List(await cover(name)));
+      final r = d.height / d.width;
+      d.dispose();
+      return r;
+    } catch (_) {
+      unawaited(_ratios.remove(name));
+      rethrow;
+    }
+  }();
+
+  void leaveExtra() => go(() {
+    ticked.clear();
+    extra = extra.startsWith('shelf:') ? 'shelves' : '';
+  });
 
   void openLibrary(Library l) => go(() {
     picked.clear();
@@ -1026,6 +1128,8 @@ class AppState extends ChangeNotifier {
               (statuses.isEmpty || statuses.contains(i.status)) &&
               (onPlatforms.isEmpty || onPlatforms.contains(i.platform)) &&
               (onLabels.isEmpty || i.labels.any(onLabels.contains)) &&
+              (onMedia.isEmpty || i.media.any(onMedia.contains) || i.collector && onMedia.contains('collector')) &&
+              (onConditions.isEmpty || onConditions.contains(i.completeness)) &&
               (!onlyGaps || gaps.contains(family(i.group))),
         )
         .toList();

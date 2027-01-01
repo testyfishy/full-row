@@ -45,7 +45,9 @@ class Library {
   String get game => sorts.contains('pokemon') && !sorts.contains('mtg') ? 'pkm' : 'mtg';
   String get noun => isCard ? 'card' : 'volume';
   String get seriesName => isCard ? 'Sets' : 'Series';
-  Map<String, String> get conditions => isCard ? cardConditions : completenessNames;
+  Map<String, String> get conditions => isCard
+      ? cardConditions
+      : {for (final MapEntry(:key, :value) in completenessNames.entries) key: isHardware ? value.replaceAll('game', 'console') : value};
   double get coverRatio => switch (format) {
     'print' => 1.48,
     'game' => 1.3,
@@ -64,8 +66,23 @@ class Library {
   };
 }
 
-const completenessNames = {'': 'Not set', 'loose': 'Loose', 'no_manual': 'No manual', 'no_box': 'No box', 'complete': 'Complete', 'sealed': 'Sealed'};
-const completenessShort = {'loose': 'Loose', 'no_manual': 'No manual', 'no_box': 'No box', 'complete': 'CIB', 'sealed': 'New'};
+/// How much of it there is, from the most to the least.
+const completenessNames = {
+  'sealed': 'Sealed',
+  'complete': 'Box, game and booklets',
+  'no_manual': 'Box and game',
+  'no_box': 'Game and booklets',
+  'loose': 'Just the game',
+  '': 'Not set',
+};
+const completenessShort = {'sealed': 'New', 'complete': 'CIB', 'no_manual': 'Box', 'no_box': 'No box', 'loose': 'Loose'};
+
+/// What the game comes on. Nothing said means a disc or cartridge, since that is what gets scanned.
+const mediaNames = {'physical': 'Physical', 'key_card': 'Game-key card', 'digital': 'Digital'};
+const mediaShort = {'physical': 'PHY', 'key_card': 'KEY', 'digital': 'DIGI'};
+
+/// The ways something leaves a collection.
+const leftNames = {'sold': 'Sold', 'traded': 'Traded', 'given': 'Given away', 'lost': 'Lost'};
 
 const cardConditions = {
   '': 'Not set',
@@ -232,6 +249,13 @@ class Item {
   String get description => _s('description');
   String get notes => _s('notes');
   String get completeness => _s('completeness');
+
+  /// What its copies come on, each kind once. A game on a disc and as a download has both.
+  List<String> get media => [
+    for (final k in mediaNames.keys)
+      if ((_s('media').isEmpty ? 'physical' : _s('media')).split(',').map((m) => m.isEmpty ? 'physical' : m).contains(k)) k,
+  ];
+  bool get collector => json['collector'] == 1 || json['collector'] == true;
   String get acquiredOn => _s('acquired_on');
   String get createdAt => _s('created_at');
   double? get volume => (json['volume'] as num?)?.toDouble();
@@ -287,6 +311,8 @@ Map<String, dynamic> rowOf(Map<String, dynamic> full) {
     'barcodes': i.barcodes.join(' '),
     'acquired_on': copies.lastOrNull?['acquired_on'] ?? '',
     'completeness': copies.firstOrNull?['completeness'] ?? '',
+    'media': {for (final c in copies) '${c['media'] ?? ''}'}.join(','),
+    'collector': copies.any((c) => c['collector'] == 1 || c['collector'] == true) ? 1 : 0,
     'places': {for (final c in copies) '${c['location'] ?? ''}'}.where((p) => p.isNotEmpty).join(','),
   };
 }

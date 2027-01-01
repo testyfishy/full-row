@@ -15,6 +15,7 @@ class Sample extends http.BaseClient {
   late List<Map<String, dynamic>> _libraries, _items, _wants;
   late Map<String, dynamic> _newer;
   final _places = <String>{};
+  final _gone = <Map<String, dynamic>>[];
   Future<void>? _ready;
   int _made = 0; // numbers for what is added
 
@@ -72,7 +73,7 @@ class Sample extends http.BaseClient {
         for (final i in _items) {
           _places.addAll(Item(rowOf(i)).places);
         }
-        return {'newer': _newer, 'wants': _wants, 'places': _places.toList()..sort(), 'keys': {}, 'look': {}, 'log': false};
+        return {'newer': _newer, 'wants': _wants, 'places': _places.toList()..sort(), 'gone': _gone.length, 'keys': {}, 'look': {}, 'log': false};
       case ('GET', ['devices', 'asking']):
         return {'asking': null};
       case ('POST', ['items']):
@@ -80,9 +81,23 @@ class Sample extends http.BaseClient {
       case ('POST', ['items', 'many']):
         for (final id in body['ids']) {
           final i = _item(id);
-          if (body['delete'] == true) {
+          if (body['delete'] == true || body['gone'] != null) {
             _items.remove(i);
+            if (body['gone'] != null) {
+              _gone.insert(0, {
+                'id': 'gone-${++_made}',
+                'item': i,
+                'how': body['gone'],
+                'left_on': body['left_on'] ?? today,
+                'note': body['note'] ?? '',
+              });
+            }
             continue;
+          }
+          for (final c in i['copies']) {
+            for (final k in const ['completeness', 'media', 'collector']) {
+              if (body[k] != null) c[k] = body[k];
+            }
           }
           for (final k in const ['library_id', 'series', 'creators', 'publisher', 'status']) {
             if (body[k] != null) i[k] = body[k];
@@ -96,6 +111,28 @@ class Sample extends http.BaseClient {
           i['labels'] = [...Item(i).labels.where((t) => !drop.contains(t)), ...?body['tag']].join(', ');
         }
         return {'changed': body['ids'].length};
+      case ('GET', ['gone']):
+        return {'gone': _gone};
+      case ('POST' || 'DELETE', ['gone', final id, ...]):
+        final g = _gone.firstWhere((g) => g['id'] == id, orElse: () => throw ApiError('That isn’t on the list any more', status: 404));
+        _gone.remove(g);
+        if (method == 'POST') _items.add(g['item']);
+        return {};
+      case ('POST', ['copies', final id, 'gone']):
+        final i = _items.firstWhere((i) => (i['copies'] as List).any((c) => c['id'] == id), orElse: _no), all = i['copies'] as List;
+        final c = all.firstWhere((c) => c['id'] == id);
+        all.remove(c);
+        _gone.insert(0, {
+          'id': 'gone-${++_made}',
+          'item': {
+            ...i,
+            'copies': [c],
+          },
+          'how': body['how'],
+          'left_on': body['left_on'] ?? today,
+          'note': body['note'] ?? '', //
+        });
+        return {};
       case ('POST', ['items', 'move']):
         for (final id in body['ids']) {
           _item(id)['library_id'] = body['library_id'];

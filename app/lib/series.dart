@@ -5,6 +5,7 @@ import 'box.dart';
 import 'buy.dart';
 import 'cards.dart';
 import 'decks.dart';
+import 'hold.dart';
 import 'main.dart';
 import 'many.dart';
 import 'model.dart';
@@ -64,8 +65,8 @@ class SeriesScreen extends StatelessWidget {
         '${app.library.id} ${s.name} covers',
         cells.length,
         (k) => cells[k].$2 is Item ? cells[k].$2 as Item : null,
-        (k) => app.picking ? app.pick([cells[k].$2 as Item]) : app.select((cells[k].$2 as Item).id),
-        onHold: (k) => app.pick([cells[k].$2 as Item]),
+        (k) => touch(context, cells[k].$2 as Item),
+        onHold: (k) => hold(context, [cells[k].$2 as Item]),
         ticked: (k) => app.picking && cells[k].$2 is Item ? app.picked.contains((cells[k].$2 as Item).id) : null,
         size: size * .82,
         chosen: (k) => cells[k].$2 is Item && app.selectedId == (cells[k].$2 as Item).id,
@@ -74,6 +75,7 @@ class SeriesScreen extends StatelessWidget {
           final c => GestureDetector(
             behavior: HitTestBehavior.opaque,
             onTap: () => show(cells[k].$1, c),
+            onLongPress: () => show(cells[k].$1, c),
             child: VolumeGap(cells[k].$1.toInt(), w, faint: c is Later && !c.out, state: state(cells[k].$1)),
           ),
         },
@@ -91,8 +93,8 @@ class SeriesScreen extends StatelessWidget {
           return LineRow(
             c.heading,
             c.isCard ? c.number : (c.status == 'unread' ? '' : app.library.status(c.status)),
-            () => app.picking ? app.pick([c]) : app.select(c.id),
-            onHold: () => app.pick([c]),
+            () => touch(context, c),
+            onHold: () => hold(context, [c]),
             ticked: app.picking ? app.picked.contains(c.id) : null,
             on: app.selectedId == c.id,
           );

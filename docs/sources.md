@@ -15,6 +15,10 @@
 | [Penguin Random House](https://www.penguinrandomhouse.com) and Google | Book covers by ISBN | None |
 | [VIZ](https://www.viz.com) and [Hachette](https://www.hachettebookgroup.com) (Yen Press) | Their own books' covers by ISBN | None |
 | [Google Books](https://developers.google.com/books) | Longer descriptions. Books are found without it | Your own, free, optional |
-| [IGDB](https://www.igdb.com) | Game covers, details and title search | Your own, free |
+| [GameTDB](https://www.gametdb.com) | The box of each game for Switch, 3DS, DS, Wii, Wii U, GameCube and PlayStation 3. Is one missing? [Add it there](https://www.gametdb.com), and everybody gets it | None |
+| [Libretro's thumbnails](https://github.com/libretro-thumbnails) | The boxes of other consoles | None |
+| [Openverse](https://openverse.org) | Photos of consoles on Flickr, free to use, for colors and limited editions | None |
+| [IGDB](https://www.igdb.com) | Game details, title search, and a picture where nobody has the box | Your own, free |
+| [TheGamesDB](https://thegamesdb.net) | The boxes of PlayStation 4 and 5, Xbox and Switch 2 games | Your own, free, optional |
 
 Add keys in the app's Settings or on the web page. They stay on your server in their own file and are not in the backups.

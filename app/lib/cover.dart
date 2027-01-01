@@ -139,7 +139,7 @@ class _CoverEditorState extends State<CoverEditor> {
 
   @override
   Widget build(BuildContext context) {
-    final look = Look.of(context), c = at, ratio = widget.app.libraryOf(widget.item).coverRatio;
+    final look = Look.of(context), c = at, ratio = widget.app.ratioOf(widget.item);
     Widget label(String t) => Padding(
       padding: const EdgeInsets.only(bottom: 6),
       child: Text(t, style: TextStyle(fontSize: 13, color: look.dim)),

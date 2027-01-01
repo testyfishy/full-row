@@ -413,7 +413,7 @@ class _ResultRow extends StatelessWidget {
                       const SizedBox(width: 4),
                       Flexible(
                         child: Text(
-                          text,
+                          r.before.isEmpty ? text : '$text. You had one before: ${r.before}',
                           maxLines: 3,
                           overflow: TextOverflow.ellipsis,
                           style: TextStyle(fontSize: 14, color: color),

@@ -8,6 +8,15 @@
 - The web page has the same, with one table of every series: what you have, what is missing, what is coming, and who says so
 - Ask every source again for one series, right away
 - What comes from Anime News Network says so, with a link
+- Hold down anything, anywhere: a game, a volume, a whole series, a card, a console or a library. A menu opens with Select first, then tags, shelf, cover, moving it, and marking it as sold. For a game, one tap each says what it is and what you have of it
+- Say what you have of each game: sealed, box with game and booklets, box and game, or just the game. Filter by it, or show it on the covers
+- Each game's cover says what it comes on, at the bottom left: PHY for a disc or cartridge, KEY for a Switch 2 game-key card, DIGI for a download or a code in a box. +C is a collector's edition
+- Sold something? Mark it as sold, traded, given away or lost, with the day and a note. It leaves your library and its counts, and stays on a list of its own, from where it can come back. Scan one later and the app says you had it before
+- Games show the front of their real box, in its real shape, for the very console they are for. Posters take its place only where nobody has scanned the box. A free key for TheGamesDB adds the boxes of newer consoles
+- The shopping list can be covers, cards or compact lines, in the size you like, from the button at the top right. Tick several to mark them as ordered at once
+- Sharper covers for volumes you don't have yet, from the publisher itself where it can. A cover that was missing, or that was only a stand-in before the book came out, is looked for again by itself
+- With the preview open, tap the same thing again or an empty spot to close it
+- Consoles in a special color or edition no longer get a photo of the plain one. You can choose from shop photos and Flickr too
 
 ## 1.12.1, server only
 

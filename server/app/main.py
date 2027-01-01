@@ -2100,6 +2100,7 @@ class ManyIn(BaseModel):
     collector: bool | None = None
     gone: str | None = None  # sold, traded, given or lost
     left_on: date | None = None
+    note: str = Field("", max_length=500)
     delete: bool = False
 
 
@@ -2118,7 +2119,7 @@ def many(body: ManyIn):
             erase(con, ids)
         elif body.gone:
             for i in ids:
-                leave(con, i, None, body.gone, body.left_on)
+                leave(con, i, None, body.gone, body.left_on, body.note)
         else:
             for k, v in mine.items():
                 con.executemany(f"UPDATE copies SET {k}=? WHERE item_id=?", [(v, i) for i in ids])

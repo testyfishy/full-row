@@ -216,11 +216,11 @@ class Cover extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final app = AppScope.of(context);
-    final ratio = this.ratio ?? app.libraryOf(item).coverRatio, height = width * ratio, picture = file ?? item.cover;
+    final ratio = this.ratio ?? app.ratioOf(item), height = width * ratio, picture = file ?? item.cover;
     final color = _covers[item.group.codeUnits.fold(0, (a, b) => (a * 31 + b) & 0xFFFF) % _covers.length];
     final plain = Container(
       color: color,
-      padding: EdgeInsets.all(width * .09),
+      padding: EdgeInsets.all(width * .09).copyWith(top: width * (item.platform.isEmpty ? .09 : .21)), // under the tag of its platform,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -237,7 +237,7 @@ class Cover extends StatelessWidget {
               volumeText(item.volume!),
               style: TextStyle(color: Colors.white, fontSize: width * .3, height: 1, fontWeight: FontWeight.w700),
             )
-          else if (item.platform.isNotEmpty && width > 60)
+          else if (item.platform.isNotEmpty && width > 60 && app.defaults['platforms'] != true)
             Text(
               item.platform,
               maxLines: 1,
@@ -257,16 +257,32 @@ class Cover extends StatelessWidget {
               ? (ratio == wideRatio && !item.isCard ? _NoPhoto(width) : plain)
               : FutureBuilder(
                   future: app.cover(picture),
-                  builder: (context, got) => got.hasData
-                      ? Image.memory(
-                          got.data!,
-                          fit: BoxFit.cover,
-                          alignment: Alignment.topCenter, // a card shows its name and art
-                          gaplessPlayback: true,
-                          cacheWidth: (width * MediaQuery.devicePixelRatioOf(context)).round(),
-                          errorBuilder: (_, _, _) => plain,
-                        )
-                      : plain,
+                  builder: (context, got) {
+                    if (!got.hasData) return plain;
+                    Widget shown(BoxFit fit) => Image.memory(
+                      got.data!,
+                      fit: fit,
+                      alignment: fit == BoxFit.cover ? Alignment.topCenter : Alignment.center, // a card shows its name and art
+                      gaplessPlayback: true,
+                      cacheWidth: (width * MediaQuery.devicePixelRatioOf(context)).round(),
+                      errorBuilder: (_, _, _) => plain,
+                    );
+                    if (item.platform.isEmpty || ratio == wideRatio) return shown(BoxFit.cover);
+                    return FutureBuilder(
+                      future: app.pictureRatio(picture),
+                      builder: (context, its) => its.hasData && (its.data! / ratio - 1).abs() > .12
+                          ? Stack(
+                              fit: StackFit.expand,
+                              children: [
+                                // Not the shape of the box, so it is shown whole, on a few pixels of itself drawn large and soft.
+                                Image.memory(got.data!, fit: BoxFit.fill, cacheWidth: 8, filterQuality: FilterQuality.medium, gaplessPlayback: true),
+                                const ColoredBox(color: Colors.black45),
+                                shown(BoxFit.contain),
+                              ],
+                            )
+                          : shown(BoxFit.cover),
+                    );
+                  },
                 ),
         ),
       ),

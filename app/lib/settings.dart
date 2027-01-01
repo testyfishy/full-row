@@ -270,6 +270,12 @@ class _Browsing extends StatelessWidget {
       _note(context, 'Yellow, at the top right. It counts gaps, and volumes that came out after your last one.'),
       _head(context, 'On each cover, in a library of games'),
       _Switch('Which platform it is for', d['platforms'], (on) => app.setDefault('platforms', on)),
+      _Switch('PHY, KEY or DIGI', d['media'], (on) => app.setDefault('media', on)),
+      _Switch('What you have of it', d['conditions'], (on) => app.setDefault('conditions', on)),
+      _note(
+        context,
+        'PHY is a disc or cartridge, KEY a game-key card that only unlocks a download, and DIGI a download or a code in a box. +C is a collector’s edition.',
+      ),
       _sizes(context, false),
       _head(context, 'Sort by'),
       _oneOf(
@@ -289,6 +295,7 @@ class _Browsing extends StatelessWidget {
       _Switch('Shopping list', d['shoppingLine'], (on) => app.setDefault('shoppingLine', on)),
       _Switch('Shelves', d['shelvesLine'], (on) => app.setDefault('shelvesLine', on)),
       _Switch('Duplicates', d['duplicates'], (on) => app.setDefault('duplicates', on)),
+      _Switch('No longer here', d['goneLine'], (on) => app.setDefault('goneLine', on)),
       _note(context, 'Beside the libraries, in the Library tab.'),
     ]);
   }
@@ -428,6 +435,9 @@ class _Sources extends StatelessWidget {
       const _Row('Magic cards', 'Scryfall'),
       const _Row('Pokémon cards', 'TCGdex'),
       const _Row('Games, and rare books', 'UPCitemdb, 100 a day'),
+      const _Row('The boxes of games', 'GameTDB, Libretro'),
+      _note(context, 'Is the box of a game missing? Anyone can add it at gametdb.com, and it shows up here.'),
+      const _Row('Photos of consoles', 'Wikimedia Commons, Flickr'),
     ]);
   }
 }
@@ -561,6 +571,18 @@ const keyServices = <KeyService>[
     ],
     copy: {'Address': 'https://dev.twitch.tv/console/apps/create', 'OAuth Redirect URL': 'http://localhost'},
     fields: {'IGDB_CLIENT_ID': 'Client ID', 'IGDB_CLIENT_SECRET': 'Client secret'},
+  ),
+  (
+    id: 'thegamesdb',
+    name: 'TheGamesDB',
+    use: 'The front of the box for games on PlayStation 4 and 5, Xbox and Switch 2. The older consoles and Switch need no key.',
+    steps: [
+      'Sign in at the address below with a free account of TheGamesDB. New there? Make one on their forum first.',
+      'The page then shows your key. If it doesn’t, ask for one on the forum and say it is for your own catalog.',
+      'Copy the public key into the box here.',
+    ],
+    copy: {'Address': 'https://api.thegamesdb.net/key.php'},
+    fields: {'THEGAMESDB_KEY': 'Public key'},
   ),
 ];
 

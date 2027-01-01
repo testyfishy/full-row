@@ -1,7 +1,9 @@
 import 'package:material_ui/material_ui.dart';
 
 import 'decks.dart';
+import 'hold.dart';
 import 'main.dart';
+import 'model.dart';
 import 'state.dart';
 import 'ui.dart';
 
@@ -22,21 +24,21 @@ const panes = {'series': 'With a series', 'always': 'Always', 'never': 'Never'};
 
 /// How large covers and cards are drawn. It moves the shelf behind it while it is dragged.
 class SizeSlider extends StatelessWidget {
-  const SizeSlider(this.shape, {super.key, this.inside = false, this.outer});
+  const SizeSlider(this.shape, {super.key, this.inside = false, this.outer, this.shop = false});
   final String shape;
-  final bool inside;
+  final bool inside, shop;
   final bool? outer; // which screen it is for. By default, the one in use
   @override
   Widget build(BuildContext context) {
     final app = AppScope.of(context), look = Look.of(context), covers = shape == 'covers', small = outer ?? !app.large;
-    final key = AppState.sizeKey(shape, inside: inside, outer: small);
+    final key = AppState.sizeKey(shape, inside: inside, outer: small, shop: shop);
     return Row(
       children: [
         const SizedBox(width: 16),
         Icon(Icons.photo_size_select_small, size: 18, color: look.dim),
         Expanded(
           child: Slider(
-            value: app.sizeOf(shape, inside: inside, outer: small).clamp(covers ? .5 : .8, covers ? 2.6 : 2.4),
+            value: app.sizeOf(shape, inside: inside, outer: small, shop: shop).clamp(covers ? .5 : .8, covers ? 2.6 : 2.4),
             min: covers ? .5 : .8,
             max: covers ? 2.6 : 2.4,
             activeColor: look.accent,
@@ -67,40 +69,7 @@ class _Arrange extends StatelessWidget {
         style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600, color: look.dim),
       ),
     );
-    Widget choices(Map<String, String> all, bool Function(String k) on, void Function(String k) tap) => Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 16),
-      child: Wrap(
-        spacing: 8,
-        runSpacing: 8,
-        children: [
-          for (final MapEntry(:key, :value) in all.entries)
-            Semantics(
-              button: true,
-              selected: on(key),
-              child: InkWell(
-                borderRadius: BorderRadius.circular(8),
-                onTap: () => tap(key),
-                child: Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 9),
-                  decoration: BoxDecoration(
-                    color: on(key) ? look.accent : look.row,
-                    border: Border.all(color: on(key) ? look.accent : look.line),
-                    borderRadius: BorderRadius.circular(8),
-                  ),
-                  child: Text(
-                    value,
-                    style: TextStyle(
-                      fontSize: 15,
-                      color: on(key) ? (look.dark ? Colors.black : Colors.white) : look.text,
-                      fontWeight: on(key) ? FontWeight.w600 : FontWeight.w400,
-                    ),
-                  ),
-                ),
-              ),
-            ),
-        ],
-      ),
-    );
+    Widget choices(Map<String, String> all, bool Function(String k) on, void Function(String k) tap) => Chips(all, on, tap);
     void flip(Set<String> set, String k) => app.go(() => set.contains(k) ? set.remove(k) : set.add(k));
     return SingleChildScrollView(
       padding: EdgeInsets.only(bottom: 16 + MediaQuery.paddingOf(context).bottom),
@@ -170,7 +139,11 @@ class _Arrange extends StatelessWidget {
           ],
           if (!inside && shape == 'covers' && l.format == 'game') ...[
             head('On each cover'),
-            choices(const {'platforms': 'Platform'}, (k) => app.defaults[k] == true, (k) => app.setDefault(k, app.defaults[k] != true)),
+            choices(
+              const {'platforms': 'Platform', 'media': 'PHY, KEY or DIGI', 'conditions': 'What you have of it'},
+              (k) => app.defaults[k] == true,
+              (k) => app.setDefault(k, app.defaults[k] != true),
+            ),
           ],
           if (!inside && shape == 'covers' && app.grouped && l.isPrint) ...[
             head('On each cover'),
@@ -204,6 +177,35 @@ class _Arrange extends StatelessWidget {
               const SizedBox(height: 8),
               choices({for (final p in platforms) p: p}, app.onPlatforms.contains, (k) => flip(app.onPlatforms, k)),
             ],
+            if (l.format == 'game')
+              if ({
+                    for (final i in app.inLibrary(l)) ...i.media,
+                    for (final i in app.inLibrary(l))
+                      if (i.collector) 'collector',
+                  }
+                  case final has when has.length > 1) ...[
+                const SizedBox(height: 8),
+                choices(
+                  {
+                    for (final k in [...mediaNames.keys, 'collector'])
+                      if (has.contains(k)) k: mediaNames[k] ?? 'Collector’s edition',
+                  },
+                  app.onMedia.contains,
+                  (k) => flip(app.onMedia, k),
+                ),
+              ],
+            if (!l.isPrint)
+              if ({for (final i in app.inLibrary(l)) i.completeness} case final has when has.length > 1) ...[
+                head(l.isCard ? 'Condition' : 'What you have of it'),
+                choices(
+                  {
+                    for (final MapEntry(:key, :value) in l.conditions.entries)
+                      if (has.contains(key)) key: value,
+                  },
+                  app.onConditions.contains,
+                  (k) => flip(app.onConditions, k),
+                ),
+              ],
             if ({for (final i in app.inLibrary(l)) ...i.labels}.toList()..sort() case final tags when tags.isNotEmpty) ...[
               head('Tags'),
               choices({for (final t in tags) t: t}, app.onLabels.contains, (k) => flip(app.onLabels, k)),

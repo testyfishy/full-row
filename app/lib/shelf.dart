@@ -3,6 +3,7 @@ import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'box.dart';
+import 'hold.dart';
 import 'main.dart';
 import 'many.dart';
 import 'model.dart';
@@ -27,7 +28,7 @@ class Shelf extends StatefulWidget {
   final String name; // what the spot is remembered under
   final int count;
   final int Function(double width) columns;
-  final double Function(double width)? tall; // the height of one, for a grid. Without it, lines as high as they need to be
+  final double Function(double width, String section)? tall; // the height of one, for a grid. Without it, lines as high as they need to be
   final double gap;
   final EdgeInsets edge;
   final String Function(int n)? letter;
@@ -41,7 +42,7 @@ class _ShelfState extends State<Shelf> {
   final scroll = ScrollController();
   final _built = <int, BuildContext>{}; // the lines there are right now, to find one of unknown height
   int columns = 0;
-  double row = 0;
+  double row = 0, _each = 0;
   int _going = 0;
   final _parts = <String, GlobalKey>{};
 
@@ -113,8 +114,8 @@ class _ShelfState extends State<Shelf> {
     while (n < here.from + here.count - 1 && LetterStrip.all.indexOf(widget.letter!(n)) < want) {
       n++;
     }
-    final line = (n - here.from) ~/ columns;
-    _jump(start(here.name)! + (line == 0 ? 0 : top + line * (row + widget.gap) - widget.gap));
+    final line = (n - here.from) ~/ columns, each = widget.tall?.call(_each, here.name) ?? row;
+    _jump(start(here.name)! + (line == 0 ? 0 : top + line * (each + widget.gap) - widget.gap));
   }
 
   Future<void> _choosePart() async {
@@ -135,7 +136,7 @@ class _ShelfState extends State<Shelf> {
           ),
         );
 
-  Widget _sectioned(BuildContext context, Key? key, EdgeInsets edge, int n, double each, double tall) {
+  Widget _sectioned(BuildContext context, Key? key, EdgeInsets edge, int n, double each) {
     final headline = 38 * MediaQuery.textScalerOf(context).scale(15) / 15;
     return CustomScrollView(
       key: key,
@@ -157,7 +158,7 @@ class _ShelfState extends State<Shelf> {
                           crossAxisCount: n,
                           crossAxisSpacing: widget.gap,
                           mainAxisSpacing: widget.gap,
-                          mainAxisExtent: tall,
+                          mainAxisExtent: widget.tall!(each, s.name),
                         ),
                         itemCount: s.count,
                         itemBuilder: (context, k) => widget.build(context, s.from + k, each),
@@ -185,11 +186,11 @@ class _ShelfState extends State<Shelf> {
       builder: (context, box) {
         final edge = widget.edge.copyWith(bottom: 34, right: strip ? LetterStrip.width : null);
         final space = box.maxWidth - edge.horizontal, n = widget.columns(space);
-        final each = (space - (n - 1) * widget.gap) / n, tall = widget.tall?.call(each) ?? 0.0;
+        final each = _each = (space - (n - 1) * widget.gap) / n, tall = widget.tall?.call(each, widget.sections.firstOrNull?.name ?? '') ?? 0.0;
         _hold(n, tall);
         final key = keep ? PageStorageKey('shelf ${widget.name}') : null;
         final list = widget.sections.isNotEmpty
-            ? _sectioned(context, key, edge, n, each, tall)
+            ? _sectioned(context, key, edge, n, each)
             : widget.tall != null
             ? GridView.builder(
                 key: key,
@@ -211,10 +212,12 @@ class _ShelfState extends State<Shelf> {
                 itemCount: (widget.count / n).ceil(),
                 itemBuilder: (context, r) => _Spot(r, _built, child: _line(context, 0, widget.count, r, n, each)),
               );
-        if (!strip) return list;
+        // Touching the space between things closes what is open beside them.
+        final page = Pane.of(context) ? GestureDetector(behavior: HitTestBehavior.opaque, onTap: app.closePreview, child: list) : list;
+        if (!strip) return page;
         return Stack(
           children: [
-            list,
+            page,
             Positioned(
               right: 0,
               top: 0,
@@ -248,7 +251,7 @@ class _Heading extends SliverPersistentHeaderDelegate {
     return Semantics(
       header: true,
       button: onTap != null,
-      hint: onTap == null ? null : 'Go to another platform',
+      hint: onTap == null ? null : 'Go to another part',
       child: Material(
         color: look.sheet,
         child: InkWell(
@@ -488,6 +491,9 @@ class CoverShelf extends StatelessWidget {
     this.file,
     this.title,
     this.platform,
+    this.media = false,
+    this.condition = false,
+    this.ratioIn,
     this.sections = const [],
   });
   final String name;
@@ -507,22 +513,24 @@ class CoverShelf extends StatelessWidget {
   final String Function(int)? file; // a picture in place of the item's own
   final (String, String) Function(int)? title; // for what lies down, like a console: its name, and a line about it
   final String Function(int)? platform;
+  final bool media, condition; // what each game comes on, and how much of it there is
+  final double Function(String section)? ratioIn; // for parts where covers have a shape of their own
   final List<({String name, int from, int count})> sections;
   @override
   Widget build(BuildContext context) {
-    final app = AppScope.of(context), look = Look.of(context), wide = title != null, ratio = wide ? wideRatio : app.library.coverRatio;
+    final app = AppScope.of(context), look = Look.of(context), wide = title != null, whole = wide ? wideRatio : app.library.coverRatio;
     final line = wide ? 8 + MediaQuery.textScalerOf(context).scale(50) : (under == null ? 0.0 : 20.0);
     return Shelf(
       name,
       count,
       columns: (w) => (w / ((wide ? 172 : 112) * size)).round().clamp(1, 24),
-      tall: (w) => w * ratio + line,
+      tall: (w, part) => w * (sections.isEmpty ? whole : ratioIn?.call(part) ?? whole) + line,
       gap: wide ? 10 : 6,
       sections: sections,
       edge: const EdgeInsets.fromLTRB(8, 8, 8, 0),
       letter: letter,
       (context, k, w) {
-        final i = item(k);
+        final i = item(k), ratio = sections.isNotEmpty && ratioIn != null && i != null ? ratioIn!(i.platform) : whole;
         final Widget face = i == null
             ? SizedBox(width: w, height: w * ratio, child: other!(k, w))
             : Semantics(
@@ -542,11 +550,13 @@ class CoverShelf extends StatelessWidget {
                             : null,
                         child: Ticked(
                           ticked?.call(k),
-                          child: Cover(i, width: w, file: file?.call(k), ratio: wide ? ratio : null),
+                          child: Cover(i, width: w, file: file?.call(k), ratio: ratio),
                         ),
                       ),
                       if (i.inBox && !grouped) Positioned(left: 0, right: 0, bottom: 0, child: BoxBand(w)),
                       if (platform?.call(k) case final p? when p.isNotEmpty) Positioned(left: w * .035, top: w * .035, child: PlatformTag(p, w)),
+                      if (media) Positioned(left: w * .035, bottom: w * .035, child: MediaTag(i, w)),
+                      if (condition && i.completeness.isNotEmpty) Positioned(right: w * .035, bottom: w * .035, child: ConditionTag(i, w)),
                       if (badge != null) Positioned(right: w * .04, bottom: w * .04, child: CountBadge(i, badge!(k), w)),
                       if (lacks?.call(k) case final n? when n > 0) Positioned(right: w * .04, top: w * .04, child: MissingBadge(n, w)),
                     ],
@@ -792,6 +802,12 @@ Widget fact(BuildContext context, String text, {double size = 13, bool warn = fa
   style: TextStyle(fontSize: size, height: 1.38, color: warn ? Look.of(context).warn : Look.of(context).dim),
 );
 
+/// Open an item, or with the preview beside the list, close it again.
+void touch(BuildContext context, Item i) {
+  final app = AppScope.of(context);
+  app.picking ? app.pick([i]) : app.select(Pane.of(context) && app.selectedId == i.id ? null : i.id);
+}
+
 /// One item. With [detailed], more facts in about the same space.
 class ItemRow extends StatelessWidget {
   const ItemRow(this.item, {super.key, this.detailed = false, this.size = 1});
@@ -802,7 +818,14 @@ class ItemRow extends StatelessWidget {
   Widget build(BuildContext context) {
     final app = AppScope.of(context);
     String say(Iterable<String> facts) => facts.where((f) => f.isNotEmpty).join(', ');
-    final what = [if (item.isCard) item.number, if (item.finish.isNotEmpty) item.finishName, item.platform];
+    final what = [
+      if (item.isCard) item.number,
+      if (item.finish.isNotEmpty) item.finishName,
+      item.platform,
+      if (!item.isCard && item.completeness.isNotEmpty) app.libraryOf(item).conditions[item.completeness] ?? '',
+      if (!item.media.contains('physical')) mediaNames[item.media.first]!,
+      if (item.collector) 'Collector’s edition',
+    ];
     final pages = item.pages == null ? '' : '${item.pages} pages', copies = item.copyCount > 1 ? '${item.copyCount} copies' : '';
     final under = item.isCard ? item.series : item.creators;
     final code = item.barcodes.where((b) => !b.contains(':')).firstOrNull ?? '';
@@ -825,8 +848,8 @@ class ItemRow extends StatelessWidget {
       title: item.heading,
       oneLine: detailed,
       on: app.selectedId == item.id,
-      onTap: () => app.picking ? app.pick([item]) : app.select(item.id),
-      onHold: () => app.pick([item]),
+      onTap: () => touch(context, item),
+      onHold: () => hold(context, [item]),
       ticked: app.picking ? app.picked.contains(item.id) : null,
       lines: [
         if (item.inBox)

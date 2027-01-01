@@ -2,9 +2,12 @@ import 'package:material_ui/material_ui.dart';
 
 import 'buy.dart';
 import 'decks.dart';
+import 'hold.dart';
+import 'libraries.dart';
 import 'main.dart';
 import 'many.dart';
 import 'model.dart';
+import 'platforms.dart';
 import 'series.dart';
 import 'shelf.dart';
 import 'shelves.dart';
@@ -26,6 +29,7 @@ class LibraryScreen extends StatelessWidget {
         'releases' => const ReleasesScreen(),
         'shopping' => const ShoppingScreen(),
         'shelves' => const ShelvesScreen(),
+        'gone' => const GoneScreen(),
         final shelf => PlaceScreen(shelf.substring(6)),
       };
     }
@@ -221,6 +225,17 @@ class LibrariesView extends StatelessWidget {
         for (final l in app.libraries)
           InkWell(
             onTap: () => app.openLibrary(l),
+            onLongPress: () async {
+              final v = await pick(context, l.name, const {
+                'open': 'Open',
+                'edit': 'Name, icon and what goes in it',
+                'all': 'Select everything in it',
+              }, '');
+              if (v == null || !context.mounted) return;
+              if (v == 'edit') return showDialog<void>(context: context, builder: (_) => LibraryDialog(app, l));
+              app.openLibrary(l);
+              if (v == 'all') app.pick(app.inLibrary(l).toList());
+            },
             child: Container(
               constraints: const BoxConstraints(minHeight: 66),
               padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
@@ -252,6 +267,7 @@ class LibrariesView extends StatelessWidget {
           ),
         if (app.defaults['duplicates'] == true && app.duplicates.isNotEmpty)
           line(Icons.copy_all_outlined, 'Duplicates', app.duplicates.length, () => app.showDuplicates = true),
+        if (app.defaults['goneLine'] == true && app.goneCount > 0) line(Icons.logout, 'No longer here', app.goneCount, () => app.extra = 'gone'),
         if (app.libraries.isEmpty)
           Padding(
             padding: const EdgeInsets.all(24),
@@ -385,14 +401,17 @@ class _Results extends StatelessWidget {
         name,
         list.length,
         (k) => list[k],
-        (k) => app.picking ? app.pick([list[k]]) : app.select(list[k].id),
-        onHold: (k) => app.pick([list[k]]),
+        (k) => touch(context, list[k]),
+        onHold: (k) => hold(context, [list[k]]),
         ticked: (k) => app.picking ? app.picked.contains(list[k].id) : null,
         size: size,
         chosen: (k) => app.selectedId == list[k].id,
         letter: under,
         sections: parts,
         platform: app.defaults['platforms'] == true && app.library.format == 'game' ? (k) => list[k].platform : null,
+        media: app.defaults['media'] == true && app.library.format == 'game',
+        condition: app.defaults['conditions'] == true && app.library.format == 'game',
+        ratioIn: app.library.format == 'game' ? boxRatio : null,
         title: app.library.isHardware ? (k) => (list[k].title, '') : null,
       );
     }
@@ -403,8 +422,8 @@ class _Results extends StatelessWidget {
       return LineRow(
         i.heading,
         facts.where((f) => f.isNotEmpty).join(', '),
-        () => app.picking ? app.pick([i]) : app.select(i.id),
-        onHold: () => app.pick([i]),
+        () => touch(context, i),
+        onHold: () => hold(context, [i]),
         ticked: app.picking ? app.picked.contains(i.id) : null,
         on: app.selectedId == i.id,
       );
@@ -472,7 +491,7 @@ class SeriesView extends StatelessWidget {
         list.length + (more ? 1 : 0),
         (k) => k < list.length ? list[k].face : null,
         (k) => open(list[k]),
-        onHold: (k) => app.pick(list[k].items),
+        onHold: (k) => hold(context, list[k].items, name: list[k].name, open: () => app.enterSeries(list[k].name)),
         ticked: (k) => ticked(list[k]),
         size: size,
         grouped: true,
@@ -494,7 +513,7 @@ class SeriesView extends StatelessWidget {
           s.name,
           count(s),
           () => open(s),
-          onHold: () => app.pick(s.items),
+          onHold: () => hold(context, s.items, name: s.name, open: () => app.enterSeries(s.name)),
           ticked: ticked(s),
           on: chosen(s),
           warn: lacking.isEmpty ? '' : '${lacking.length} missing',
@@ -510,7 +529,7 @@ class SeriesView extends StatelessWidget {
         oneLine: shape == 'details',
         on: chosen(s),
         onTap: () => open(s),
-        onHold: () => app.pick(s.items),
+        onHold: () => hold(context, s.items, name: s.name, open: () => app.enterSeries(s.name)),
         ticked: ticked(s),
         lines: [
           if (s.deck case final d?) fact(context, d.about),
