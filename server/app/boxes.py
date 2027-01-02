@@ -4,7 +4,7 @@ import re
 import time
 from urllib.parse import quote, unquote
 
-from . import db, keys, lookup
+from . import db, launchbox, lookup
 
 # Each source, and what it calls a console.
 GAMETDB = {"Nintendo Switch": "switch", "Nintendo 3DS": "3ds", "Nintendo DS": "ds", "Wii U": "wiiu", "Wii": "wii", "GameCube": "wii", "PlayStation 3": "ps3"}
@@ -13,8 +13,6 @@ LIBRETRO = {"PSP": "Sony - PlayStation Portable", "PS Vita": "Sony - PlayStation
             "GameCube": "Nintendo - GameCube", "Nintendo 64": "Nintendo - Nintendo 64", "SNES": "Nintendo - Super Nintendo Entertainment System", "NES": "Nintendo - Nintendo Entertainment System",
             "Game Boy Advance": "Nintendo - Game Boy Advance", "Game Boy Color": "Nintendo - Game Boy Color", "Game Boy": "Nintendo - Game Boy", "Dreamcast": "Sega - Dreamcast", "Saturn": "Sega - Saturn",
             "Genesis": "Sega - Mega Drive - Genesis", "Xbox": "Microsoft - Xbox", "Xbox 360": "Microsoft - Xbox 360"}
-THEGAMESDB = {"PlayStation": "sonyplaystation", "PS Vita": "sonyplaystationvita", "PSP": "sonyplaystationportable", "SNES": "supernintendosnes", "NES": "nintendoentertainmentsystemnes",
-              "Genesis": "segagenesis", "Saturn": "segasaturn", "Dreamcast": "segadreamcast", "Xbox": "microsoftxbox", "GameCube": "nintendogamecube", "Wii": "nintendowii", "Wii U": "nintendowiiu"}
 
 _lists: dict[str, tuple[float, dict]] = {}
 
@@ -71,27 +69,14 @@ def _libretro(client, title: str, platform: str, anywhere=False):
         yield at + quote(name), "Libretro"
 
 
-def _thegamesdb(client, title: str, platform: str, anywhere=False):
-    if not (key := keys.get("THEGAMESDB_KEY")):
-        return
-    ask = lambda path, **more: lookup._get(client, f"https://api.thegamesdb.net/v1{path}", params={"apikey": key, **more}) or {}
-    consoles = _kept("thegamesdb", lambda: {db.plain(p["name"]): i for i, p in ((ask("/Platforms").get("data") or {}).get("platforms") or {}).items()})
-    want = db.plain(platform)
-    number = next((i for name, i in consoles.items() if name in (THEGAMESDB.get(platform), want, "sony" + want, "microsoft" + want)), None)
-    if not number:
-        return
-    got = ask(".1/Games/ByGameName", name=re.sub(r"\s*[\[(].*", "", title), **{"filter[platform]": number, "include": "boxart"})
-    art = (got.get("include") or {}).get("boxart") or {}
-    for game in ((got.get("data") or {}).get("games") or []):
-        if called(game["game_title"]) == called(title):
-            for picture in (art.get("data") or {}).get(str(game["id"]), []):
-                if picture.get("side") == "front":
-                    yield art["base_url"]["original"] + picture["filename"], "TheGamesDB"
+def _launchbox(client, title: str, platform: str, anywhere=False):
+    for url in launchbox.fronts(title, platform, anywhere):
+        yield url, "LaunchBox"
 
 
 def find(client, title: str, platform: str, anywhere=False, names=()):
     """(address, whose it is), best first. Collectors may have it under one of its other [names]. A Japanese box only when asked for boxes from [anywhere]: the poster in English is closer to the one on the shelf."""
     every = list({called(n): n for n in reversed([title, *(n for n in names if n.isascii())])}.values())[::-1]
-    for source in (_gametdb, _libretro, _thegamesdb):
-        for name in every[:2] if source is _thegamesdb else every:  # that one counts its questions
+    for source in (_gametdb, _libretro, _launchbox):
+        for name in every:
             yield from source(client, name, platform, anywhere)

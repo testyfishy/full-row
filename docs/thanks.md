@@ -27,7 +27,7 @@ Photos of consoles come from [Wikimedia Commons](https://commons.wikimedia.org).
 
 The people behind [Is Game Key Card?](https://www.niakhera.es/isgamekeycard/) keep count of which Switch 2 games are really on their card, [Deku Deals](https://www.dekudeals.com) list the key cards, and the readers at [RanobeDB](https://ranobedb.org) of every light novel in English.
 
-The boxes of games were scanned by collectors, and shared at [GameTDB](https://www.gametdb.com) and in [Libretro's thumbnails](https://github.com/libretro-thumbnails). If you own a game they don't have, add its box there.
+The boxes of games were scanned by collectors, and shared at [GameTDB](https://www.gametdb.com) in [Libretro's thumbnails](https://github.com/libretro-thumbnails), and in the [LaunchBox Games Database](https://gamesdb.launchbox-app.com), which has even the newest consoles. If you own a game they don't have, add its box there.
 
 ## Built with
 

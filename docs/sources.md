@@ -23,7 +23,7 @@
 | [Is Game Key Card?](https://www.niakhera.es/isgamekeycard/) | Which Switch 2 games are on their card, and which cards are only a key, in each part of the world. One page, once a day | None |
 | [Deku Deals](https://www.dekudeals.com/guides/about-game-key-card-games) | A second list of key cards. One page, once a day | None |
 | [IGDB](https://www.igdb.com) | Game details, title search, their posters, and when they come out | Your own, free |
-| [TheGamesDB](https://thegamesdb.net) | The boxes of PlayStation 4 and 5, Xbox and Switch 2 games | Your own, free, optional |
+| [LaunchBox Games Database](https://gamesdb.launchbox-app.com) | The boxes of nearly every console, PlayStation 4 and 5 and Switch 2 included. One file, once a week | None |
 | [Steam](https://steamcommunity.com/dev) | The games in your Steam library, added under PC | Your own, free, optional |
 
 Add keys in the app's Settings or on the web page. They stay on your server in their own file and are not in the backups.

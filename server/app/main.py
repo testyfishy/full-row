@@ -7,6 +7,7 @@ import ipaddress
 import os
 import re
 import socket
+import subprocess
 import threading
 import time
 import unicodedata
@@ -27,7 +28,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from PIL import Image, ImageOps
 from pydantic import BaseModel, Field
 
-from . import boxes, backup, cards, codes, covers, db, decks, games, gear, keys, lists, lookup, problems, sheet, signin, soon, steam, volumes
+from . import boxes, backup, cards, codes, covers, db, decks, games, gear, keys, launchbox, lists, lookup, problems, sheet, signin, soon, steam, volumes
 from .gate import Gate
 
 TOKEN = os.environ.get("API_TOKEN", "")
@@ -313,7 +314,7 @@ def fill_blanks(con, item_id: str, details: dict) -> None:
         con.execute(f"UPDATE items SET {','.join(f'{k}=?' for k in new)} WHERE id=?", [*new.values(), item_id])
 
 
-COVER_HOSTS = re.compile(r"(^|\.)(google\.com|penguinrandomhouse\.com|googleusercontent\.com|openlibrary\.org|archive\.org|hachettebookgroup\.com|igdb\.com|gametdb\.com|libretro\.com|thegamesdb\.net|yenpress\.com|ranobedb\.org|staticflickr\.com|scryfall\.io|tcgdex\.net|openbd\.jp|steamstatic\.com|hanmoto\.com|wikimedia\.org)$|^dw9to29mmj727\.cloudfront\.net$")
+COVER_HOSTS = re.compile(r"(^|\.)(google\.com|penguinrandomhouse\.com|googleusercontent\.com|openlibrary\.org|archive\.org|hachettebookgroup\.com|igdb\.com|gametdb\.com|libretro\.com|launchbox-app\.com|yenpress\.com|ranobedb\.org|staticflickr\.com|scryfall\.io|tcgdex\.net|openbd\.jp|steamstatic\.com|hanmoto\.com|wikimedia\.org)$|^dw9to29mmj727\.cloudfront\.net$")
 
 
 MOST_BYTES, MOST_PIXELS = 8_000_000, 16_000_000  # a picture is unpacked in memory, and the container has 256 MB
@@ -1180,16 +1181,22 @@ def month_ago() -> str:
     return datetime.fromtimestamp(time.time() - 30 * 86400, timezone.utc).isoformat(timespec="seconds")
 
 
+def boxes_from() -> int:
+    """Goes up with a new source, so that games without a box are looked for again."""
+    return 4 if launchbox.ready() else 3
+
+
 def box_due(me: dict) -> tuple[bool, bool]:
-    """Whether to look for a game's box: once, again when the title, the console or the keys change, and every month, since collectors add more all the time. And whether it was looked for under another name before."""
+    """Whether to look for a game's box: once, again when the title, the console or the sources change, and every month, since collectors add more all the time. And whether it was looked for under another name before."""
     with db.session() as con:
         row = con.execute("SELECT body, at FROM lookup_cache WHERE code=?", (f"box:{me['id']}",)).fetchone()
     was, now = json.loads(row["body"])["asked"] if row else "", asked_box(me)
-    return was != now or not me["front"] and row["at"] < month_ago(), bool(was) and was.rsplit("|", 2)[0] != now.rsplit("|", 2)[0]
+    other = not now.startswith("|".join(was.split("|")[:2]) + "|")
+    return not row or other or not me["front"] and (was != now or row["at"] < month_ago()), bool(row) and other
 
 
 def asked_box(me: dict) -> str:
-    return f"{me['title']}|{me['platform']}|{bool(keys.get('THEGAMESDB_KEY'))}|2"
+    return f"{me['title']}|{me['platform']}|{boxes_from()}"
 
 
 def box_art(client, me: dict, names=()) -> bytes | None:
@@ -1207,12 +1214,20 @@ def box_art(client, me: dict, names=()) -> bytes | None:
     return picture
 
 
+def box_list() -> None:
+    """The list of boxes, once a week."""
+    try:
+        launchbox.refresh()
+    except (lookup.SourceBusy, OSError, subprocess.SubprocessError) as e:
+        problems.note("source", "LaunchBox", {"why": str(e)[:200]})
+
+
 def box_all(most=40) -> None:
     """Games whose box was never looked for, or not for a month."""
     with db.session() as con:
         ids = [r[0] for r in con.execute("""SELECT i.id FROM items i JOIN libraries l ON l.id=i.library_id JOIN checks k ON k.item_id=i.id WHERE l.format='game' AND k.at<>''
-                                            AND NOT EXISTS(SELECT 1 FROM lookup_cache c WHERE c.code='box:'||i.id AND json_extract(c.body,'$.asked')=i.title||'|'||i.platform||'|'||?
-                                                           AND (i.front<>'' OR c.at>?)) LIMIT ?""", (f"{bool(keys.get('THEGAMESDB_KEY'))}|2", month_ago(), most))]
+                                            AND NOT EXISTS(SELECT 1 FROM lookup_cache c WHERE c.code='box:'||i.id AND json_extract(c.body,'$.asked') LIKE replace(replace(i.title,'%','_'),'\\','_')||'|'||i.platform||'|%'
+                                                           AND (i.front<>'' OR c.at>? AND json_extract(c.body,'$.asked')=i.title||'|'||i.platform||'|'||?)) LIMIT ?""", (month_ago(), boxes_from(), most))]
     if ids and not _checking:
         tend_all(ids, pause=1)
 
@@ -1791,7 +1806,7 @@ def catch_up_loop() -> None:
     while True:
         time.sleep(60 if first else 900)
         first = False
-        for job in (catch_up, console_photos, enrich, refresh_cards, spot_decks, set_faces, tend_new, box_all, newer, dress_wants, preview_covers, soon.look, steam_now):
+        for job in (catch_up, console_photos, enrich, refresh_cards, spot_decks, set_faces, tend_new, box_list, box_all, newer, dress_wants, preview_covers, soon.look, steam_now):
             try:
                 job()
             except Exception:  # one failing source must not stop the others

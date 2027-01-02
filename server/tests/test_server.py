@@ -1734,19 +1734,37 @@ def test_a_game_shows_the_box_it_was_sold_in(sites, monkeypatch):
     web = {"https://www.gametdb.com/switchtdb.txt?LANG=EN": "TITLES\nABCDA = The Legend of Quest: Dawn\nABCDB = Legend of Quest - Dawn".encode(), "https://art.gametdb.com/switch/coverM/EN/ABCDA.jpg": jpg,
            "https://thumbnails.libretro.com/Sony%20-%20PlayStation%20Portable/Named_Boxarts/": b'<a href="Quest%20(Europe).png"><a href="Quest%20(USA).png"><a href="Quest%202%20(USA).png">'}
     monkeypatch.setattr(lookup, "_picture", lambda client, url, missing=(): web.get(url, b""))
-    monkeypatch.setattr(boxes.keys, "get", lambda name: "")
     assert list(boxes.find(None, "Legend of Quest: Dawn [Day One Edition]", "Nintendo Switch")) == [("https://art.gametdb.com/switch/coverM/EN/ABCDA.jpg", "GameTDB")]
     assert [u.rsplit("/", 1)[1] for u, _ in boxes.find(None, "Quest", "PSP")] == ["Quest%20%28USA%29.png"]
     assert list(boxes.find(None, "Quest", "PlayStation 5")) == []
-    monkeypatch.setattr(boxes.keys, "get", lambda name: "k")
-    def ask(client, url, params=None, **k):
-        if url.endswith("/Platforms"):
-            return {"data": {"platforms": {"4980": {"name": "Sony Playstation 5"}}}}
-        assert params["filter[platform]"] == "4980" and params["name"] == "Quest"
-        return {"data": {"games": [{"id": 1, "game_title": "Quest II"}, {"id": 2, "game_title": "Quest"}]},
-                "include": {"boxart": {"base_url": {"original": "https://cdn.thegamesdb.net/images/original/"}, "data": {"2": [{"side": "back", "filename": "b.jpg"}, {"side": "front", "filename": "f.jpg"}]}}}}
-    monkeypatch.setattr(lookup, "_get", ask)
-    assert list(boxes.find(None, "Quest [Deluxe]", "PlayStation 5")) == [("https://cdn.thegamesdb.net/images/original/f.jpg", "TheGamesDB")]
+
+
+def test_the_list_of_boxes_is_made_from_one_large_file(api, monkeypatch, tmp_path):
+    import zipfile
+    from app import launchbox
+    game = lambda n, name, on: f"<Game><Name>{name}</Name><DatabaseID>{n}</DatabaseID><Platform>{on}</Platform></Game>"
+    image = lambda n, where, file, kind="Box - Front": f"<GameImage><DatabaseID>{n}</DatabaseID><FileName>{file}</FileName><Type>{kind}</Type><Region>{where}</Region></GameImage>"
+    with zipfile.ZipFile(tmp_path / "all.zip", "w") as z:
+        z.writestr("Metadata.xml", "<LaunchBox>" + game(1, "Quest VII", "Sony Playstation 5") + game(2, "Quest VII", "Nintendo Switch 2") + game(3, "Far Land", "Sony Playstation 5") + game(4, "Twin", "Sony PSP")
+                   + game(5, "Twin", "Sony PSP") + game(6, "Old One", "Commodore 64") + "<Emulator><Name>x</Name></Emulator>"
+                   + "<GameAlternateName><DatabaseID>1</DatabaseID><AlternateName>Quest: The Seventh</AlternateName></GameAlternateName>"
+                   + image(1, "Europe", "eu.jpg") + image(1, "North America", "us.jpg") + image(1, "North America", "back.jpg", "Box - Back") + image(2, "", "two.jpg") + image(3, "Japan", "jp.jpg")
+                   + image(4, "", "a.jpg") + image(5, "", "b.jpg") + image(6, "", "c.jpg") + "</LaunchBox>")
+    assert not launchbox.ready() and launchbox.fronts("Quest VII", "PlayStation 5") == []
+    monkeypatch.setattr(launchbox, "_file", lambda: tmp_path / "boxes.db")
+    assert launchbox.build(tmp_path / "all.zip", tmp_path / "boxes.db") == 6
+    short = lambda *a, **k: [u.rsplit("/", 1)[1] for u in launchbox.fronts(*a, **k)]
+    assert short("Quest 7 [Deluxe Edition]", "PlayStation 5") == ["us.jpg", "eu.jpg"] == short("Quest: The Seventh", "PlayStation 5") and short("Quest VII", "Nintendo Switch 2") == ["two.jpg"]
+    assert short("Far Land", "PlayStation 5") == [] and short("Far Land", "PlayStation 5", anywhere=True) == ["jp.jpg"]
+    assert short("Twin", "PSP") == []  # nobody can say which
+    boxes._lists.clear()
+    monkeypatch.setattr(lookup, "_picture", lambda *a, **k: b"")
+    assert next(boxes.find(None, "Quest VII", "PlayStation 5")) == ("https://images.launchbox-app.com/us.jpg", "LaunchBox")
+    me = {"id": "box-me", "title": "Quest VII", "platform": "PlayStation 5", "front": ""}
+    with db.session() as con:
+        con.execute("INSERT OR REPLACE INTO lookup_cache VALUES('box:box-me',?,?)", (json.dumps({"asked": "Quest VII|PlayStation 5|False|2", "from": ""}), db.now()))
+        con.commit()
+    assert main.box_due(me) == (True, False) and main.box_due(me | {"front": "x"}) == (False, False) and main.box_due(me | {"front": "x", "title": "Other"}) == (True, True)
 
 
 def test_the_english_box_goes_first_and_a_shop_card_is_no_box(monkeypatch):
