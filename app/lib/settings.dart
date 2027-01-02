@@ -455,7 +455,7 @@ class _Sources extends StatelessWidget {
       const _Row('The boxes of games', 'GameTDB, Libretro'),
       _note(context, 'Is the box of a game missing? Anyone can add it at gametdb.com, and it shows up here.'),
       const _Row('Photos of consoles', 'Wikimedia Commons, Flickr'),
-      const _Row('What is coming', 'Seven Seas, Yen Press, RanobeDB, Anime News Network, IGDB, Nintendo Life'),
+      const _Row('What is coming', 'Seven Seas, Yen Press, RanobeDB, Anime News Network, IGDB, Is Game Key Card?, Deku Deals'),
     ]);
   }
 }

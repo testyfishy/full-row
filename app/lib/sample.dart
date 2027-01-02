@@ -180,10 +180,12 @@ class Sample extends http.BaseClient {
         return i;
       case ('PUT', ['wants']):
         final f = family(body['platform'] == null ? body['series'] : '${body['series']} ${body['platform']}');
-        _wants.removeWhere((w) => w['library_id'] == body['library_id'] && w['family'] == f && w['volume'] == body['volume']);
+        bool same(Map w) => w['library_id'] == body['library_id'] && w['family'] == f && w['volume'] == body['volume'];
+        final was = _wants.where(same).firstOrNull;
+        _wants.removeWhere(same);
         if (body['state'] != '') {
           final known = (_newer[body['library_id']]?[f] as List?)?.where((v) => v['volume'] == body['volume']).firstOrNull;
-          _wants.add({...body, 'family': f, 'cover': body['cover'] ?? known?['cover'] ?? ''});
+          _wants.add({...?was, ...body, 'family': f, 'cover': body['cover'] ?? was?['cover'] ?? known?['cover'] ?? ''});
         }
         return {'wants': _wants};
       case ('POST', ['places']):

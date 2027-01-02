@@ -9,9 +9,11 @@ import 'many.dart';
 import 'model.dart';
 import 'platforms.dart';
 import 'shelf.dart';
+import 'shelves.dart';
 import 'state.dart';
 import 'ui.dart';
 import 'volumes.dart';
+import 'wanted.dart';
 
 /// What a volume's place on the list is called, and how it is marked. Ordered is good news, so it is never yellow.
 (IconData, String)? wantMark(String state) => switch (state) {
@@ -45,6 +47,7 @@ Future<void> showVolume(
       listenable: app,
       builder: (context, _) {
         final look = Look.of(context), state = app.wantState(l, series, volume, platform: platform);
+        final had = app.wantOf(l, series, volume, platform: platform), due = '${had?['due'] ?? ''}', note = '${had?['note'] ?? ''}';
         final mine = about == null && platform.isEmpty && app.seriesOf(l).any((s) => family(s.name) == family(series));
         Widget row(IconData icon, String text, VoidCallback onTap, {bool on = false}) => ListTile(
           leading: Icon(icon, color: look.accent),
@@ -71,7 +74,7 @@ Future<void> showVolume(
                   child: Text(switch (later) {
                     final v when !mine => [
                       if (platform.isNotEmpty) platform else l.name,
-                      if (v != null && v.when.isNotEmpty) v.out ? 'out since ${v.when}' : 'comes out ${v.when}',
+                      if (due.isEmpty && v != null && v.when.isNotEmpty) v.out ? 'out since ${v.when}' : 'comes out ${v.when}',
                       if (about != null && about.platform.isNotEmpty) about.kind.toLowerCase(),
                     ].join(', '),
                     null => 'You have the volumes around it, but not this one.',
@@ -82,6 +85,26 @@ Future<void> showVolume(
                 ),
                 row(Icons.shopping_cart_outlined, 'On my shopping list', () => set('want'), on: state == 'want'),
                 row(Icons.local_shipping_outlined, later?.out ?? true ? 'Ordered' : 'Pre-ordered', () => set('ordered'), on: state == 'ordered'),
+                if (state.isNotEmpty) ...[
+                  row(Icons.event_outlined, due.isEmpty ? 'Set an arrival date' : 'Arrives ${prettyDate(due)}', () async {
+                    final day = await pickArrival(context, due);
+                    if (day != null && context.mounted) {
+                      await attempt(context, () => app.want(l, series, [volume], state, platform: platform, due: day));
+                    }
+                  }),
+                  if (due.isNotEmpty)
+                    row(
+                      Icons.event_busy_outlined,
+                      'Take the date off',
+                      () => attempt(context, () => app.want(l, series, [volume], state, platform: platform, due: '')),
+                    ),
+                  row(Icons.storefront_outlined, note.isEmpty ? 'Say which store' : 'From $note', () async {
+                    final store = await askName(context, 'Store', note, hint: 'Limited Run Games', empty: true);
+                    if (store != null && context.mounted) {
+                      await attempt(context, () => app.want(l, series, [volume], state, platform: platform, note: store));
+                    }
+                  }),
+                ],
                 for (final id in app.shopsFor(platform))
                   row(
                     Icons.open_in_new,
@@ -142,7 +165,18 @@ Widget listEmpty(BuildContext context, String t) => Padding(
 );
 
 /// One line of the list, with what is known about it.
-typedef _Wanted = ({Library library, String name, int volume, String platform, String cover, String state, Later? later});
+typedef _Wanted = ({
+  Library library,
+  String name,
+  int volume,
+  String platform,
+  String cover,
+  String state,
+  Later? later,
+  String due,
+  String from,
+  String at,
+});
 
 /// What to buy, then what is on its way, in the view the person chose.
 class ShoppingScreen extends StatelessWidget {
@@ -169,15 +203,52 @@ class ShoppingScreen extends StatelessWidget {
               cover: '${w['cover'] ?? ''}',
               state: w['state'] as String,
               later: (s == null ? null : app.laterOf(l, s, v)) ?? ('${w['released'] ?? ''}'.isEmpty ? null : Later(w)),
+              due: '${w['due'] ?? ''}',
+              from: '${w['note'] ?? ''}',
+              at: '${w['at'] ?? ''}',
             );
           }(),
     ];
-    return all..sort((a, b) {
-      if (a.state != b.state) return a.state == 'want' ? -1 : 1;
-      final c = ordered(a.name).compareTo(ordered(b.name));
+    final d = app.defaults, by = d['shopSort'] as String, hide = d['shopHide'] as List;
+    int compare(_Wanted a, _Wanted b) {
+      var c = _place(app, a).compareTo(_place(app, b));
+      if (c == 0) c = _group(app, a).toLowerCase().compareTo(_group(app, b).toLowerCase());
+      if (c == 0 && by == 'added') c = b.at.compareTo(a.at);
+      if (c == 0 && (by == 'soon' || by == 'late')) {
+        final x = _day(a), y = _day(b); // without a day, always at the end
+        c = x.isEmpty || y.isEmpty ? (x.isEmpty ? 1 : 0) - (y.isEmpty ? 1 : 0) : (by == 'soon' ? x.compareTo(y) : y.compareTo(x));
+      }
+      if (c == 0) c = ordered(a.name).compareTo(ordered(b.name));
       return c != 0 ? c : a.volume.compareTo(b.volume);
-    });
+    }
+
+    return all
+      ..removeWhere((w) => hide.contains(w.library.id) || d['shopShow'] != 'all' && d['shopShow'] != w.state)
+      ..sort(compare);
   }
+
+  /// The day it should be here: the one the person gave, or else when it comes out. A month without a day counts as its end.
+  static String _day(_Wanted w) => w.due.isNotEmpty
+      ? w.due
+      : w.later == null || w.later!.out
+      ? ''
+      : w.later!.released.padRight(10, '~');
+
+  static String _group(AppState app, _Wanted w) => switch (app.defaults['shopGroup']) {
+    'library' => w.library.name,
+    'console' => w.platform.isEmpty ? w.library.name : w.platform,
+    'from' => w.from.isEmpty ? 'No store given' : w.from,
+    'none' => '',
+    _ => w.state == 'want' ? 'To buy' : 'Ordered',
+  };
+
+  static int _place(AppState app, _Wanted w) => switch (app.defaults['shopGroup']) {
+    'library' => app.libraries.indexOf(w.library),
+    'console' => w.platform.isEmpty ? 100 + app.libraries.indexOf(w.library) : platformOf(w.platform).place,
+    'from' => w.from.isEmpty ? 1 : 0,
+    'none' => 0,
+    _ => w.state == 'want' ? 0 : 1,
+  };
 
   Future<void> _mark(BuildContext context, AppState app, List<_Wanted> some, String state) => attempt(context, () async {
     for (final w in some) {
@@ -194,32 +265,41 @@ class ShoppingScreen extends StatelessWidget {
     void open(_Wanted w) => ticked.isNotEmpty
         ? tick(w)
         : showVolume(context, w.library, w.name, w.volume, later: w.later, platform: w.platform, cover: w.cover, select: () => tick(w));
-    String when(_Wanted w) => w.later != null && !w.later!.out ? w.later!.when : '';
+    String when(_Wanted w) => w.due.isNotEmpty ? prettyDate(w.due) : (w.later != null && !w.later!.out ? w.later!.when : '');
     bool? on(_Wanted w) => ticked.isEmpty ? null : ticked.contains(_id(w));
-    final n = all.where((w) => w.state == 'want').length;
-    final parts = [if (n > 0) (name: 'To buy', from: 0, count: n), if (n < all.length) (name: 'Ordered', from: n, count: all.length - n)];
+    final parts = <({String name, int from, int count})>[], group = app.defaults['shopGroup'], text = app.defaults['shopText'] == true;
+    for (var k = 0; k < all.length && group != 'none'; k++) {
+      final name = _group(app, all[k]);
+      parts.isNotEmpty && parts.last.name == name
+          ? parts.last = (name: name, from: parts.last.from, count: parts.last.count + 1)
+          : parts.add((name: name, from: k, count: 1));
+    }
+    final left = app.wants.length - all.length; // left out by the filter
 
     final Widget body = all.isEmpty
         ? listEmpty(
             context,
-            'Nothing here yet. Open a series and touch a missing volume to put it on this list. It leaves the list when you scan it.',
+            left > 0 ? 'Nothing matches the filter.' : 'Nothing here yet. Add something you ordered with the plus, or open a series and touch a missing volume. It leaves the list when you scan it.',
           )
         : shape == 'covers'
         ? Shelf(
             'shopping covers',
             all.length,
             columns: (w) => (w / (112 * size)).round().clamp(1, 24),
-            tall: (w, _) => w * 1.48 + 4 + MediaQuery.textScalerOf(context).clamp(maxScaleFactor: 1.5).scale(17),
+            tall: (w, _) => w * 1.48 + (text ? 4 + MediaQuery.textScalerOf(context).clamp(maxScaleFactor: 1.5).scale(17) : 0),
             gap: app.layout('gap'),
             edge: const EdgeInsets.fromLTRB(8, 8, 8, 0),
             sections: parts,
             (context, k, w) => _WantedCover(
               all[k],
               w,
-              [
-                if (all[k].volume > 0) 'Vol. ${all[k].volume}' else if (all[k].platform.isNotEmpty) platformOf(all[k].platform).short,
-                if (when(all[k]).isNotEmpty) when(all[k]).split(', ').first,
-              ].join(', '),
+              !text
+                  ? ''
+                  : [
+                      if (all[k].volume > 0) 'Vol. ${all[k].volume}' else if (all[k].platform.isNotEmpty) platformOf(all[k].platform).short,
+                      if (when(all[k]).isNotEmpty) when(all[k]).split(', ').first,
+                    ].join(', '),
+              truck: group != 'state' && app.defaults['shopShow'] == 'all' && all[k].state == 'ordered',
               ticked: on(all[k]),
               onTap: () => open(all[k]),
             ),
@@ -236,7 +316,17 @@ class ShoppingScreen extends StatelessWidget {
               onTap: () => open(w),
               onHold: () => open(w),
               lines: [
-                fact(context, [if (w.platform.isEmpty) w.library.name else w.platform, if (due.isNotEmpty) 'comes out $due'].join(', '), size: 14),
+                fact(
+                  context,
+                  [
+                    if (group != 'state' && w.state == 'ordered') 'Ordered',
+                    if (group != 'library' && group != 'console' || w.platform.isNotEmpty && group == 'library')
+                      w.platform.isEmpty ? w.library.name : w.platform,
+                    if (due.isNotEmpty) w.due.isNotEmpty ? 'arrives $due' : 'comes out $due',
+                    if (w.from.isNotEmpty && group != 'from') 'from ${w.from}',
+                  ].join(', '),
+                  size: 14,
+                ),
               ],
               end: w.state != 'want' || ticked.isNotEmpty
                   ? null
@@ -261,7 +351,14 @@ class ShoppingScreen extends StatelessWidget {
     return Column(
       children: [
         if (ticked.isEmpty)
-          TitleBar('Shopping list', leading: BackTo('Library', app.leaveExtra), actions: [BarButton(Icons.tune, 'View', () => _view(context))])
+          TitleBar(
+            left > 0 ? 'Shopping list, filtered' : 'Shopping list',
+            leading: BackTo('Library', app.leaveExtra),
+            actions: [
+              BarButton(Icons.add, 'Add something', () => addWanted(context)),
+              BarButton(left > 0 ? Icons.filter_alt : Icons.tune, 'Sort and filter', () => _view(context)),
+            ],
+          )
         else
           TopBar(
             color: look.dark ? const Color(0xFF16293D) : look.accent,
@@ -286,37 +383,70 @@ class ShoppingScreen extends StatelessWidget {
     );
   }
 
-  /// How the list looks. Every tap shows right away behind the sheet.
+  /// What the list shows, in what order, and how. Every tap shows right away behind the sheet.
   Future<void> _view(BuildContext context) => showModalBottomSheet<void>(
     context: context,
+    isScrollControlled: true,
+    useSafeArea: true,
     backgroundColor: Look.of(context).sheet,
     barrierColor: Colors.black26,
-    constraints: const BoxConstraints(maxWidth: 520),
+    constraints: BoxConstraints(maxWidth: 520, maxHeight: MediaQuery.sizeOf(context).height * .72),
     shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(14))),
-    builder: (context) {
-      final app = AppScope.of(context), shape = app.defaults['shopShape'] as String;
-      return SafeArea(
-        child: Padding(
-          padding: const EdgeInsets.only(bottom: 14),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              listHead(context, 'Show as'),
-              Chips(
-                const {'covers': 'Covers only', 'cards': 'Cards', 'compact': 'Compact'},
-                (k) => shape == k,
-                (k) => app.setDefault('shopShape', k),
-              ),
-              if (shape != 'compact') ...[
-                listHead(context, app.defaults['folds'] != true ? 'Size' : (app.large ? 'Size, on the inner screen' : 'Size, on the outer screen')),
-                SizeSlider(shape, shop: true),
+    builder: (context) => ListenableBuilder(
+      listenable: AppScope.of(context),
+      builder: (context, _) {
+        final app = AppScope.of(context), look = Look.of(context), d = app.defaults, shape = d['shopShape'] as String;
+        final hide = List<String>.from(d['shopHide'] as List), on = {for (final w in app.wants) w['library_id']};
+        Widget choose(String key, Map<String, String> all) => Chips(all, (k) => d[key] == k, (k) => app.setDefault(key, k));
+        return SafeArea(
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.only(bottom: 14),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                listHead(context, 'Group by'),
+                choose('shopGroup', const {
+                  'state': 'To buy, ordered',
+                  'library': 'Library',
+                  'console': 'Console',
+                  'from': 'Store',
+                  'none': 'Nothing',
+                }),
+                listHead(context, d['shopGroup'] == 'none' ? 'Sort by' : 'Then sort by'),
+                choose('shopSort', const {'soon': 'Soonest first', 'late': 'Latest first', 'title': 'Title', 'added': 'Recently added'}),
+                listHead(context, 'Show'),
+                choose('shopShow', const {'all': 'Everything', 'want': 'To buy', 'ordered': 'Ordered'}),
+                if (on.length > 1 || hide.isNotEmpty) ...[
+                  const SizedBox(height: 8),
+                  Chips(
+                    {
+                      for (final l in app.libraries)
+                        if (on.contains(l.id) || hide.contains(l.id)) l.id: l.name,
+                    },
+                    (id) => !hide.contains(id),
+                    (id) => app.setDefault('shopHide', hide.contains(id) ? ([...hide]..remove(id)) : [...hide, id]),
+                  ),
+                ],
+                listHead(context, 'Show as'),
+                choose('shopShape', const {'covers': 'Covers only', 'cards': 'Cards', 'compact': 'Compact'}),
+                if (shape == 'covers')
+                  SwitchListTile(
+                    contentPadding: const EdgeInsets.symmetric(horizontal: 16),
+                    title: Text('Volume and date under covers', style: TextStyle(fontSize: 16, color: look.text)),
+                    value: d['shopText'] == true,
+                    onChanged: (on) => app.setDefault('shopText', on),
+                  ),
+                if (shape != 'compact') ...[
+                  listHead(context, d['folds'] != true ? 'Size' : (app.large ? 'Size, on the inner screen' : 'Size, on the outer screen')),
+                  SizeSlider(shape, shop: true),
+                ],
               ],
-            ],
+            ),
           ),
-        ),
-      );
-    },
+        );
+      },
+    ),
   );
 }
 
@@ -336,7 +466,8 @@ Widget _plate(Look look, double width, Widget child) => SizedBox(
 
 /// A wanted volume as its cover. Without one yet, its name stands there instead.
 class _WantedCover extends StatelessWidget {
-  const _WantedCover(this.it, this.width, this.under, {required this.ticked, required this.onTap});
+  const _WantedCover(this.it, this.width, this.under, {required this.ticked, required this.truck, required this.onTap});
+  final bool truck; // ordered, where nothing else on the page says so
   final _Wanted it;
   final double width;
   final String under;
@@ -383,17 +514,30 @@ class _WantedCover extends StatelessWidget {
                     ),
                   ),
                   if (it.cover.isNotEmpty) VolumeCover(it.cover, width: width),
+                  if (truck)
+                    Positioned(
+                      right: 4,
+                      bottom: 4,
+                      child: Container(
+                        padding: const EdgeInsets.all(3),
+                        decoration: BoxDecoration(color: const Color(0xD9000000), borderRadius: BorderRadius.circular(5)),
+                        child: Icon(Icons.local_shipping_outlined, size: (width * .15).clamp(12, 20), color: Colors.white),
+                      ),
+                    ),
                 ],
               ),
             ),
-            const SizedBox(height: 3),
-            Text(
-              under,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              textScaler: MediaQuery.textScalerOf(context).clamp(maxScaleFactor: 1.5),
-              style: TextStyle(fontSize: 12, height: 1.3, color: look.dim),
-            ),
+            if (under.isNotEmpty)
+              Padding(
+                padding: const EdgeInsets.only(top: 3),
+                child: Text(
+                  under,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  textScaler: MediaQuery.textScalerOf(context).clamp(maxScaleFactor: 1.5),
+                  style: TextStyle(fontSize: 12, height: 1.3, color: look.dim),
+                ),
+              ),
           ],
         ),
       ),

@@ -24,7 +24,7 @@ class _ReleasesScreenState extends State<ReleasesScreen> {
   late String shape = AppScope.of(context).defaults['releases'];
   DateTime month = DateTime(DateTime.now().year, DateTime.now().month);
   DateTime? day;
-  bool _set = false, _all = false;
+  bool _set = false;
   String only = ''; // one library, or one console
   Timer? _again;
 
@@ -111,34 +111,59 @@ class _ReleasesScreenState extends State<ReleasesScreen> {
               if (coming.isEmpty && lately.isEmpty)
                 listEmpty(context, 'Nothing announced right now for what you follow. Choose what that is with the button at the top.'),
               if (shape == 'list') ..._list(context, coming, lately) else ..._month(context, coming, lately),
-              if (shape == 'list' && unsure.isNotEmpty) ...[
-                InkWell(
-                  onTap: () => setState(() => _all = !_all),
-                  child: Padding(
-                    padding: const EdgeInsets.symmetric(vertical: 8),
-                    child: Row(
-                      children: [
-                        Expanded(child: listHead(context, 'Not known to be what you follow, ${unsure.length}')),
-                        Icon(_all ? Icons.expand_less : Icons.expand_more, color: Look.of(context).dim),
-                        const SizedBox(width: 14),
-                      ],
-                    ),
+              if (shape == 'list') ...[
+                _rest('Boxed, card type not confirmed', [
+                  ...unsure.where((r) => r.media == 'box'),
+                ], 'In a box, but nobody has confirmed for North America that the game is on the card. Known key cards are left out.'),
+                _rest('No box announced', [
+                  ...unsure.where((r) => r.media != 'box'),
+                ], 'Nobody sells a box of these yet. Most small games only come as a download. One moves up when its box turns up.'),
+              ],
+              for (final a in app.soonAway)
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 10, 16, 0),
+                  child: Text(
+                    a['ever'] == true
+                        ? '${a['source']} hasn’t answered since ${prettyDate(a['since'])}. This is what it said before.'
+                        : '${a['source']} doesn’t answer your server, so what only it knows is missing here.',
+                    style: TextStyle(fontSize: 14, height: 1.35, color: Look.of(context).warn),
                   ),
                 ),
-                if (_all) ...[
-                  for (final r in unsure) _row(r),
-                ] else
-                  Padding(
-                    padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
-                    child: Text(
-                      'Games without a box anyone sells yet, or where nobody says what is on the card. They move up once that is known. Known key cards aren’t here.',
-                      style: TextStyle(fontSize: 14, height: 1.35, color: Look.of(context).dim),
-                    ),
-                  ),
-              ],
             ],
           ),
         ),
+      ],
+    );
+  }
+
+  final _open = <String>{};
+
+  /// Games that may not be what was asked for, folded away, with the reason.
+  Widget _rest(String name, List<Release> some, String why) {
+    if (some.isEmpty) return const SizedBox();
+    final look = Look.of(context), open = _open.contains(name);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        InkWell(
+          onTap: () => setState(() => open ? _open.remove(name) : _open.add(name)),
+          child: Padding(
+            padding: const EdgeInsets.only(top: 8),
+            child: Row(
+              children: [
+                Expanded(child: listHead(context, '$name, ${some.length}')),
+                Icon(open ? Icons.expand_less : Icons.expand_more, color: look.dim),
+                const SizedBox(width: 14),
+              ],
+            ),
+          ),
+        ),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+          child: Text(why, style: TextStyle(fontSize: 14, height: 1.35, color: look.dim)),
+        ),
+        if (open)
+          for (final r in some) _row(r),
       ],
     );
   }
@@ -435,7 +460,7 @@ class Following extends StatelessWidget {
             ],
           if (games.containsKey('Nintendo Switch 2'))
             note(
-              'A key card has no game on it, only the right to download it. Which is which comes from Nintendo Life, who list what has been confirmed.',
+              'A key card has no game on it, only the right to download it. Which is which comes from Is Game Key Card?, where players list what they have confirmed, and from Deku Deals.',
             ),
         ],
       ],

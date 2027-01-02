@@ -14,7 +14,7 @@ Future<String?> pickPlace(BuildContext context, String now) async {
   return await askName(context, 'New shelf', '');
 }
 
-Future<String?> askName(BuildContext context, String title, String now) async {
+Future<String?> askName(BuildContext context, String title, String now, {String hint = 'Shelf 2, or Box in the closet', bool empty = false}) async {
   final box = TextEditingController(text: now);
   final name = await showDialog<String>(
     context: context,
@@ -25,7 +25,7 @@ Future<String?> askName(BuildContext context, String title, String now) async {
         autofocus: true,
         maxLength: 80,
         onSubmitted: (v) => Navigator.pop(c, v),
-        decoration: const InputDecoration(labelText: 'Name', hintText: 'Shelf 2, or Box in the closet', counterText: ''),
+        decoration: InputDecoration(labelText: 'Name', hintText: hint, counterText: ''),
       ),
       actions: [
         TextButton(onPressed: () => Navigator.pop(c), child: const Text('Cancel')),
@@ -34,7 +34,7 @@ Future<String?> askName(BuildContext context, String title, String now) async {
     ),
   );
   final clean = name?.replaceAll(RegExp(r'[\s,]+'), ' ').trim() ?? ''; // as the server keeps it
-  return clean.isEmpty ? null : clean;
+  return clean.isEmpty && !(empty && name != null) ? null : clean;
 }
 
 /// Every shelf or box, and how much is on it.

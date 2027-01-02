@@ -249,7 +249,7 @@ void main() {
     expect(covers.map((c) => c.file), ['three.webp']);
     expect(find.byType(Cover), findsNothing); // no other volume's in its place
     expect(find.text('Frieren'), findsNWidgets(2)); // what it is, until the cover is there
-    await tester.tap(find.byTooltip('View'));
+    await tester.tap(find.byTooltip('Sort and filter'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('Cards'));
     await tester.pumpAndSettle();
@@ -1155,15 +1155,19 @@ void main() {
     expect(app.page, 'matches');
   });
 
-  AppState served(AppState app, List<String> sent, {bool online = true}) {
+  AppState served(AppState app, List<String> sent, {bool online = true, List<Map<String, dynamic>>? search}) {
     final live =
         AppState(
             client: MockClient((r) async {
               if (!online) throw Exception('no signal');
               if (r.method != 'GET') sent.add('${r.method} ${r.url.path} ${r.body}');
               return Response(
-                r.url.path == '/api/summary' ? jsonEncode(app.summary) : '{"ok":true}',
-                r.method == 'GET' && r.url.path != '/api/summary' ? 404 : 200,
+                r.url.path == '/api/summary'
+                    ? jsonEncode(app.summary)
+                    : r.url.path == '/api/search' && search != null
+                    ? jsonEncode({'results': search})
+                    : '{"ok":true}',
+                r.method == 'GET' && r.url.path != '/api/summary' && (r.url.path != '/api/search' || search == null) ? 404 : 200,
               );
             }),
           )
@@ -1208,6 +1212,9 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('To buy'), findsOneWidget);
     expect(find.text('Ordered'), findsOneWidget);
+    expect(find.text('Vol. 6'), findsNothing); // covers only means just that
+    app.setDefault('shopText', true);
+    await tester.pumpAndSettle();
     await tester.longPress(find.text('Vol. 6'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('Select several'));
@@ -1219,6 +1226,92 @@ void main() {
     await tester.pumpAndSettle();
     expect(app.wants.map((w) => w['state']), everyElement('ordered'));
     expect(find.text('Shopping list'), findsOneWidget);
+  });
+
+  testWidgets('something ordered without a barcode goes on the list by name, and the list can be grouped, sorted and filtered', (tester) async {
+    final sent = <String>[];
+    final app = served(
+      games(),
+      sent,
+      search: [
+        {
+          'title': 'Star Trip',
+          'consoles': ['PSP', 'Nintendo Switch 2'],
+          'released': '2099-05-01',
+          'cover_url': 'https://x/p.jpg',
+        },
+      ],
+    );
+    app.libraries = [...app.libraries, lib('m', 'Manga', 'print', 'series')];
+    await open(tester, with_: app);
+    app.go(() => app.extra = 'shopping');
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Add something'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.widgetWithText(TextField, 'Title'), 'star trip');
+    await tester.tap(find.byTooltip('Search'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Star Trip'));
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.text('Add'));
+    await tester.tap(find.text('Add'));
+    await tester.pumpAndSettle();
+    expect(find.text('Pick the console it is for.'), findsOneWidget); // it is on two
+    await tester.ensureVisible(find.text('Nintendo Switch 2'));
+    await tester.tap(find.text('Nintendo Switch 2'));
+    await tester.enterText(find.widgetWithText(TextField, 'Store'), 'Limited Run Games');
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.text('Add'));
+    await tester.tap(find.text('Add'));
+    await tester.pumpAndSettle();
+    final put = jsonDecode(sent.last.split('/api/wants ').last) as Map;
+    expect(
+      (put['series'], put['platform'], put['state'], put['note'], put['released'], put['volume']),
+      ('Star Trip', 'Nintendo Switch 2', 'ordered', 'Limited Run Games', '2099-05-01', 0),
+    );
+    Map<String, dynamic> w(String l, String name, int v, String state, {String p = '', String due = '', String from = ''}) => {
+      'library_id': l,
+      'series': name,
+      'family': family(p.isEmpty ? name : '$name $p'),
+      'volume': v,
+      'state': state,
+      'platform': p,
+      'due': due,
+      'note': from, //
+      'at': '2027-01-0$v',
+    };
+    app.summary['wants'] = [
+      w('m', 'Alpha', 2, 'want'),
+      w('g', 'Late', 0, 'ordered', p: 'PSP', due: '2099-09-01', from: 'B'),
+      w('m', 'Beta', 1, 'ordered', due: '2099-02-01'),
+      w('g', 'Early', 0, 'want', p: 'PSP', due: '2099-01-01', from: 'A'),
+    ];
+    app.defaults['shopShape'] = 'compact';
+    List<String> lines() => [for (final r in tester.widgetList<LineRow>(find.byType(LineRow))) r.name];
+    Future<List<String>> by(String group, String sort) async {
+      app.setDefault('shopGroup', group);
+      app.setDefault('shopSort', sort);
+      await tester.pumpAndSettle();
+      return lines();
+    }
+
+    expect(await by('state', 'soon'), ['Early', 'Alpha, Vol. 2', 'Beta, Vol. 1', 'Late']);
+    expect(await by('library', 'soon'), ['Early', 'Late', 'Beta, Vol. 1', 'Alpha, Vol. 2']); // what has no date comes last
+    expect(await by('library', 'late'), ['Late', 'Early', 'Beta, Vol. 1', 'Alpha, Vol. 2']);
+    expect(await by('none', 'title'), ['Alpha, Vol. 2', 'Beta, Vol. 1', 'Early', 'Late']);
+    expect((await by('from', 'title')).take(2), ['Early', 'Late']);
+    expect(find.text('No store given'), findsOneWidget);
+    await tester.tap(find.byTooltip('Sort and filter'));
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.text('Ordered').last);
+    await tester.tap(find.text('Ordered').last);
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.text('Manga').last);
+    await tester.tap(find.text('Manga').last);
+    await tester.pumpAndSettle();
+    expect(lines(), ['Late']);
+    expect(find.text('Shopping list, filtered'), findsOneWidget);
+    expect(tester.takeException(), isNull);
   });
 
   testWidgets('what the server is not sure about shows beside the libraries', (tester) async {
@@ -1418,6 +1511,22 @@ void main() {
     await tester.tap(find.text('Switch 2')); // only those
     await tester.pumpAndSettle();
     expect(find.text('Brand New, Vol. 1'), findsNothing);
+    expect(find.text('Who Knows'), findsNothing); // folded away, under what is wrong with it
+    await tester.scrollUntilVisible(find.text('No box announced, 1'), 80, scrollable: find.byType(Scrollable).last);
+    await tester.tap(find.text('No box announced, 1'));
+    await tester.pumpAndSettle();
+    expect(find.text('Who Knows'), findsOneWidget);
+    await tester.tap(find.text('No box announced, 1'));
+    app.go(
+      () => app.soonAway = [
+        {'source': 'Somewhere', 'since': '2026-01-01', 'ever': true},
+      ],
+    );
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Somewhere hasn’t answered since'), findsOneWidget);
+    expect(find.text('Boxed, card type not confirmed, 1'), findsOneWidget);
+    await tester.scrollUntilVisible(find.text('On Card'), -80, scrollable: find.byType(Scrollable).last);
+    await tester.pumpAndSettle();
     await tester.tap(find.text('On Card'));
     await tester.pumpAndSettle();
     expect(find.text('Find it at Amazon'), findsOneWidget);
@@ -1437,12 +1546,14 @@ void main() {
     await tester.tapAt(const Offset(5, 5));
     await tester.pumpAndSettle();
     expect(app.releases.coming.where((r) => r.state == 'ordered').single.platform, 'Nintendo Switch 2'); // not the one for PlayStation
-    app.go(() => app.extra = 'shopping');
+    app
+      ..defaults['shopText'] = true
+      ..go(() => app.extra = 'shopping');
     await tester.pumpAndSettle();
     expect(find.textContaining('Switch 2, '), findsOneWidget);
     app.items = [
       ...app.items,
-      Item({'id': 'n', 'library_id': 'g', 'title': 'On Card', 'platform': 'Nintendo Switch 2'}),
+      Item({'id': 'n', 'library_id': 'g', 'title': 'On Card', 'platform': 'Nintendo Switch 2', 'created_at': '2999'}),
     ];
     expect(app.wants.where((w) => w['platform'] != null), isEmpty); // it came in
 

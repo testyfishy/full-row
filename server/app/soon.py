@@ -3,7 +3,8 @@
 Nothing is asked for until the app wants to see it, and then once a day at most, from places that allow it:
 - Books: Seven Seas and Yen Press by their own calendars, RanobeDB for light novels, and the list Anime News Network shows to everyone.
 - Games: IGDB for the days. Whether there is a box comes from UPCitemdb, where a box on sale ahead of its day has a barcode, and for Switch 2
-  from Nintendo Life, who keep count of which cards hold the game and which are only a key to a download. What nobody says stays unsaid."""
+  from Is Game Key Card?, where players keep count of which cards hold the game and which are only a key to a download, in each part of the world,
+  with Deku Deals' list of key cards as a second opinion. What nobody says stays unsaid."""
 
 import hashlib
 import html
@@ -15,7 +16,7 @@ from datetime import date, datetime, timedelta, timezone
 
 import httpx
 
-from . import codes, db, lookup
+from . import codes, db, games as which, lookup, problems
 from .lookup import SourceBusy, split_volume
 
 BOOKS = ("manga", "light_novel")
@@ -125,38 +126,83 @@ def name_of(title: str) -> str:
     return db.family(t)
 
 
-LIFE = "https://www.nintendolife.com/"
-LIFE_GAME = re.compile(r'<li[^>]*>\s*<a href="(games/[^"]+)">([^<]+)</a>\s*\(Switch 2\)\s*(?:<br\s*/?>)?\s*<em>([^<]*)</em>')
-MONTHS = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"]
+CARDS = "https://www.niakhera.es/isgamekeycard/"
+CARD_ROW = re.compile(r'<tr[^>]*data-game="([^"]*)"[^>]*data-region="([^"]*)"[^>]*data-format="([^"]*)"[^>]*>(.*?)</tr>', re.S)
+FORMATS = {"GC": ("physical", "Full game card"), "GKC": ("key_card", "Key card"), "CIAB": ("digital", "Code in a box"), "UNKNOWN": ("box", "")}
+PLACES = {"USA": "North America", "EUR": "Europe", "JPN": "Japan", "ASIA": "Asia", "MDE": "the Middle East"}
+DEKU = "https://www.dekudeals.com/guides/about-game-key-card-games"
 
 
-def _when(text: str) -> tuple[str, str]:
-    """A day, a month or a year out of words, and the words for anything between."""
-    if m := re.match(r"(\d{1,2})(?:st|nd|rd|th) ([A-Z][a-z]{2})[a-z]* (\d{4})", text):
-        return f"{m[3]}-{MONTHS.index(m[2].lower()) + 1:02}-{int(m[1]):02}", ""
-    if m := re.match(r"Q([1-4]) (\d{4})", text):
-        return f"{m[2]}-{int(m[1]) * 3:02}", m[0]
-    if m := re.match(r"([A-Z][a-z]{2})[a-z]* (\d{4})", text):
-        return (f"{m[2]}-{MONTHS.index(m[1].lower()) + 1:02}", "") if m[1].lower() in MONTHS else ("", "")
-    m = re.match(r"(20\d\d)\b", text)
-    return (m[1], "") if m else ("", "")
+def card_keys(title: str) -> list[str]:
+    """What a Switch 2 game goes by, and then without its edition."""
+    t = re.sub(r"[™®©]", "", title)
+    t = re.sub(r"\s*[-–—:(]*\s*(?:for )?(?:the )?nintendo switch ?2(?: edition)?\)?(?=\s*(?:$|[-+–]))", "", t, flags=re.I)
+    return list(dict.fromkeys(filter(None, (which.key(t), which.key(which.names(t)[-1])))))
 
 
-def cards(client, pause=6.0) -> dict[str, dict]:
-    """For Switch 2: which games are on their card, and which cards are only a key. Just what was confirmed, and not the lists for Japan."""
-    out = {}
-    for page, media in (("every-nintendo-switch-2-game-key-card-release", "key_card"), ("every-nintendo-switch-2-physical-release-with-the-full-game-on-the-cart", "physical")):
-        text = _get(client, f"{LIFE}guides/{page}").text
-        end = min((m.start() for m in re.finditer(r"<h2[^>]*>\s*(?:Rumoured|Confirmed Switch 2 Game-Key Cards \(Japan)", text)), default=len(text))
-        for path, title, about in LIFE_GAME.findall(text[:end]):
-            bits = [b.strip() for b in _words(about).split(" / ")]
-            released, human = _when(bits[0])
-            out[name_of(_words(title))] = {"title": _words(title), "media": media, "released": released, "human": human, "publisher": bits[1] if len(bits) > 1 else "",
-                                           "url": LIFE + path.lstrip("/")}
-        time.sleep(pause)
-    if len(out) < 20:
-        raise SourceBusy("Nintendo Life's lists look different now")
+def players(client) -> dict[str, dict]:
+    """What is in the box of each Switch 2 game, by people who looked. A game can be on its card in one part of the world and not in another."""
+    found: dict[str, dict] = {}
+    for title, place, form, rest in CARD_ROW.findall(_get(client, CARDS).text):
+        if form in FORMATS and place in PLACES:
+            day = re.search(r'datetime="(\d{4}-\d\d-\d\d)"', rest)
+            it = found.setdefault(html.unescape(title), {})
+            if place not in it or it[place][0] == "UNKNOWN":
+                it[place] = (form, day[1] if day else "")
+    if len(found) < 100:
+        raise SourceBusy("the page looks different now")
+    out: dict[str, dict] = {}
+    for title, at in found.items():
+        place = next((p for p in PLACES if p in at and at[p][0] != "UNKNOWN"), next(iter(at)))
+        form, day = at[place]
+        media, said = FORMATS[form]
+        if place != "USA" and media != "box":  # likely the same here, but nobody has seen it
+            media, said = "" if media == "digital" else "box", f"{said} in {PLACES[place]}"
+        it = {"title": title, "media": media, "hint": "" if place == "USA" else said, "released": at["USA"][1] if "USA" in at else "", "url": CARDS, "source": "Is Game Key Card?"}
+        for k in card_keys(title):
+            out.setdefault(k, it)
     return out
+
+
+def deku(client) -> list[str]:
+    """Key cards on sale in North America."""
+    text = _get(client, DEKU).text
+    names = [_words(t) for t in re.findall(r"<a [^>]*href='/items/[^']+'[^>]*>\s*<h6[^>]*>(.*?)</h6>", text[max(text.find("All Game-Key Card Games"), 0):], re.S)]
+    if len(names) < 50:
+        raise SourceBusy("the page looks different now")
+    return names
+
+
+def cards(client) -> dict[str, dict]:
+    """Both together. Where they disagree, nobody knows."""
+    known = ask_kindly(client, "Is Game Key Card?", players) or {}
+    for title in ask_kindly(client, "Deku Deals", deku) or []:
+        for k in card_keys(title)[:1]:
+            if (it := known.get(k)) and it["media"] == "physical":
+                known[k] = it | {"media": "box", "hint": "One list says full game card, another key card"}
+            elif not it or it["media"] in ("", "box"):
+                known[k] = {"released": "", **(it or {"title": title}), "media": "key_card", "hint": "", "url": DEKU, "source": "Deku Deals"}
+    return known
+
+
+def ask_kindly(client, name: str, ask):
+    """What a place says, or what it said last when it is away or looks different now. That never passes in silence: the app shows who is away."""
+    code = f"soon:from:{ask.__name__}"
+    with db.session() as con:
+        trouble = _read(con, "soon:away")[0] or {}
+        last = _read(con, code)[0]
+    try:
+        said = ask(client)
+        if last and not said:
+            raise SourceBusy("the page looks different now")
+        _keep(code, last := said)
+        if trouble.pop(name, None):
+            _keep("soon:away", trouble)
+    except (SourceBusy, ValueError, KeyError) as e:
+        was = trouble.get(name) or {"since": date.today().isoformat()}
+        _keep("soon:away", trouble | {name: was | {"why": str(e)[:200], "ever": last is not None}})
+        problems.note("source", name, {"why": str(e)[:200]})
+    return last
 
 
 NOT_GAMES = {"DLC", "Expansion", "Mod", "Episode", "Season", "Pack", "Update", "DLC / Addon", "DLC/Addon", "Pack / Addon", "Mod / Hack"}
@@ -243,38 +289,31 @@ def one_of_each(found: list[dict]) -> list[dict]:
 
 
 def look_books(client) -> None:
-    found, missed = [], []
-    for ask in (seven_seas, yen, ranobe, news):
-        try:
-            got = ask(client)
-            _keep(f"soon:from:{ask.__name__}", got)
-        except (SourceBusy, ValueError, KeyError) as e:  # one that is away, or looks different now, keeps what it said last
-            missed.append(f"{ask.__name__}: {e}")
-            with db.session() as con:
-                got = _read(con, f"soon:from:{ask.__name__}")[0] or []
-        found += got
+    found = []
+    for name, ask in (("Seven Seas", seven_seas), ("Yen Press", yen), ("RanobeDB", ranobe), ("Anime News Network", news)):
+        found += ask_kindly(client, name, ask) or []
+    if not found:
+        raise SourceBusy("nobody answers")  # so it is tried again soon
     for kind in BOOKS:
         _keep(f"soon:{kind}", one_of_each([i for i in found if i["kind"] == kind]))
-    if len(missed) == 4:
-        raise SourceBusy("; ".join(missed))
 
 
 def look_games(client, platform: str) -> None:
     found = games(client, platform)
     if platform == SWITCH_2:
-        try:
-            _keep("soon:from:cards", known := cards(client))
-        except SourceBusy:
-            with db.session() as con:
-                known = _read(con, "soon:from:cards")[0] or {}
+        known, used = cards(client), set()  # by title, since a game can be known under two names
         for i in found:
-            if c := known.pop(name_of(i["title"]), None):
-                i |= {"media": c["media"], "url": c["url"], "source": "IGDB, Nintendo Life"}
-                if len(c["released"]) > len(i["released"]):  # a quarter says more than a year
-                    i |= {"released": c["released"], "human": c["human"]}
-        today = (date.today() - timedelta(92)).isoformat()
-        found += [{"kind": "game", "volume": 0, "isbn": "", "platform": platform, "cover": "", "hypes": 0, "source": "Nintendo Life", **c}
-                  for c in known.values() if c["released"] >= today[:len(c["released"])] and c["released"]]
+            k = next((k for k in card_keys(i["title"]) if k in known), None)
+            if k and (c := known[k]):
+                used |= {c["title"]}
+                i |= {"media": c["media"], "hint": c["hint"], "url": c["url"], "source": f"IGDB, {c['source']}"}
+                if len(c["released"]) > len(i["released"]):  # a day says more than a month
+                    i |= {"released": c["released"], "human": ""}
+        since, seen = (date.today() - timedelta(92)).isoformat(), set()
+        for c in known.values():
+            if c["released"] >= since and c["title"] not in used | seen:
+                seen |= {c["title"]}
+                found.append({"kind": "game", "volume": 0, "isbn": "", "platform": platform, "cover": "", "hypes": 0, "human": "", "publisher": "", **c})
     _keep(f"soon:{platform}", one_of_each(found))
 
 
@@ -351,8 +390,17 @@ def ask(what: list[str]) -> dict:
             if i["kind"] == "game" and not i["media"] and not i.get("hypes"):
                 continue  # one of hundreds of small downloads that nobody waits for
             out.append({k: i[k] for k in ("id", "kind", "title", "volume", "released", "human", "publisher", "platform", "media", "isbn", "url", "source")}
-                       | {"cover": f"up-{i['id']}.jpg" if i["cover"] or i["isbn"] else "", "checked": i["id"] in boxes or bool(i["media"])})
-    return {"items": sorted(out, key=lambda i: (i["released"], i["title"])), "stale": stale, "first": [w for w in what if not kept[w][1]]}
+                       | {"hint": i.get("hint", ""), "cover": f"up-{i['id']}.jpg" if i["cover"] or i["isbn"] else "", "checked": i["id"] in boxes or bool(i["media"])})
+    return {"items": sorted(out, key=lambda i: (i["released"], i["title"])), "stale": stale, "first": [w for w in what if not kept[w][1]], "away": away(what)}
+
+
+def away(what: list[str]) -> list[dict]:
+    """Places that haven't answered for two days, of those that matter for this."""
+    books, switch = any(w in BOOKS for w in what), SWITCH_2 in what
+    with db.session() as con:
+        trouble = _read(con, "soon:away")[0] or {}
+    late = (date.today() - timedelta(2)).isoformat()
+    return [{"source": n, "since": t["since"], "ever": t["ever"]} for n, t in trouble.items() if (t["since"] <= late or not t["ever"]) and (switch if n in ("Is Game Key Card?", "Deku Deals") else books)]
 
 
 def about(id_: str) -> dict | None:

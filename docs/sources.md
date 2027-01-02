@@ -20,7 +20,8 @@
 | [Openverse](https://openverse.org) | Photos of consoles on Flickr, free to use, for colors and limited editions | None |
 | [Seven Seas](https://sevenseasentertainment.com/release-dates/) and [Yen Press](https://yenpress.com/calendar) | What they are about to publish | None |
 | [RanobeDB](https://ranobedb.org) | Light novels that are coming, from every publisher. Open data, under the [Open Database License](https://opendatacommons.org/licenses/odbl/) | None |
-| [Nintendo Life](https://www.nintendolife.com/guides/every-nintendo-switch-2-game-key-card-release) | Which Switch 2 games are on their card, and which cards are only a key | None |
+| [Is Game Key Card?](https://www.niakhera.es/isgamekeycard/) | Which Switch 2 games are on their card, and which cards are only a key, in each part of the world. One page, once a day | None |
+| [Deku Deals](https://www.dekudeals.com/guides/about-game-key-card-games) | A second list of key cards. One page, once a day | None |
 | [IGDB](https://www.igdb.com) | Game details, title search, their posters, and when they come out | Your own, free |
 | [TheGamesDB](https://thegamesdb.net) | The boxes of PlayStation 4 and 5, Xbox and Switch 2 games | Your own, free, optional |
 | [Steam](https://steamcommunity.com/dev) | The games in your Steam library, added under PC | Your own, free, optional |

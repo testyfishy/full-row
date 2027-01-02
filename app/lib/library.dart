@@ -316,7 +316,7 @@ class _Shortcuts extends StatelessWidget {
           'releases',
           app.releases.coming.where((r) => r.mine || r.platform.isNotEmpty || r.state.isNotEmpty).length,
         ),
-      if (books && d['shoppingLine'] == true) (Icons.shopping_cart_outlined, 'Shopping list', 'shopping', app.wants.length),
+      if (d['shoppingLine'] == true) (Icons.shopping_cart_outlined, 'Shopping list', 'shopping', app.wants.length),
       if (d['shelvesLine'] == true) (Icons.shelves, 'Shelves', 'shelves', app.places.length),
     ];
     if (all.isEmpty) return const SizedBox();

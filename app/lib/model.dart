@@ -461,9 +461,10 @@ class Release {
       cover = from['cover'] ?? later.cover,
       url = from['url'] ?? '',
       source = from['source'] ?? '',
+      hint = from['hint'] ?? '',
       publisher = from['publisher'] ?? '';
   final Library library;
-  final String name, state, platform, media, cover, url, source, publisher;
+  final String name, state, platform, media, cover, url, source, hint, publisher;
   final Later later;
   final bool mine;
 
@@ -472,8 +473,8 @@ class Release {
     'physical' => platform == 'Nintendo Switch 2' ? 'Full game card' : 'Boxed',
     'key_card' => 'Game-key card',
     'digital' => 'Code in a box',
-    'box' => 'Boxed, but nobody says if the game is on the card',
-    _ => 'No box found yet',
+    'box' => hint.isNotEmpty ? hint : 'Boxed, card type not known yet',
+    _ => hint.isNotEmpty ? hint : 'No box announced',
   };
 }
 

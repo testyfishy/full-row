@@ -61,7 +61,7 @@ CREATE TABLE IF NOT EXISTS checks(
 CREATE TABLE IF NOT EXISTS wants(  -- volumes to buy, or ordered already
   library_id TEXT NOT NULL REFERENCES libraries(id) ON DELETE CASCADE, family TEXT NOT NULL, volume INTEGER NOT NULL,
   series TEXT NOT NULL, state TEXT NOT NULL, at TEXT NOT NULL,
-  platform TEXT DEFAULT '', cover TEXT DEFAULT '', released TEXT DEFAULT '', PRIMARY KEY(library_id, family, volume));  -- a game has no volume, but a platform
+  platform TEXT DEFAULT '', cover TEXT DEFAULT '', released TEXT DEFAULT '', due TEXT DEFAULT '', note TEXT DEFAULT '', PRIMARY KEY(library_id, family, volume));  -- a game has no volume, but a platform. Due is the day it should arrive, and the note says where from
 CREATE TABLE IF NOT EXISTS rulings(  -- what the person says of a series' volumes, which goes before any source
   library_id TEXT NOT NULL REFERENCES libraries(id) ON DELETE CASCADE, family TEXT NOT NULL, series TEXT NOT NULL, body TEXT NOT NULL, at TEXT NOT NULL,
   PRIMARY KEY(library_id, family));
@@ -137,7 +137,7 @@ def init() -> None:
         con.executescript(SCHEMA)
         for table, column, kind in (*(("items", c, "TEXT DEFAULT ''") for c in ("duplicate", "number", "finish", "labels", "box", "holds", "front")), ("copies", "media", "TEXT DEFAULT ''"),
                                     ("copies", "collector", "INTEGER DEFAULT 0"), ("previews", "isbn", "TEXT DEFAULT ''"),
-                                    *(("wants", c, "TEXT DEFAULT ''") for c in ("platform", "cover", "released"))):  # added since the first version
+                                    *(("wants", c, "TEXT DEFAULT ''") for c in ("platform", "cover", "released", "due", "note"))):  # added since the first version
             if column not in {r["name"] for r in con.execute(f"PRAGMA table_info({table})")}:
                 con.execute(f"ALTER TABLE {table} ADD COLUMN {column} {kind}")
         con.execute(BOXES)

@@ -1874,13 +1874,13 @@ def test_what_is_coming_is_put_together_from_every_place_that_says(api, monkeypa
     ann = f"""<a href="releases.php?id=5"><font size="2"><b>Quiet Hill - [Hardcover] (GN 3)</b></font></a> <a title="Seven Seas">S</a> {ahead(9)}
               <a href="releases.php?id=6"><font size="2"><b>Loud Valley (GN 2)</b></font></a> <a title="Viz Media">V</a> {ahead(20)}
               <a href="releases.php?id=7"><font size="2"><b>Loud Valley (Blu-ray)</b></font></a> <a title="Viz Media">V</a> {ahead(20)}"""
-    life = {"game-key": '<h2>Confirmed</h2><li><a href="games/nintendo-switch-2/big">Big Port</a> (Switch 2)<br /><em>4th Mar 2099 / Somebody</em></li>'
-                        + "".join(f'<li><a href="games/a{n}">Old {n}</a> (Switch 2)<br /><em>4th Mar 2025 / X</em></li>' for n in range(30))
-                        + '<h2>Rumoured Switch 2 Game-Key Cards</h2><li><a href="games/b">Star Trip</a> (Switch 2)<br /><em>2099 / Y</em></li>',
-            "full-game": '<li class="first"><a href="games/c">Star Trip: Nintendo Switch 2 Edition</a> (Switch 2)<br /><em>Q1 2099 / Nintendo / Z</em></li>'}
+    row = lambda name, place, form, day="2025-01-01": f'<tr data-compatible="0" data-game="{name}" data-region="{place}" data-format="{form}" ><th scope="row">{name}</th><td><time datetime="{day}">x</time></td></tr>'
+    fans = "".join([row("Big Port", "USA", "GKC"), row("Big Port", "JPN", "GC"), row("Star Trip: Nintendo Switch 2 Edition", "EUR", "GKC"), row("Star Trip: Nintendo Switch 2 Edition", "USA", "GC", ahead(6)),
+                    row("Only There", "EUR", "GKC"), row("Torn", "USA", "GC"), row("Not On Any List", "USA", "GC", ahead(40)), *(row(f"Old {n}", "USA", "GC") for n in range(120))])
+    deku = "All Game-Key Card Games " + "".join(f"<a class='x' href='/items/a{n}'>\n<h6 class='y'>{t}</h6></a>" for n, t in enumerate(["Torn", "Sold Here", *(f"Key {n}" for n in range(60))]))
     def answer(req):
         u = str(req.url)
-        for part, text in ((("release-dates", seas), ("releases.php", ann), ("yenpress", ""), *life.items())):
+        for part, text in ((("release-dates", seas), ("releases.php", ann), ("yenpress", ""), ("isgamekeycard", fans), ("game-key-card-games", deku))):
             if part in u:
                 return httpx.Response(200, text=text)
         if "ranobedb" in u:
@@ -1895,10 +1895,12 @@ def test_what_is_coming_is_put_together_from_every_place_that_says(api, monkeypa
 
     t = int(time.time())
     made = lambda n, name, **more: {"date": t + n * 86400, "date_format": 0, "release_region": {"region": "worldwide"}, "game": {"id": n, "name": name, "hypes": 9, "cover": {"image_id": "x"}, **more}}
-    monkeypatch.setattr(lookup, "igdb", lambda client, what, ask: [made(5, "Big Port"), made(6, "Star Trip"), made(7, "Small Download", hypes=0), made(8, "Boxed"), made(9, "More Levels", game_type={"type": "DLC"})])
+    monkeypatch.setattr(lookup, "igdb", lambda client, what, ask: [made(5, "Big Port"), made(6, "Star Trip"), made(7, "Small Download", hypes=0), made(8, "Boxed"), made(9, "More Levels", game_type={"type": "DLC"}), made(10, "Only There"), made(11, "Torn"), made(12, "Sold Here: Deluxe Edition")])
     soon.look_games(client, "Nintendo Switch 2")
     media = lambda: {i["title"]: i["media"] for i in soon.ask(["Nintendo Switch 2"])["items"]}
-    assert media() == {"Big Port": "key_card", "Star Trip": "physical", "Boxed": ""}
+    assert media() == {"Big Port": "key_card", "Star Trip": "physical", "Boxed": "", "Only There": "box", "Torn": "box", "Sold Here: Deluxe Edition": "key_card", "Not On Any List": "physical"}
+    hints = {i["title"]: i["hint"] for i in soon.ask(["Nintendo Switch 2"])["items"]}
+    assert hints["Only There"] == "Key card in Europe" and "another key card" in hints["Torn"] and hints["Big Port"] == ""
     asked = []
     def shop(req):
         asked.append(req.url.params["s"])
@@ -1913,7 +1915,15 @@ def test_what_is_coming_is_put_together_from_every_place_that_says(api, monkeypa
     monkeypatch.setattr(soon, "seven_seas", lambda c: (_ for _ in ()).throw(lookup.SourceBusy("away")))
     soon.seven_seas.__name__ = "seven_seas"
     soon.look_books(client)
-    assert len(soon.ask(["manga"])["items"]) == 2
+    assert len(soon.ask(["manga"])["items"]) == 2 and soon.ask(["manga"])["away"] == []  # a day is nothing
+    with db.session() as con:
+        con.execute("UPDATE lookup_cache SET body=replace(body, ?, '2026-01-01') WHERE code='soon:away'", (date.today().isoformat(),))
+        con.commit()
+    assert soon.ask(["manga"])["away"] == [{"source": "Seven Seas", "since": "2026-01-01", "ever": True}] and soon.ask(["Nintendo Switch 2"])["away"] == []
+    gone = httpx.Client(transport=httpx.MockTransport(lambda req: httpx.Response(403)))
+    soon.look_games(gone, "Nintendo Switch 2")
+    assert media()["Big Port"] == "key_card"  # it keeps what it knew
+    monkeypatch.undo()
 
 
 def test_only_what_is_followed_is_looked_up(api, monkeypatch):
@@ -2033,3 +2043,36 @@ def test_scanning_the_right_game_offers_to_correct_the_wrong_entry(api, monkeypa
                                                                            pages=None, description="", cover_url="", language="", platform="PSP", source="UPCitemdb"), False))
     got = api.post("/api/scan", json={"code": "662248910369", "add": True, "ask": True}).json()
     assert got["result"] == "twin" and got["item"]["id"] == wrong
+
+
+def test_something_ordered_by_name_keeps_its_day_and_its_cover_until_it_arrives(api, monkeypatch):
+    from io import BytesIO
+    from PIL import Image
+    Image.effect_noise((300, 400), 60).convert("RGB").save(out := BytesIO(), "PNG")
+    monkeypatch.setattr(main, "download", lambda url, *a: out.getvalue())
+    monkeypatch.setattr(main.keys, "status", lambda: {"igdb": {"on": True}})
+    monkeypatch.setattr(lookup, "igdb_search", lambda client, q, exact=False: [dict(title="Star Trip", names=[], platforms=["Nintendo Switch 2"], released="2099-05-01", cover_url="https://images.igdb.com/p.jpg")])
+    home = lib(api, "Video Games")
+    body = {"library_id": home, "series": "Star Trip: Collector's Edition", "volume": 0, "platform": "Nintendo Switch 2", "state": "ordered"}
+    api.post("/api/items", json={"library_id": home, "title": "Star Trip", "platform": "Nintendo Switch 2"})
+    with main.db.session() as con:
+        con.execute("UPDATE items SET created_at='2020-01-01T00:00:00+00:00' WHERE title='Star Trip'")
+    assert len(api.put("/api/wants", json={**body, "due": "2099-06-30", "note": " Limited Run Games "}).json()["wants"]) == 1  # the plain one was here before
+    w = api.get("/api/summary").json()["wants"][0]
+    assert (w["due"], w["note"], w["released"]) == ("2099-06-30", "Limited Run Games", "2099-05-01") and (main.db.COVERS / w["cover"]).is_file()
+    w2 = api.put("/api/wants", json={**body, "state": "want"}).json()["wants"][0]  # an older app says nothing of the day or the shop
+    assert (w2["due"], w2["note"], w2["cover"], w2["at"], w2["state"]) == (w["due"], w["note"], w["cover"], w["at"], "want")
+    assert api.put("/api/wants", json={**body, "due": "", "note": ""}).json()["wants"][0]["due"] == ""
+    assert api.put("/api/wants", json={**body, "due": "soon"}).status_code == 422
+    api.post("/api/items", json={"library_id": home, "title": "Star Trip [Collector's Edition]", "platform": "Nintendo Switch 2"})
+    assert api.get("/api/summary").json()["wants"] == [] and not (main.db.COVERS / w["cover"]).exists()
+    api.put("/api/wants", json={**body, "series": "Star Trip 2"})
+    cover = api.get("/api/summary").json()["wants"][0]["cover"]
+    api.put("/api/wants", json={**body, "series": "Star Trip 2", "state": ""})
+    assert not cover or not (main.db.COVERS / cover).exists()
+
+
+def test_games_found_by_name_say_their_consoles_our_way(monkeypatch):
+    monkeypatch.setattr(lookup.keys, "get", lambda name: "x")
+    monkeypatch.setattr(lookup, "igdb_search", lambda client, q, exact=False: [dict(title="A", platforms=["PlayStation Portable", "Nintendo Switch 2", "Web browser"])])
+    assert lookup.by_title(None, "a", "game")[0]["consoles"] == ["Nintendo Switch 2", "PSP"]

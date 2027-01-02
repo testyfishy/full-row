@@ -40,6 +40,14 @@ final _all = [
     (RegExp('^(?:nintendo |sega |sony |microsoft )?(?:$words)\$', caseSensitive: false), short, color),
 ];
 
+/// By the names the server and the other libraries use.
+const allPlatforms = [
+  'Nintendo Switch 2', 'Nintendo Switch', 'Wii U', 'Wii', 'Nintendo GameCube', 'Nintendo 64', 'Super Nintendo', 'NES', //
+  'Nintendo 3DS', 'Nintendo DS', 'Game Boy Advance', 'Game Boy Color', 'Game Boy', //
+  'PlayStation 5', 'PlayStation 4', 'PlayStation 3', 'PlayStation 2', 'PlayStation', 'PS Vita', 'PSP', //
+  'Xbox Series X', 'Xbox One', 'Xbox 360', 'Xbox', 'Dreamcast', 'Sega Saturn', 'Sega Genesis', 'PC',
+];
+
 /// How tall the front of a game's box is, for each part of its width.
 const _boxes = {
   ('Switch 2', 'Switch'): 1.62,

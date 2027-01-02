@@ -594,8 +594,9 @@ def by_title(con, q: str, kind="") -> list[dict]:
         if kind == "game":
             if not keys.get("IGDB_CLIENT_ID"):
                 raise SourceBusy("Game search needs an IGDB key. Add one in Settings, or add this as typed.")
-            found = igdb_search(client, q)
-            return found or igdb_search(client, q, exact=True)
+            from . import games
+            found = igdb_search(client, q) or igdb_search(client, q, exact=True)
+            return [g | {"consoles": sorted({c for p in g.get("platforms") or [] if (c := games.console(p))})} for g in found]
         try:
             found = google(client, q, kind)
         except SourceBusy:

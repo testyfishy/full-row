@@ -22,7 +22,7 @@ DAYS, MOST, LONGEST = 30, 20_000, 12_000
 # Most urgent first: kind, what it means.
 KINDS = {"returned": "Cards came back", "refused": "Change refused", "signin": "Sign-in", "error": "App error", "server": "Server error",
          "camera": "Camera problem", "barcode": "Barcode belongs to another book", "fixed": "Read wrong, then corrected", "removed": "Scanned, then removed", "unread": "Could not read a card",
-         "asked": "Had to ask which card", "not_found": "Barcode not found", "slow": "Slow", "offline": "Lost connection"}
+         "asked": "Had to ask which card", "not_found": "Barcode not found", "source": "A source didn’t answer", "slow": "Slow", "offline": "Lost connection"}
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS events(id TEXT PRIMARY KEY, at TEXT, kind TEXT, about TEXT, key TEXT, version TEXT, detail TEXT);
 CREATE INDEX IF NOT EXISTS ix_events_key ON events(key, at);

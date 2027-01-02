@@ -1007,7 +1007,7 @@ def accept(con, item_id: str, keys_) -> None:
 
 def drop(con, name: str | None) -> None:
     """Delete a picture that nothing shows any more."""
-    if name and not con.execute("""SELECT 1 FROM items WHERE :c IN (cover, front) UNION SELECT 1 FROM previews WHERE cover=:c
+    if name and name.endswith(".webp") and not con.execute("""SELECT 1 FROM items WHERE :c IN (cover, front) UNION SELECT 1 FROM previews WHERE cover=:c UNION SELECT 1 FROM wants WHERE cover=:c
                                    UNION SELECT 1 FROM gone WHERE :c IN (json_extract(item,'$.cover'), json_extract(item,'$.front'))""", {"c": name}).fetchone():
         (db.COVERS / name).unlink(missing_ok=True)
 
@@ -1483,9 +1483,7 @@ def preview_covers(most=60, pause=0.5) -> None:
             gone = [k for k in known if k not in want or any(i["volume"] == k[2] for i in groups.get(k[:2], ()))]
             con.executemany("DELETE FROM previews WHERE library_id=? AND family=? AND volume=?", gone)
             for k in gone:
-                name = known[k]["cover"]
-                if name and not con.execute("SELECT 1 FROM items WHERE cover=:n UNION SELECT 1 FROM previews WHERE cover=:n", {"n": name}).fetchone():
-                    (db.COVERS / name).unlink(missing_ok=True)
+                drop(con, known[k]["cover"])
         def waits(k: tuple) -> bool:
             """Nothing is known yet, its number is new, or what is known may get better."""
             if (r := known.get(k)) is None or want[k] and r["isbn"] != want[k]:
@@ -1512,8 +1510,8 @@ def preview_covers(most=60, pause=0.5) -> None:
                 had = known[key]["cover"] if key in known else ""
                 with db.session() as con:
                     con.execute("INSERT OR REPLACE INTO previews VALUES(?,?,?,?,?,?)", (*key, name or had, db.now(), want[key]))
-                    if name and had and name != had and not con.execute("SELECT 1 FROM items WHERE cover=:n UNION SELECT 1 FROM previews WHERE cover=:n", {"n": had}).fetchone():
-                        (db.COVERS / had).unlink(missing_ok=True)
+                    if name and name != had:
+                        drop(con, had)
                 time.sleep(pause)
     finally:
         _one_preview.release()
@@ -1793,7 +1791,7 @@ def catch_up_loop() -> None:
     while True:
         time.sleep(60 if first else 900)
         first = False
-        for job in (catch_up, console_photos, enrich, refresh_cards, spot_decks, set_faces, tend_new, box_all, newer, preview_covers, soon.look, steam_now):
+        for job in (catch_up, console_photos, enrich, refresh_cards, spot_decks, set_faces, tend_new, box_all, newer, dress_wants, preview_covers, soon.look, steam_now):
             try:
                 job()
             except Exception:  # one failing source must not stop the others
@@ -2067,7 +2065,10 @@ class WantIn(BaseModel):
     volume: int = Field(ge=0, lt=10000)  # none for a game, or a book on its own
     platform: str = Field("", max_length=60)
     cover: str = Field("", pattern=r"^(up-[0-9a-f]{14}\.jpg)?$")  # of something that isn't in the library, as the list of releases has it
+    cover_url: str = Field("", max_length=1000)  # or as the search by name has it
     released: str = Field("", pattern=r"^(\d{4}(-\d\d(-\d\d)?)?)?$")
+    due: str | None = Field(None, pattern=r"^(\d{4}-\d\d-\d\d)?$")  # when it should arrive, and where it was ordered. Left alone when not sent
+    note: str | None = Field(None, max_length=120)
     state: Literal["", "want", "ordered"]
 
 
@@ -2077,26 +2078,98 @@ def want(body: WantIn, later: BackgroundTasks):
     with db.session() as con:
         library(con, body.library_id)
         key = (body.library_id, db.family(f"{body.series} {body.platform}" if body.platform else body.series), body.volume)
+        was = con.execute("SELECT * FROM wants WHERE library_id=? AND family=? AND volume=?", key).fetchone()
+        had = lambda k, new: new if new or not was or new == "" and k in ("due", "note") else was[k]
         con.execute("DELETE FROM wants WHERE library_id=? AND family=? AND volume=?", key)
         if body.state:
-            con.execute("INSERT INTO wants(library_id, family, volume, series, state, at, platform, cover, released) VALUES(?,?,?,?,?,?,?,?,?)",
-                        (*key, body.series, body.state, db.now(), body.platform, body.cover, body.released))
+            con.execute("INSERT INTO wants(library_id, family, volume, series, state, at, platform, cover, released, due, note) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+                        (*key, body.series, body.state, was["at"] if was else db.now(), body.platform, had("cover", body.cover), had("released", body.released),
+                         had("due", body.due) or "", (had("note", body.note) or "").strip()))
+            if body.cover_url:
+                later.add_task(want_cover, key, body.cover_url)
+            later.add_task(dress_wants)
             later.add_task(preview_covers)
+        elif was:
+            con.commit()
+            drop(con, was["cover"])
         return {"wants": wanted(con)}
 
 
 def wanted(con) -> list[dict]:
     """What is still wanted. Whatever has come in since is taken off."""
-    rows = [dict(r) for r in con.execute("SELECT library_id, family, volume, series, state, platform, cover, released FROM wants ORDER BY series COLLATE NOCASE, volume")]
+    rows = [dict(r) for r in con.execute("SELECT library_id, family, volume, series, state, platform, cover, released, due, note, at FROM wants ORDER BY series COLLATE NOCASE, volume")]
     if not rows:
         return []
     here = {(r["library_id"], db.family(r["name"]), int(r["volume"]))
             for r in con.execute("SELECT library_id, coalesce(nullif(series,''),title) AS name, volume FROM items WHERE volume IS NOT NULL")}
+    new: dict[tuple, str] = {}  # a game or a single book, and when the last of that name came in. One that was here before is another edition
     if any(not r["volume"] for r in rows):
-        here |= {(r["library_id"], db.family(f"{r['title']} {r['platform']}" if r["platform"] else r["title"]), 0) for r in con.execute("SELECT library_id, title, platform FROM items WHERE volume IS NULL")}
-    in_ = [r for r in rows if (r["library_id"], r["family"], r["volume"]) in here]
+        for r in con.execute("SELECT i.library_id, i.title, i.platform, i.created_at, l.format FROM items i JOIN libraries l ON l.id=i.library_id WHERE i.volume IS NULL AND l.format<>'card'"):
+            k = one_thing(r["library_id"], r["title"], r["platform"], r["format"])
+            new[k] = max(new.get(k, ""), r["created_at"])
+    formats = {r["id"]: r["format"] for r in con.execute("SELECT id, format FROM libraries")}
+    def came(r: dict) -> bool:
+        if r["volume"]:
+            return (r["library_id"], r["family"], r["volume"]) in here
+        return new.get(one_thing(r["library_id"], r["series"], r["platform"], formats[r["library_id"]]), "") >= r["at"]
+    in_ = [r for r in rows if came(r)]
     con.executemany("DELETE FROM wants WHERE library_id=? AND family=? AND volume=?", [(r["library_id"], r["family"], r["volume"]) for r in in_])
+    if in_:
+        con.commit()
+        for r in in_:
+            drop(con, r["cover"])
     return [r for r in rows if r not in in_]
+
+
+def one_thing(home: str, title: str, platform: str, kind: str) -> tuple:
+    """What a game or a single book is told by. The box may well say another edition than the shop did."""
+    return home, games.key(games.names(title)[-1]) if kind == "game" else db.family(title), platform.casefold()
+
+
+def want_cover(key: tuple, url: str) -> None:
+    """Keep the picture that came with the search."""
+    try:
+        name = store(shrink(download(url, False)))
+    except (NoPicture, httpx.HTTPError, httpx.InvalidURL):
+        return
+    with db.session() as con:
+        done = con.execute("UPDATE wants SET cover=? WHERE library_id=? AND family=? AND volume=? AND cover=''", (name, *key)).rowcount
+        con.commit()
+        if not done:
+            drop(con, name)
+
+
+_dressing = threading.Lock()
+
+
+def dress_wants(pause=0.5) -> None:
+    """The cover of a game on the list that was added by name, and the day it comes out, which moves more often than not."""
+    if not keys.status()["igdb"]["on"] or not _dressing.acquire(blocking=False):
+        return
+    try:
+        ago = lambda days: datetime.fromtimestamp(time.time() - days * 86400, timezone.utc).isoformat(timespec="seconds")
+        today = date.today().isoformat()
+        with db.session() as con:
+            due = [dict(r) for r in con.execute("""SELECT w.*, c.at AS looked FROM wants w JOIN libraries l ON l.id=w.library_id LEFT JOIN lookup_cache c ON c.code='want:'||w.library_id||'|'||w.family
+                                                   WHERE l.format='game' AND w.volume=0 AND w.platform<>''""")
+                   if not r["looked"] or r["looked"] < ago(3) and (not r["cover"] or not r["released"] or r["released"] > today)]
+        with httpx.Client(timeout=15, headers=lookup.UA, follow_redirects=True) as client:
+            for r in due:
+                try:
+                    game, _ = games.find(client, r["series"], r["platform"])
+                except lookup.SourceBusy:
+                    return
+                key = (r["library_id"], r["family"], r["volume"])
+                with db.session() as con:
+                    con.execute("INSERT OR REPLACE INTO lookup_cache VALUES(?,?,?)", (f"want:{key[0]}|{key[1]}", "{}", db.now()))
+                    if game and game.get("released") and (not r["released"] or r["released"] > today) and not r["cover"].startswith("up-"):
+                        con.execute("UPDATE wants SET released=? WHERE library_id=? AND family=? AND volume=?", (game["released"], *key))
+                    con.commit()
+                if game and not r["cover"] and game.get("cover_url"):
+                    want_cover(key, game["cover_url"])
+                time.sleep(pause)
+    finally:
+        _dressing.release()
 
 
 # Shelves ---------------------------------------------------------------------------------------------------------------------

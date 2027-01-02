@@ -176,6 +176,11 @@ class AppState extends ChangeNotifier {
     'gameShelf': 'box', // which picture of a game goes on the shelf, and which beside its details
     'gamePreview': 'poster',
     'shopShape': 'covers', // how the shopping list looks, and how large
+    'shopText': false, // the volume and the day under each cover
+    'shopGroup': 'state', // what comes together: 'state', 'library', 'console', 'from' or 'none'
+    'shopSort': 'soon', // and the order within: 'soon', 'late', 'title' or 'added'
+    'shopShow': 'all', // or only what to 'want', or is 'ordered'
+    'shopHide': <String>[], // libraries left out
     'shopSize': 1.0,
     'shopRowSize': 1.0,
     'outerShopSize': null,
@@ -413,6 +418,7 @@ class AppState extends ChangeNotifier {
   /// What the server knows beyond the series here, and what it is still looking up for the first time.
   List<Map<String, dynamic>> soon = [];
   List<String> soonFirst = [];
+  List<Map<String, dynamic>> soonAway = []; // places that haven't answered for days
   bool soonKey = true; // the server can ask IGDB
 
   List<String> get _follows => [
@@ -437,6 +443,7 @@ class AppState extends ChangeNotifier {
     go(() {
       soon = List<Map<String, dynamic>>.from(r['items']);
       soonFirst = List<String>.from(r['first']);
+      soonAway = List<Map<String, dynamic>>.from(r['away'] ?? const []);
       soonKey = r['key'] == true;
     });
     unawaited(_saveCatalog());
@@ -497,14 +504,18 @@ class AppState extends ChangeNotifier {
   List<Map<String, dynamic>> get wants {
     final all = List<Map<String, dynamic>>.from(summary['wants'] ?? const []);
     if (all.isEmpty) return all;
-    final here = {
-      for (final i in items)
-        if (i.platform.isNotEmpty)
-          '${i.libraryId}|${family('${i.title} ${i.platform}')}|0'
-        else
-          '${i.libraryId}|${family(i.group)}|${i.volume?.floor() ?? 0}',
-    };
-    return all.where((w) => !here.contains('${w['library_id']}|${w['family']}|${w['volume']}')).toList();
+    final here = <String, String>{}; // and when the last of that name came in
+    for (final i in items) {
+      final k = i.platform.isNotEmpty
+          ? '${i.libraryId}|${family('${i.title} ${i.platform}')}|0'
+          : '${i.libraryId}|${family(i.group)}|${i.volume?.floor() ?? 0}';
+      if (i.createdAt.compareTo(here[k] ?? '') >= 0) here[k] = i.createdAt;
+    }
+    return all.where((w) {
+      final came = here['${w['library_id']}|${w['family']}|${w['volume']}'], at = '${w['at'] ?? ''}';
+      // A game that was here before is another edition of it, and doesn't count.
+      return came == null || w['volume'] == 0 && at.isNotEmpty && came.compareTo(at) < 0;
+    }).toList();
   }
 
   /// The stores to look in, as set by the person.
@@ -522,13 +533,16 @@ class AppState extends ChangeNotifier {
   /// What is known about one volume that isn't here.
   Later? laterOf(Library l, Series s, int volume) => _later(l, s).where((v) => v.volume == volume).firstOrNull;
 
-  String wantState(Library l, String series, int volume, {String platform = ''}) {
+  /// Its place on the list, or null.
+  Map<String, dynamic>? wantOf(Library l, String series, int volume, {String platform = ''}) {
     final f = family(platform.isEmpty ? series : '$series $platform');
     for (final w in summary['wants'] ?? const []) {
-      if (w['library_id'] == l.id && w['volume'] == volume && w['family'] == f) return w['state'];
+      if (w['library_id'] == l.id && w['volume'] == volume && w['family'] == f) return Map<String, dynamic>.from(w);
     }
-    return '';
+    return null;
   }
+
+  String wantState(Library l, String series, int volume, {String platform = ''}) => wantOf(l, series, volume, platform: platform)?['state'] ?? '';
 
   /// Put a volume on the list, mark it as ordered, or take it off. In a shop there may be no signal, so this can wait.
   Future<void> want(
@@ -538,20 +552,33 @@ class AppState extends ChangeNotifier {
     String state, {
     String platform = '',
     String cover = '',
+    String coverUrl = '',
     String released = '',
+    String? due, // when it should arrive, and where it was ordered. Null leaves them as they are
+    String? note,
   }) async {
     final f = family(platform.isEmpty ? series : '$series $platform');
+    bool same(Map w) => w['library_id'] == l.id && w['family'] == f && volumes.contains(w['volume']);
+    final was = {
+      for (final Map w in summary['wants'] ?? const [])
+        if (same(w)) w['volume']: Map<String, dynamic>.from(w),
+    };
     final more = {
       if (platform.isNotEmpty) 'platform': platform,
       if (cover.startsWith('up-')) 'cover': cover,
+      if (coverUrl.isNotEmpty) 'cover_url': coverUrl,
       if (released.isNotEmpty) 'released': released,
+      'due': ?due,
+      'note': ?note,
     };
+    final now = DateTime.now().toUtc().toIso8601String();
     go(
       () => summary['wants'] = [
         for (final w in summary['wants'] ?? const [])
-          if (w['library_id'] != l.id || w['family'] != f || !volumes.contains(w['volume'])) w,
+          if (!same(w)) w,
         if (state.isNotEmpty)
-          for (final v in volumes) {'library_id': l.id, 'series': series, 'family': f, 'volume': v, 'state': state, ...more},
+          for (final v in volumes)
+            <String, dynamic>{'at': now, ...?was[v], 'library_id': l.id, 'series': series, 'family': f, 'volume': v, 'state': state, ...more},
       ],
     );
     for (final v in volumes) {
